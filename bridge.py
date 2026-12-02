@@ -270,6 +270,7 @@ class State:
     self.data.setdefault("approvals", {})       # id -> an ask-first request for the owner
     self.data.setdefault("suggestions", {})     # id -> an action a full chat suggested, for the owner's buttons
     self.data.setdefault("offered", {})         # thread scope -> when the bot offered help there
+    self.data.setdefault("offered_prs", {})     # channel id -> {owner/repo#n: when a review was offered}
 
   def save(self) -> None:
     tmp = self.path.with_suffix(".tmp")
@@ -309,6 +310,7 @@ class Bridge:
     self._channels: dict[str, tuple[float, str]] = {}
     self.channel_choices: dict = {}   # the owner's channels-owner.json, refreshed each watch tick
     self.look_tasks: dict[str, asyncio.Task] = {}
+    self.review_bot: bool | None = None  # learned from Review Bot's completion check; None until then
     self._listed_at = 0.0
 
   # Slack helpers --------------------------------------------------------------
@@ -546,9 +548,11 @@ class Bridge:
         query["team"] = self.team_id
       status, _, raw = await asyncio.to_thread(self.api.request, "POST", REVIEW_COMPLETIONS_PATH, query)
       if status in (403, 404):  # optional integration, not enabled on every instance
+        self.review_bot = False
         return
       if status != 200:
         raise RuntimeError(f"Review Bot completion check returned HTTP {status}.")
+      self.review_bot = True
       result = json.loads(raw)
       self.status["review_completions_checked_at"] = int(time.time())
       if self.team_id and "lesson_decisions" in result:
@@ -1678,7 +1682,7 @@ class Bridge:
     w = self.state.data["watch"].setdefault(channel, {})
     today = time.strftime("%Y-%m-%d", time.gmtime())
     if w.get("day") != today:
-      w.update(day=today, looks=0, offers=0, tickets=0)
+      w.update(day=today, looks=0, offers=0, review_offers=0, tickets=0)
     w.setdefault("buffer", [])
     return w
 
@@ -1787,7 +1791,8 @@ class Bridge:
     watch = {}
     for cid, w in self.state.data["watch"].items():
       watch[cid] = {"waiting": len(w.get("buffer") or []), "looks": w.get("looks", 0),
-                    "offers": w.get("offers", 0), "day": w.get("day"),
+                    "offers": w.get("offers", 0), "review_offers": w.get("review_offers", 0),
+                    "day": w.get("day"),
                     "last_look": w.get("last_look", 0), "last": w.get("last") or {},
                     "looking": bool(w.get("pending"))}
     notes = {cid: {"where": self.state.data["note_where"].get(cid, ""), "notes": items}
@@ -1795,7 +1800,9 @@ class Bridge:
     await asyncio.to_thread(
       self.api.request, "PUT", f"/api/storage/apps/{self.api.app_id}/{CHANNELS_FILE}",
       {"channels": self.state.data.get("channel_list") or [], "notes": notes, "watch": watch,
-       "limits": {"offers_per_day": core.MAX_OFFERS_PER_DAY, "looks_per_day": core.MAX_LOOKS_PER_DAY,
+       "limits": {"offers_per_day": core.MAX_OFFERS_PER_DAY,
+                  "review_offers_per_day": core.MAX_REVIEW_OFFERS_PER_DAY,
+                  "looks_per_day": core.MAX_LOOKS_PER_DAY,
                   "gap_minutes": core.WATCH_GAP_SECONDS // 60},
        "updated_at": int(time.time())})
 
@@ -1844,6 +1851,16 @@ class Bridge:
       self.state.save()
       await self.publish_channels()
 
+  def offered_prs(self, channel: str) -> dict:
+    """The pull requests a review was already offered for in this channel."""
+    return self.state.data["offered_prs"].get(channel) or {}
+
+  def remember_offered_pr(self, channel: str, pr: str) -> None:
+    prs = self.state.data["offered_prs"].setdefault(channel, {})
+    prs[pr] = int(time.time())
+    for old in sorted(prs, key=prs.get)[:max(0, len(prs) - core.MAX_OFFERED_PRS)]:
+      prs.pop(old)
+
   async def run_look(self, channel: str) -> None:
     """Read a watched channel's new messages and offer help if it is clearly useful."""
     w = self.watch_state(channel)
@@ -1858,19 +1875,23 @@ class Bridge:
         w["looks"] = w.get("looks", 0) + 1
         since = int(time.time() * 1000) - 1000
         names = await self.names_for(batch)
+        review_bot = self.review_bot is True
         started = await self.start_chat({
           "scope": f"watch:{channel}:{since}", "scope_label": f"{where} · watching",
           "title": f"Watching {where}"[:80], "system_prompt": core.watch_system_prompt(
-            where, core.notes_for(self.notes(channel), core.WATCHING)),
+            where, core.notes_for(self.notes(channel), core.WATCHING), review_bot),
           "owner_visible": False, "cid": str(uuid.uuid4()),
-          "content": core.watch_request(batch,
-                                        names, self.bot_user,
-                                        core.MAX_OFFERS_PER_DAY - w.get("offers", 0),
-                                        await self.zones_for(batch)),
+          "content": core.watch_request(
+            batch, names, self.bot_user, core.MAX_OFFERS_PER_DAY - w.get("offers", 0),
+            await self.zones_for(batch),
+            review_offers_left=(core.MAX_REVIEW_OFFERS_PER_DAY - w.get("review_offers", 0)
+                                if review_bot else None),
+            offered_prs=list(self.offered_prs(channel))),
         }, core.LIMITED, access=core.WATCH_ACCESS)
         if not started.get("chat_id"):
           raise ScheduleProblem("Möbius couldn't start the look.")
         w["pending"] = {"chat_id": started["chat_id"], "since": since, "started": time.time(),
+                        "review_bot": review_bot,
                         "messages": [{"ts": m["ts"], "thread_ts": m.get("thread_ts") or m["ts"],
                                       "user": m.get("user") or "", "text": (m.get("text") or "")[:300]}
                                      for m in batch]}
@@ -1881,9 +1902,16 @@ class Bridge:
       await self.apply_note_blocks(channel, text, where, "watching", core.WATCHING)
       threads = {m["ts"]: m["thread_ts"] for m in pending.get("messages") or []}
       offer = core.parse_offer(text, set(threads))
+      pr = offer[2] if offer else ""
       if offer is None:
         record["outcome"] = "nothing to add"
-      elif w.get("offers", 0) >= core.MAX_OFFERS_PER_DAY:
+      elif pr and not pending.get("review_bot"):
+        record.update(outcome="offer dropped", detail="Review Bot isn't installed here")
+      elif pr and pr in self.offered_prs(channel):
+        record.update(outcome="offer dropped", detail=f"a review of {pr} was already offered here")
+      elif pr and w.get("review_offers", 0) >= core.MAX_REVIEW_OFFERS_PER_DAY:
+        record["outcome"] = "review offer held back (daily limit)"
+      elif not pr and w.get("offers", 0) >= core.MAX_OFFERS_PER_DAY:
         record["outcome"] = "offer held back (daily limit)"
       elif not await self.still_watched(channel):
         record.update(outcome="offer dropped", detail="reading along was switched off")
@@ -1891,8 +1919,13 @@ class Bridge:
         thread_ts = threads[offer[0]]
         await self.post(channel, thread_ts, offer[1] + core.OFFER_FOOTER)
         self.state.data["offered"][f"slack:{self.team_id}:{channel}:{thread_ts}"] = int(time.time())
-        w["offers"] = w.get("offers", 0) + 1
-        record["outcome"] = "offered help"
+        if pr:
+          self.remember_offered_pr(channel, pr)
+          w["review_offers"] = w.get("review_offers", 0) + 1
+          record["outcome"] = "offered a review"
+        else:
+          w["offers"] = w.get("offers", 0) + 1
+          record["outcome"] = "offered help"
         record["detail"] = core.fallback_text(offer[1])
       tickets = core.parse_tickets(text, set(threads),
                                    min(core.MAX_TICKETS_PER_LOOK, core.MAX_TICKETS_PER_DAY - w.get("tickets", 0)))

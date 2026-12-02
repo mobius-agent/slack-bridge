@@ -140,6 +140,7 @@ function watchLine(w, limits) {
   }
   const parts = [`${plural(w.looks || 0, 'look', 'looks')} and ${plural(w.offers || 0, 'offer', 'offers')} today`]
   if (w.offers >= (limits.offers_per_day || 3)) parts.push('done offering for today')
+  if (w.review_offers) parts.push(plural(w.review_offers, 'review offer', 'review offers'))
   if (w.looking) parts.push('reading now')
   else if (w.waiting) parts.push(`${plural(w.waiting, 'new message', 'new messages')} waiting`)
   const last = w.last
