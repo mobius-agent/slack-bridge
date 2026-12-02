@@ -116,6 +116,13 @@ def test_both_levels_are_told_how_to_share_files():
     assert "$MOBIUS_GENERATED_DIR" in core.system_prompt("12", level)
 
 
+def test_only_full_chats_are_told_to_send_pages_as_pdf():
+  # Confined chats can't write pages, so the rule would only confuse them.
+  assert "Pages:" in core.system_prompt("12", core.FULL)
+  for level in (core.LIMITED, core.ASK):
+    assert "Pages:" not in core.system_prompt("12", level)
+
+
 def test_every_level_is_told_images_and_documents_from_slack_reach_it():
   for level in core.LEVELS:
     prompt = core.system_prompt("12", level)

@@ -542,6 +542,12 @@ def test_a_ticket_must_answer_a_message_the_look_was_shown_and_is_capped():
   assert "mobius-ticket" in core.WATCH_SYSTEM_PROMPT
 
 
+def test_a_read_along_offers_review_bot_for_an_open_pull_request():
+  rule = core.WATCH_SYSTEM_PROMPT
+  assert "/pull/<number>" in rule and "Review Bot" in rule
+  assert "merged or closed PR" in rule
+
+
 def test_an_action_item_read_along_becomes_a_ticket_card_with_buttons(tmp_path):
   api, b = look(tmp_path, core.NOTHING + "\n\n" + ticket())
   [post] = [p for m, p in api.calls if m == "chat.postMessage"]

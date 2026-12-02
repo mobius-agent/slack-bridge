@@ -58,6 +58,20 @@ than pasting its contents. Give it a clear file name. Files are visible to \
 everyone in the channel: never put secrets or private owner data in one.
 """
 
+# Only a full-access chat can write pages; people in Slack can't open a Pages
+# link without signing in to Möbius, so they get the page as a PDF too.
+PAGES_PROMPT = """
+Pages: whenever you create or update a page in the Pages app, or someone asks \
+for one you made earlier, also share it as a PDF, because a Pages link opens \
+only for someone signed in to this Möbius. Print the page's HTML with the \
+built-in headless Chrome (find it with `find /opt/agent-browser/browsers \
+-type f -name chrome`, then run it with `--headless --no-sandbox \
+--no-pdf-header-footer --print-to-pdf=<file> file://<page.html>`), on a copy \
+with print styles that hide navigation and keep cards and table rows from \
+splitting across pages. Save the PDF in $MOBIUS_GENERATED_DIR under the \
+page's title, and check it before you reply.
+"""
+
 SCHEDULING_PROMPT = """
 Scheduled posts: when someone asks for something to be done and posted on a \
 schedule (for example "every morning, report new AI releases here"), set it up \
@@ -180,7 +194,7 @@ def system_prompt(app_id: str, level: str = FULL) -> str:
             + NOTES_PROMPT + SCHEDULING_PROMPT.format(schedule_list=listing))
   path = f"/data/apps/{app_id}/{SCHEDULES_FILE}" if app_id else SCHEDULES_FILE
   listing = f"Every current schedule, with its id, is listed in {path}; never edit that file."
-  return (SYSTEM_PROMPT + files + NOTES_PROMPT
+  return (SYSTEM_PROMPT + files + PAGES_PROMPT + NOTES_PROMPT
           + SCHEDULING_PROMPT.format(schedule_list=listing))
 
 
@@ -1135,6 +1149,18 @@ for a clear correction, a link that plainly helps, or a specific task you \
 could do if asked. Stay silent on chit-chat, decisions people are making \
 among themselves, personal or sensitive topics, anything already answered, \
 and anything you can't check.
+
+Pull requests: when a message links or names a pull request (a GitHub \
+/pull/<number> link, or owner/repo#number), open its page to learn its \
+title, author, state and what it changes. If it is open (a draft counts; say \
+it is one) and nobody in the messages has already asked for or offered a \
+review of it, offer a review: reply to that message with the PR's title and \
+author, one line on what it changes (plus its size or failing checks when \
+the page shows them), and ask whether they'd like Review Bot to review it, \
+replying in this thread to say yes. Say nothing for a merged or closed PR. \
+If its page can't be opened (a private repository), still offer, with what \
+the message says, and say you couldn't see its details. A review offer comes \
+before any other offer in the same look.
 
 To offer help, end your turn with exactly one block, replying to one message \
 by its ts:
