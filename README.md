@@ -58,7 +58,11 @@ their locked-down environment that chat's outbox as its only writable folder.
   from people who can use the bot are collected. Once the talk settles (10
   minutes, at most every 30 minutes, 20 looks a day), a hidden web-only Möbius
   chat reads them. It offers help in that message's thread only when it's
-  clearly useful, at most 3 times per channel a day. Replies in that thread
+  clearly useful, at most 3 times per channel a day. When Review Bot is
+  installed, it also offers a Review Bot review of an open pull request
+  someone links (a draft counts), once per pull request per channel and at
+  most 3 review offers per channel a day, on top of the other offers; a
+  merged or closed one gets nothing. Replies in that thread
   continue as a normal chat at the replier's level. Switching a channel off
   forgets what was waiting and stops a look already under way: its offer is
   never posted.

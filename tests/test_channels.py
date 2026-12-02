@@ -370,15 +370,18 @@ def test_a_look_waits_for_the_talk_to_settle_and_keeps_its_distance():
   assert not core.look_due([], 0, 0, now)
 
 
-def look(tmp_path, answer, offers=0):
+def look(tmp_path, answer, offers=0, review_bot=None, before=None):
   api, b = bridge_with(tmp_path, owner={"watched": ["CDEV"]})
   api.access = {"allowed": [ANA], "blocked": []}
+  b.review_bot = review_bot
+  if before:
+    before(b)
 
   async def flow():
     await b.tick_watch()
     await b.on_event(plain("95.0", thread_ts="94.0"))
     w = b.watch_state("CDEV")
-    w["offers"] = offers
+    w["offers"] = max(offers, w.get("offers", 0))
     await b.tick_watch(now=time.time() + core.WATCH_SETTLE_SECONDS + 95)
     await asyncio.sleep(0.05)
     api.answer("chat-1", answer)
@@ -445,7 +448,7 @@ def test_offers_stop_at_the_daily_limit(tmp_path):
 
 
 def test_an_offer_must_answer_a_message_the_look_was_shown():
-  assert core.parse_offer(offer("95.0"), {"95.0"}) == ("95.0", json.loads(offer()[16:-4])["text"])
+  assert core.parse_offer(offer("95.0"), {"95.0"}) == ("95.0", json.loads(offer()[16:-4])["text"], "")
   assert core.parse_offer(offer("12.0"), {"95.0"}) is None
   assert core.parse_offer(core.NOTHING, {"95.0"}) is None
 
@@ -542,10 +545,80 @@ def test_a_ticket_must_answer_a_message_the_look_was_shown_and_is_capped():
   assert "mobius-ticket" in core.WATCH_SYSTEM_PROMPT
 
 
-def test_a_read_along_offers_review_bot_for_an_open_pull_request():
-  rule = core.WATCH_SYSTEM_PROMPT
-  assert "/pull/<number>" in rule and "Review Bot" in rule
-  assert "merged or closed PR" in rule
+def test_review_offers_are_part_of_a_look_only_where_review_bot_is_installed():
+  with_bot = core.watch_system_prompt("#dev", [], review_bot=True)
+  assert "/pull/<number>" in with_bot and "merged or closed PR" in with_bot
+  assert "make the review offer" in with_bot   # it wins over any other offer
+  without = core.watch_system_prompt("#dev", [], review_bot=False)
+  assert "Review Bot" not in without and "/pull/<number>" not in without
+  assert "mobius-offer" in without and "mobius-ticket" in without
+
+
+def test_a_pull_request_is_known_however_it_was_written():
+  assert core.pr_key("Team/Repo#12") == "team/repo#12"
+  assert core.pr_key("https://github.com/Team/Repo/pull/12/files") == "team/repo#12"
+  assert core.pr_key("#12") == core.pr_key("") == core.pr_key(None) == ""
+
+
+def review_offer(ts="95.0", pr="team/repo#12"):
+  return ("```mobius-offer\n" + json.dumps({"reply_to": ts, "pr": pr,
+          "text": "**Fix login** by Ana: want Review Bot to review it?"}) + "\n```")
+
+
+def test_a_look_learns_about_review_offers_from_review_bots_presence(tmp_path):
+  api, b = look(tmp_path, core.NOTHING, review_bot=False)
+  assert "Review Bot" not in starts(api)[0]["system_prompt"]
+  (tmp_path / "with").mkdir()
+  api, b = look(tmp_path / "with", core.NOTHING, review_bot=True)
+  assert "Review Bot" in starts(api)[0]["system_prompt"]
+
+
+def test_review_bot_is_seen_from_its_completion_check(tmp_path, monkeypatch):
+  api, b = bridge_with(tmp_path)
+  b.team_id = "T1"
+  answers = iter([(404, {}, b""), (200, {}, b'{"completions": []}')])
+  monkeypatch.setattr(api, "request", lambda *a, **k: next(answers))
+  assert b.review_bot is None
+  asyncio.run(b.deliver_review_completions())
+  assert b.review_bot is False
+  asyncio.run(b.deliver_review_completions())
+  assert b.review_bot is True
+
+
+def test_a_review_offer_is_posted_once_per_pull_request_and_has_its_own_limit(tmp_path):
+  api, b = look(tmp_path, review_offer(pr="https://github.com/Team/Repo/pull/12"),
+                offers=core.MAX_OFFERS_PER_DAY, review_bot=True)
+  [post] = [p for m, p in api.calls if m == "chat.postMessage"]
+  assert post["thread_ts"] == "94.0" and "Fix login" in json.dumps(post)
+  w = b.watch_state("CDEV")
+  assert w["review_offers"] == 1 and w["offers"] == core.MAX_OFFERS_PER_DAY
+  assert w["last"]["outcome"] == "offered a review"
+  assert "team/repo#12" in b.offered_prs("CDEV")
+  assert "only a review offer is still possible" in starts(api)[0]["content"]
+
+
+def test_a_pull_request_already_offered_here_is_not_offered_again(tmp_path):
+  def seed(b):
+    b.remember_offered_pr("CDEV", "team/repo#12")
+  api, b = look(tmp_path, review_offer(), review_bot=True, before=seed)
+  assert not any(m == "chat.postMessage" for m, _ in api.calls)
+  assert "already offered" in b.watch_state("CDEV")["last"]["detail"]
+  assert "team/repo#12" in starts(api)[0]["content"]   # and the look was told
+
+
+def test_review_offers_stop_at_their_daily_limit(tmp_path):
+  def spent(b):
+    b.watch_state("CDEV")["review_offers"] = core.MAX_REVIEW_OFFERS_PER_DAY
+  api, b = look(tmp_path, review_offer(), review_bot=True, before=spent)
+  assert not any(m == "chat.postMessage" for m, _ in api.calls)
+  assert "don't offer another review" in starts(api)[0]["content"]
+  assert b.watch_state("CDEV")["last"]["outcome"] == "review offer held back (daily limit)"
+
+
+def test_a_review_offer_without_review_bot_is_dropped(tmp_path):
+  api, b = look(tmp_path, review_offer(), review_bot=False)
+  assert not any(m == "chat.postMessage" for m, _ in api.calls)
+  assert b.watch_state("CDEV")["last"]["detail"] == "Review Bot isn't installed here"
 
 
 def test_an_action_item_read_along_becomes_a_ticket_card_with_buttons(tmp_path):
