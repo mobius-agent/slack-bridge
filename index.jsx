@@ -434,13 +434,10 @@ export default function App({ token }) {
         <section className="sb-card">
           <h2>Channels</h2>
           <p className="sb-sub" style={{ marginBottom: 8 }}>
-            When someone asks in a channel, the bot first reads the thread and the last few messages
-            there, plus the notes it keeps for that channel. Switch a channel on to let it <b>read
-            along</b>: when there’s new talk from people who can use it, it takes a look on your AI
-            plan (every half hour at most, or every five minutes at the Quick pace) and offers help
-            in a thread only when it’s clearly useful,
-            at most {channels.limits.offers_per_day || 3} times a channel a day. It can only search
-            the web while reading along.
+            Before answering, the bot reads the thread, recent messages and its notes for the channel.
+            Switch a channel on to let it <b>read along</b>: it checks new talk at most every 30 minutes
+            (5 at Quick pace) on your AI plan, using only the web, and offers help at most
+            {' '}{channels.limits.offers_per_day || 3} times a day.
           </p>
           <Channels state={channels} />
         </section>
