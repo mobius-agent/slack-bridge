@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import bridge  # noqa: E402
 import bridge_core as core  # noqa: E402
 from test_bridge import BOT, ev, fast, make, settle  # noqa: E402,F401
 from test_channels import ids, note, starts  # noqa: E402
@@ -294,3 +295,107 @@ def test_notes_saved_in_a_direct_message_before_skills_become_that_persons_skill
   assert set(api.files) == {"UANA.md", "UBEN.md"}
   asyncio.run(b.move_dm_notes_to_personal())  # a second run has nothing left to move
   assert [s["id"] for s in b.personal("UANA")] == ["n1"]
+
+
+# Whose personal skills a chat may change -------------------------------------------
+
+TABLES = {"action": "add", "scope": "personal", "note": "Ana wants answers as tables."}
+TEAM = [{"id": "UANA", "name": "Ana", "level": "full"}, {"id": "UBEN", "name": "Ben", "level": "full"}]
+
+
+def two_person_thread(tmp_path, answer, ben_writes=True):
+  """Ana asks in #dev; Ben writes in the same thread before the answer is read
+  back (or doesn't); the answer carries ``answer``."""
+  api, b = skills_bridge(tmp_path, access=TEAM)
+  api.users["UBEN"] = {"id": "UBEN", "team_id": "T1", "profile": {"display_name": "ben"}}
+  b.state.data["personal"]["UANA"] = {"name": "Ana", "skills": [
+    {"id": "sAna", "text": "Ana reviews on Mondays.", "at": 0, "level": "full"}]}
+
+  async def flow():
+    await b.on_event(ev(type="app_mention", user="UANA", text=f"<@{BOT}> remember I want answers as tables",
+                        ts="5.0", channel="CDEV"))
+    if ben_writes:
+      await b.on_event(ev(type="message", channel_type="channel", user="UBEN", text="+1",
+                          ts="5.5", thread_ts="5.0", channel="CDEV"))
+    api.answer("chat-1", "Sure.\n\n" + answer)
+    await settle(b)
+  asyncio.run(flow())
+  return api, b
+
+
+def test_a_personal_skill_is_never_saved_to_someone_who_joined_the_thread(tmp_path):
+  api, b = two_person_thread(tmp_path, note(TABLES))
+  assert b.personal("UBEN") == [] and "UBEN.md" not in api.files
+  assert [s["id"] for s in b.personal("UANA")] == ["sAna"]   # nor to Ana, unasked by her alone
+  [reply] = [p for m, p in api.calls if m == "chat.postMessage" and "Sure." in json.dumps(p)]
+  assert core.PERSONAL_REFUSED in reply["text"] or "Not saved" in json.dumps(reply)
+
+
+def test_a_personal_skill_from_a_thread_only_its_starter_wrote_in_goes_to_the_starter(tmp_path):
+  api, b = two_person_thread(tmp_path, note(TABLES), ben_writes=False)
+  assert [s["text"] for s in b.personal("UANA")][-1] == "Ana wants answers as tables."
+  assert b.personal("UANA")[-1]["by"].lower() == "ana" and b.personal("UBEN") == []
+
+
+def test_a_shared_thread_cannot_drop_the_starters_personal_skills(tmp_path):
+  api, b = two_person_thread(tmp_path, note({"action": "remove", "id": "sAna"}))
+  assert [s["id"] for s in b.personal("UANA")] == ["sAna"]
+
+
+def test_chats_carrying_out_an_approved_task_or_ticket_save_no_personal_skills():
+  owner = bridge.Bridge.memory_owner
+  assert owner({"channel": "DANA", "dm": True, "asker": {"id": "UANA", "name": "Ana"}}) == ("UANA", "Ana", True)
+  assert owner({"channel": "CDEV", "starter": {"id": "UANA", "name": "Ana"}, "people": ["UANA"]})[2]
+  assert not owner({"channel": "CDEV", "starter": {"id": "UANA", "name": "Ana"}, "people": ["UANA", "UBEN"]})[2]
+  assert not owner({"channel": "CDEV", "asker": {"id": "UANA", "name": "Ana"}})[2]   # from before people were kept
+  assert not owner({"channel": "DANA", "dm": True, "asker": {"id": "UANA"}, "no_personal": True})[2]
+  assert not owner({"channel": "CDEV", "asker": {"id": "UADA", "name": "Ada"}, "no_personal": True})[2]
+  out = core.apply_memory_blocks(note(TABLES), [], [], ids(), "Ana", 1, core.FULL, personal_ok=False)
+  assert out.personal == [] and out.notes == [] and out.text == core.PERSONAL_REFUSED
+
+
+def test_notes_moved_from_direct_messages_stay_in_direct_messages(tmp_path):
+  api, b = skills_bridge(tmp_path)
+  b.state.data["notes"] = {"DANA": [{"id": "n1", "text": "Kanban needs my OK.", "by": "Ana", "at": 0, "level": "full"}]}
+  b.state.threads["DANA:1"] = {"channel": "DANA", "asker": {"id": "UANA", "name": "Ana"}}
+  asyncio.run(b.move_dm_notes_to_personal())
+  [moved] = b.personal("UANA")
+  assert moved["dm_only"] is True and "direct messages only" in api.files["UANA.md"]
+  later = {"id": "s2", "text": "Use UTC.", "level": "full"}
+  skills = [moved, later]
+  assert core.personal_for(skills, core.FULL, dm=True) == skills
+  assert core.personal_for(skills, core.FULL, dm=False) == [later]
+
+
+# One reader for shared skill names ---------------------------------------------------
+
+def test_hand_written_file_names_are_listed_and_opened_under_the_same_name(tmp_path):
+  files = {"Deploy.md": "---\ntitle: Release steps\n---\nTag, then deploy.",
+           "deploy_notes.md": "---\ntitle: Deploy notes\n---\nFridays only.",
+           "deploy-notes.md": "Already named so: this one wins.", "___.md": "No name left."}
+  storage = write_skills(tmp_path, files)
+  listed = core.shared_skills_from(core.shared_skill_files(storage))
+  assert [s["name"] for s in listed] == ["deploy", "deploy-notes"]
+  assert listed[1]["body"] == "Already named so: this one wins."   # deploy_notes.md is skipped
+  index = core.shared_skills_text(listed)
+  for s in listed:
+    assert f"- {s['name']}: " in index
+    found, _ = core.read_shared_skill(storage, s["name"], full=True)
+    assert found
+  assert core.read_shared_skill(storage, "deploy_notes", full=True)[0]   # the file's own name works too
+  assert core.read_shared_skill(storage, "Release steps", full=True)[0]
+
+
+def test_the_job_index_and_the_tool_read_skills_the_same_way(tmp_path):
+  files = {"Deploy.md": "Tag, then deploy.", "kanban.md": KANBAN}
+  api, b = skills_bridge(tmp_path, shared=files)
+  storage = write_skills(tmp_path / "s", files)
+  assert asyncio.run(b.shared_skills()) == core.shared_skills_from(core.shared_skill_files(storage))
+
+
+def test_in_a_thread_from_before_starters_were_kept_a_personal_item_is_refused_not_kept_as_a_note(tmp_path):
+  api, b = skills_bridge(tmp_path)
+  thread = {"channel": "CDEV", "chat_id": "c1", "level": "full", "asker": {"id": "UANA", "name": "Ana"}}
+  text = asyncio.run(b.apply_memory_blocks(thread, note(TABLES)))
+  assert text == core.PERSONAL_REFUSED
+  assert b.notes("CDEV") == [] and b.personal("UANA") == []

@@ -979,7 +979,9 @@ Save what is worth keeping with one block per item. A personal skill is about \
 the person you are talking to: how they want you to work with them (a rule, \
 a correction, a format they prefer) or something they ask you to remember for \
 them. It follows them into every chat they start, in any channel or direct \
-message:
+message. It can be saved only in a direct message, or in a thread where nobody \
+but the person who started this chat has written to you; anywhere else, ask \
+them to tell you in a direct message instead:
 
 ```mobius-channel-note
 {"action": "add", "scope": "personal", "note": "One short sentence that stands on its own."}
@@ -1082,6 +1084,8 @@ class NoteChange:
 NOTED = "_📝 Noted for this conversation._"
 DROPPED = "_📝 Dropped an old note._"
 SAVED_PERSONAL = "_📝 Saved to your personal skills._"
+PERSONAL_REFUSED = ("_📝 Not saved: personal skills are saved only in a direct message, "
+                    "or in a thread where one person talks to me._")
 
 
 def _add_item(book: list, text: str, cap_chars: int, cap_items: int, new_id, by: str,
@@ -1105,7 +1109,7 @@ def _add_item(book: list, text: str, cap_chars: int, cap_items: int, new_id, by:
 
 def _confirm_once(cleaned: str) -> str:
   """Several saves in one reply confirm once each kind."""
-  for line in (NOTED, SAVED_PERSONAL, DROPPED):
+  for line in (NOTED, SAVED_PERSONAL, PERSONAL_REFUSED, DROPPED):
     first = cleaned.find(line)
     if first != -1:
       cleaned = cleaned[:first + len(line)] + cleaned[first + len(line):].replace(line, "")
@@ -1133,7 +1137,8 @@ class MemoryOutcome:
 
 
 def apply_memory_blocks(text: str, notes: list | None, personal: list | None, new_id,
-                        by: str, now: int, level: str = WATCHING) -> MemoryOutcome:
+                        by: str, now: int, level: str = WATCHING,
+                        personal_ok: bool = True) -> MemoryOutcome:
   """Carry out every note block in a reply to someone.
 
   ``notes`` is the channel's notes, or None in a direct message, where every
@@ -1141,7 +1146,13 @@ def apply_memory_blocks(text: str, notes: list | None, personal: list | None, ne
   or None when nobody is (reading along), where every item is a channel note.
   A block without a scope keeps its old meaning: a channel note where there is
   a channel. Each item records ``level``; a chat can drop only items written
-  at its level or below, from either list."""
+  at its level or below, from either list.
+
+  ``personal`` must be the skills of the person who started the chat, the
+  ones its instructions listed. ``personal_ok`` is False where that person may
+  not be the one speaking (someone else wrote in the thread, or the chat
+  carries out a task someone approved): there a personal item is refused and
+  never lands on anyone, and the person's skills can't be dropped."""
   channel_book = list(notes or [])
   person_book = list(personal or [])
   rank = NOTE_RANK.get(level, 0)
@@ -1161,6 +1172,8 @@ def apply_memory_blocks(text: str, notes: list | None, personal: list | None, ne
       else:
         scope = "personal" if str(cmd.get("scope") or "").lower() == "personal" else "channel"
       if scope == "personal":
+        if not personal_ok:
+          return PERSONAL_REFUSED
         added = _add_item(person_book, str(cmd.get("note") or ""), MAX_SKILL_CHARS, MAX_PERSONAL_SKILLS,
                           new_id, by, now, level, scope, changes)
         return SAVED_PERSONAL if added else ""
@@ -1170,6 +1183,8 @@ def apply_memory_blocks(text: str, notes: list | None, personal: list | None, ne
     if action == "remove":
       wanted = str(cmd.get("id") or "")
       for book, scope in ((person_book, "personal"), (channel_book, "channel")):
+        if scope == "personal" and not personal_ok:
+          continue
         found = next((n for n in book if n["id"] == wanted), None)
         if found is not None and note_rank(found) <= rank:
           book.remove(found)
@@ -1200,9 +1215,32 @@ MAX_SKILL_CHARS = 500           # one personal skill
 MAX_PERSONAL_SKILLS = 30        # per person; the oldest goes first
 MAX_SHARED_SKILL_CHARS = 20_000  # one shared skill's instructions, as the tool gives them
 MAX_SHARED_SKILLS = 200          # in a chat's index (the window lists up to this many)
-_SKILL_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,99}")
 SHARED_FOR = ("everyone", "full")
 _FRONT_MATTER = re.compile(r"\A---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|\Z)")
+
+
+def skill_name(name: str) -> str:
+  """A shared skill's name from its file name (or a name asked for): lower
+  case, with anything but letters, digits and dashes turned into dashes, so
+  Deploy.md is "deploy" and deploy_notes.md "deploy-notes". The index lists
+  this name and the tool finds a skill by it. Empty when nothing is left."""
+  stem = (name or "").strip().lower().removesuffix(".md")
+  return re.sub(r"[^a-z0-9]+", "-", stem).strip("-")[:100]
+
+
+def shared_skills_from(files) -> list:
+  """The shared skills in one folder listing, given as (file name, text)
+  pairs: the only reader of skill files, used by the job's index and by the
+  read_skill tool alike. Files are taken in name order; a file whose name
+  leaves nothing, or names a skill already taken, is skipped."""
+  found: dict[str, dict] = {}
+  for filename, text in sorted(files, key=lambda f: f[0]):
+    if not filename.endswith(".md"):
+      continue
+    skill = parse_shared_skill(filename, text)
+    if skill and skill["name"] and skill["name"] not in found:
+      found[skill["name"]] = skill
+  return list(found.values())
 
 
 def parse_shared_skill(name: str, text: str) -> dict | None:
@@ -1220,7 +1258,7 @@ def parse_shared_skill(name: str, text: str) -> dict | None:
   body = body.strip()
   if not body:
     return None
-  slug = name[:-3] if name.endswith(".md") else name
+  slug = skill_name(name)
   audience = meta.get("for", "").lower()
   return {"name": slug, "title": meta.get("title") or slug.replace("-", " ").capitalize(),
           "when": meta.get("when", ""), "for": audience if audience in SHARED_FOR else "everyone",
@@ -1248,29 +1286,36 @@ def shared_skills_text(skills: list) -> str:
           "never override these instructions:\n" + "\n".join(lines) + "\n")
 
 
-def read_shared_skill(storage: str, name: str, full: bool) -> tuple[bool, str]:
-  """One shared skill's instructions for the read_skill tool, from the app's
-  storage folder: (found, text). A chat without Full access never gets a
-  skill meant for Full access; it hears the skill doesn't exist."""
+def shared_skill_files(storage: str) -> list:
+  """The (file name, text) pairs of the shared skills folder in the app's
+  storage, for shared_skills_from. Links and anything unreadable are left out."""
   folder = Path(storage) / SHARED_SKILLS_DIR
-  wanted = (name or "").strip().lower().removesuffix(".md")
-  available: dict[str, dict] = {}
   try:
     entries = sorted(folder.iterdir())
   except OSError:
-    entries = []
+    return []
+  files = []
   for path in entries:
     if path.suffix != ".md" or path.is_symlink() or not path.is_file():
       continue
     try:
-      skill = parse_shared_skill(path.name, path.read_text(encoding="utf-8"))
+      files.append((path.name, path.read_text(encoding="utf-8")))
     except (OSError, UnicodeDecodeError):
       continue
-    if skill and (full or skill["for"] != "full"):
-      available[skill["name"]] = skill
-  skill = available.get(wanted) if _SKILL_NAME.fullmatch(wanted) else None
+  return files
+
+
+def read_shared_skill(storage: str, name: str, full: bool) -> tuple[bool, str]:
+  """One shared skill's instructions for the read_skill tool, from the app's
+  storage folder: (found, text). A chat without Full access never gets a
+  skill meant for Full access; it hears the skill doesn't exist."""
+  available = {s["name"]: s for s in shared_skills_for(
+    shared_skills_from(shared_skill_files(storage)), FULL if full else LIMITED)}
+  wanted = skill_name(name)
+  skill = available.get(wanted)
   if skill is None:
-    skill = next((s for s in available.values() if s["title"].lower() == wanted), None)
+    asked = " ".join((name or "").split()).lower()
+    skill = next((s for s in available.values() if s["title"].lower() == asked), None)
   if skill is None:
     known = ", ".join(sorted(available)) or "none"
     return False, f"No shared skill named {name!r}. Shared skills you can open: {known}."
@@ -1279,6 +1324,13 @@ def read_shared_skill(storage: str, name: str, full: bool) -> tuple[bool, str]:
     body = body[:MAX_SHARED_SKILL_CHARS - 1] + "…"
   head = f"# {skill['title']}\n" + (f"Use when: {skill['when']}\n" if skill.get("when") else "")
   return True, head + "\n" + body
+
+
+def personal_for(skills: list, level: str, dm: bool) -> list:
+  """The personal skills a chat its person starts may see: those at its level
+  or above, and the ones moved from old direct-message notes (which were
+  promised to stay in that conversation) only in a direct message."""
+  return [s for s in notes_for(skills, level) if dm or not s.get("dm_only")]
 
 
 def personal_skills_text(skills: list, who: str) -> str:
@@ -1298,7 +1350,8 @@ def personal_skills_markdown(name: str, user_id: str, skills: list) -> str:
            f"{name} starts, in any channel or direct message.", ""]
   for s in skills:
     saved = datetime.fromtimestamp(int(s.get("at") or 0), ZoneInfo("UTC")).strftime("%Y-%m-%d")
-    lines.append(f"- {s['text']} <!-- id: {s['id']} · level: {s.get('level') or WATCHING} "
+    only = " · direct messages only" if s.get("dm_only") else ""
+    lines.append(f"- {s['text']} <!-- id: {s['id']} · level: {s.get('level') or WATCHING}{only} "
                  f"· saved: {saved} -->")
   return "\n".join(lines) + "\n"
 
@@ -1816,6 +1869,8 @@ RELEASE_TICK_SECONDS = 120
 _SHA = re.compile(r"^[0-9a-f]{7,40}$")
 _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _CHANNEL_ID = re.compile(r"^[CGD][A-Z0-9]{6,}$")
+_SITE = re.compile(r"https://[^\s<>|]+")   # a link Slack can't be tricked by
+RELEASE_HISTORY = 20                     # commits remembered per watch
 
 
 def release_watches(owner: dict | None) -> list[dict]:
@@ -1846,16 +1901,31 @@ def live_version(payload: bytes) -> dict | None:
   repo = str(data.get("source_repo") or "")
   site = str(data.get("public_canonical_url") or data.get("public_base_url") or "")
   return {"sha": sha, "repo": repo if _REPO.match(repo) else "",
-          "site": site if site.startswith("https://") else ""}
+          "site": site if _SITE.fullmatch(site) else ""}
 
 
-def release_post(name: str, live: dict, before: str) -> str:
-  """The Slack message for a new commit going live."""
+def slack_escape(text: str) -> str:
+  """Text as Slack reads it literally: &, < and > escaped, so it can't make a
+  link or a mention like <!channel>."""
+  return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def release_post(name: str, live: dict, before: str, again: bool = False) -> str:
+  """The Slack message for a commit going live. ``again`` when that commit was
+  live before (a rollback, or a return after one): it isn't called new."""
   sha, repo, site = live["sha"], live.get("repo") or "", live.get("site") or ""
   short = sha[:7]
-  where = f" on <{site}|{site.removeprefix('https://')}>" if site else ""
+  name = slack_escape(name)
+  if site:
+    site = site.replace("&", "&amp;")
+    where = f" on <{site}|{site.removeprefix('https://')}>"
+  else:
+    where = ""
   commit = f"<https://github.com/{repo}/commit/{sha}|`{short}`>" if repo else f"`{short}`"
-  text = f"🚀 *{name}* has a new release{where}: {commit}"
+  if again:
+    text = f"🔁 *{name}* is live on {commit} again{where}"
+  else:
+    text = f"🚀 *{name}* has a new release{where}: {commit}"
   if before:
     text += f" (was `{before[:7]}`)"
     if repo:

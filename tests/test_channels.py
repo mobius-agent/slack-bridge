@@ -686,3 +686,16 @@ def test_a_quick_watched_channel_starts_its_look_sooner(tmp_path):
     b.look_tasks["CDEV"].cancel()
 
   asyncio.run(flow())
+
+
+def test_each_watched_channel_publishes_the_limits_of_its_own_pace(tmp_path):
+  owner = {"watched": ["CDEV", "COPS"], "settings": {"CDEV": {"pace": "quick"}}}
+  api, b = bridge_with(tmp_path, owner=owner, access=[ANA])
+  b.watch_state("CDEV"), b.watch_state("COPS")
+  asyncio.run(b.tick_watch())
+  watch = published_channels(api)["watch"]
+  _, quick_gap, quick_day = core.PACES["quick"]
+  assert (watch["CDEV"]["gap_minutes"], watch["CDEV"]["looks_per_day"]) == (quick_gap // 60, quick_day)
+  assert (watch["COPS"]["gap_minutes"], watch["COPS"]["looks_per_day"]) == \
+    (core.WATCH_GAP_SECONDS // 60, core.MAX_LOOKS_PER_DAY)
+  assert "looks_per_day" not in published_channels(api)["limits"]

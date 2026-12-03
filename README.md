@@ -52,16 +52,23 @@ their locked-down environment that chat's outbox as its only writable folder.
   Markdown, and who gets it (everyone, or Full access only, which keeps it from
   Limited and Ask-first chats and from reading along). Each is a markdown file
   in the app's storage (`skills/shared/<name>.md`, front matter `title`,
-  `when`, `for`), so it can also be written by hand. The bridge reads them
+  `when`, `for`), so it can also be written by hand; its name is the file
+  name in lower case with anything but letters, digits and dashes turned into
+  dashes (`deploy_notes.md` is `deploy-notes`). The bridge reads them
   again at most once a minute and gives them to every new chat, ticket and
   approved task. **Personal skills** are what one person asked the bot to
   remember about working with them ("always…", "remember that I…"): the
   agent saves them itself, they follow that person into every chat they
-  start, in any channel or DM, and nobody else's chats get them. The bridge
+  start, in any channel or DM, and nobody else's chats get them. One is saved
+  only in a DM, or in a thread where nobody but the person who started the
+  chat has written to the bot, so it always lands on the person it is about;
+  chats that carry out an approved task or ticket save none. The bridge
   keeps each person's in `skills/people/<Slack user id>.md`. The owner can
   delete a personal skill, or share it with everyone, which turns it into a
-  shared skill. In a direct message everything saved is personal; notes
-  saved in DMs before skills existed were moved to their person's skills.
+  shared skill. In a direct message everything saved is personal. Notes
+  saved in DMs before skills existed were moved to their person's skills and
+  marked for direct messages only, as those notes promised, so they never
+  reach a channel chat.
 - **Notes:** when someone states a lasting fact about a channel's work, or asks
   the bot to remember something there, the agent saves a short note (at any
   access level). Notes are given only to chats in that same conversation, up
@@ -187,8 +194,9 @@ the date and its previous post.
 ## Release posts
 
 The bridge can post in a channel whenever a site goes live on a new commit.
-The owner lists each site's public version endpoint (JSON naming the live
-commit as `git_sha`, like `https://www.mobius.you/version`) and a channel ID in
+The owner adds each one under **Channels → Release posts**: a name, the site's
+public version endpoint (JSON naming the live commit as `git_sha`, like
+`https://www.mobius.you/version`) and the channel. The window keeps them in
 `releases-owner.json` in the app's storage:
 
 ```json
@@ -198,7 +206,9 @@ commit as `git_sha`, like `https://www.mobius.you/version`) and a channel ID in
 The job reads each endpoint every 2 minutes. The first read only notes the
 commit, so nothing old is announced. After that it posts once per new commit,
 with links to the commit and to what changed since the last post when the
-endpoint names its GitHub repo (`source_repo`). The bot must be in the channel;
+endpoint names its GitHub repo (`source_repo`). A commit that was live before
+(a rollback, or a return after one) is posted as live again, not as a new
+release. The bot must be in the channel;
 until it is, the Channels tab shows the problem and the post is retried. A
 watch with `"paused": true` is skipped.
 

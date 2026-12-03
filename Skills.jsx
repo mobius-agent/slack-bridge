@@ -47,6 +47,11 @@ export const SKILLS_CSS = `
   .sbk-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
   .sbk-actions { display: flex; gap: 8px; justify-content: flex-end; }
   .sbk-person { padding: 10px 0; border-top: 1px solid var(--border); }
+  .sbk-confirm { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap;
+    margin-top: 8px; padding: 10px 12px; border-radius: 10px; font-size: 13px;
+    background: color-mix(in srgb, var(--danger) 8%, transparent); color: var(--text); }
+  .sbk-confirm .sb-btn { min-height: 40px; font-size: 14px; }
+  .sbk-confirm .sb-btn.danger { background: var(--danger); color: #fff; }
   .sbk-person:first-of-type { border-top: 0; }
   .sbk-person .sbc-notes { margin-left: 44px; }
   .sbk-person .sbc-note { align-items: center; }
@@ -195,6 +200,8 @@ export function Skills({ shared, channels }) {
   // skill a new shared one is made from, dropped once that is saved.
   const [editing, setEditing] = useState(null)
   const [sharing, setSharing] = useState(null)
+  // The shared skill whose Delete was pressed: it asks once before deleting.
+  const [confirming, setConfirming] = useState(null)
   const people = Object.entries(channels.people || {})
     .map(([id, p]) => ({ id, name: p.name || id, skills: (p.skills || []).filter((s) => !channels.choices.deleted_notes.includes(s.id)) }))
     .filter((p) => p.skills.length)
@@ -241,13 +248,23 @@ export function Skills({ shared, channels }) {
             </div>
             {s.when && <div className="sbk-when">Use when: {s.when}</div>}
             <div className="sbk-body">{s.body}</div>
+            {confirming === s.name && (
+              <div className="sbk-confirm" role="group" aria-label={`Delete ${s.title}?`}>
+                <span>Delete “{s.title}”? The bot stops using it, and it can’t be undone.</span>
+                <span className="sbk-actions">
+                  <button type="button" className="sb-btn quiet" onClick={() => setConfirming(null)} autoFocus>Keep</button>
+                  <button type="button" className="sb-btn danger" disabled={shared.busy}
+                    onClick={async () => { await shared.remove(s.name); setConfirming(null) }}>Delete</button>
+                </span>
+              </div>
+            )}
           </div>
           <button type="button" className="sbk-icon-btn" disabled={shared.busy}
-            onClick={() => { setSharing(null); setEditing(s) }} aria-label={`Edit ${s.title}`}>
+            onClick={() => { setSharing(null); setConfirming(null); setEditing(s) }} aria-label={`Edit ${s.title}`}>
             <EditPencil width={16} height={16} />
           </button>
-          <button type="button" className="sbk-icon-btn del" disabled={shared.busy}
-            onClick={() => shared.remove(s.name)} aria-label={`Delete ${s.title}`}>
+          <button type="button" className="sbk-icon-btn del" disabled={shared.busy || confirming === s.name}
+            onClick={() => setConfirming(s.name)} aria-label={`Delete ${s.title}`}>
             <Trash width={16} height={16} />
           </button>
         </div>
@@ -274,7 +291,7 @@ export function Skills({ shared, channels }) {
               <div className="sbc-note" key={s.id}>
                 <span className="sbc-note-text">
                   {s.text}
-                  <span className="sbc-note-by">{NOTE_LEVEL[s.level] || NOTE_LEVEL.watching} · {ago(s.at)}</span>
+                  <span className="sbc-note-by">{NOTE_LEVEL[s.level] || NOTE_LEVEL.watching}{s.dm_only ? ' · direct messages only' : ''} · {ago(s.at)}</span>
                 </span>
                 <button type="button" className="sbk-icon-btn" disabled={channels.busy || shared.busy || !!editing}
                   onClick={() => shareSkill(p, s)} aria-label={`Share with everyone: ${s.text}`} title="Share with everyone">

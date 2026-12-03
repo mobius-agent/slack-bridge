@@ -770,7 +770,7 @@ class Bridge:
             self.api.app_id, level, who=core.sender(user, msg.user), where=where,
             notes=[] if msg.is_dm else core.notes_for(self.notes(msg.channel), level),
             shared=core.shared_skills_for(await self.shared_skills(), level),
-            personal=core.notes_for(self.personal(msg.user), level)),
+            personal=core.personal_for(self.personal(msg.user), level, msg.is_dm)),
           "owner_visible": True,
         }
         if chosen:
@@ -785,8 +785,12 @@ class Bridge:
           chat_id = started.get("chat_id")
           if not chat_id:
             raise RuntimeError(f"no chat started: {started}")
+        # The starter's personal skills are in its instructions, so only
+        # they can be saved to or dropped from; "people" is everyone who has
+        # written to this chat, which decides whether that's still safe.
         thread = {"chat_id": chat_id, "channel": msg.channel, "dm": msg.is_dm,
-                  "thread_ts": msg.thread_ts, "posted": [], "level": level}
+                  "thread_ts": msg.thread_ts, "posted": [], "level": level,
+                  "starter": {"id": msg.user, "name": core.display_name(user)}, "people": [msg.user]}
         self.state.threads[key] = thread
         if chosen:
           await send(chat_id)
@@ -803,6 +807,8 @@ class Bridge:
                       "Möbius couldn't take this request right now. Please try again shortly.")
       return
     thread.setdefault("pending", []).append({"ts": msg.ts})
+    if "people" in thread and msg.user not in thread["people"]:
+      thread["people"].append(msg.user)
     # Who asked last and where: a schedule set up in this turn posts there.
     thread["where"] = where
     thread["asker"] = {"id": msg.user, "name": core.display_name(user)}
@@ -1388,6 +1394,7 @@ class Bridge:
       "chat_id": chat_id, "channel": item["channel"], "thread_ts": item["thread_ts"], "posted": [],
       "level": core.FULL, "where": item.get("where"), "asker": person, "since": since,
       "watching": True, "watch_started": time.time(), "pending": [], "approval": item["id"],
+      "no_personal": True,
     }
     self.state.save()
     await self.post(item["channel"], item["thread_ts"],
@@ -1413,7 +1420,7 @@ class Bridge:
     self.state.threads[key] = {
       "chat_id": chat_id, "channel": item["channel"], "thread_ts": item["thread_ts"], "posted": [],
       "level": core.FULL, "where": item.get("where"), "asker": {"id": uid, "name": by}, "since": since,
-      "watching": True, "watch_started": time.time(), "pending": [],
+      "watching": True, "watch_started": time.time(), "pending": [], "no_personal": True,
     }
     self.state.save()
     self.watch(key)
@@ -1685,20 +1692,19 @@ class Bridge:
 
   async def apply_memory_blocks(self, thread: dict, text: str) -> str:
     """Save or drop the personal skills and channel notes an answer asked for,
-    before it reaches Slack. Personal ones belong to the person it answers (the
-    last to write in the thread); in a direct message everything is personal."""
+    before it reaches Slack. Personal ones belong to the person who started
+    the chat, whose skills its instructions list, and are kept only while
+    nobody else has written to it; in a direct message everything is personal."""
     if "mobius-channel-note" not in (text or ""):
       return text
     channel = thread["channel"]
     where = thread.get("where") or ""
-    asker = thread.get("asker") or {}
-    uid = asker.get("id") or ""
-    by = asker.get("name") or "someone in Slack"
+    uid, by, personal_ok = self.memory_owner(thread)
     level = core.ASK if thread.get("approval") else thread.get("level") or core.FULL
     dm = thread.get("dm", channel.startswith("D"))
     outcome = core.apply_memory_blocks(
-      text, None if dm else self.notes(channel), self.personal(uid) if uid else None,
-      self.new_note_id, by, int(time.time()), level)
+      text, None if dm else self.notes(channel), self.personal(uid) if uid else [],
+      self.new_note_id, by, int(time.time()), level, personal_ok=personal_ok)
     if not outcome.changes:
       return outcome.text
     scopes = {c.scope for c in outcome.changes}
@@ -1716,6 +1722,24 @@ class Bridge:
       await self.write_personal_file(uid)
     await self.publish_channels()
     return outcome.text
+
+  @staticmethod
+  def memory_owner(thread: dict) -> tuple[str, str, bool]:
+    """Whose personal skills a chat's note blocks act on, by what name, and
+    whether that is allowed now: (user id, name, allowed). The person is the
+    one who started the chat. It is allowed in a direct message (one person,
+    always) and in a thread nobody else has written to; never in a chat that
+    carries out an approved task or ticket. A thread from before this was
+    tracked counts as shared."""
+    starter = thread.get("starter") or {}
+    asker = thread.get("asker") or {}
+    dm = thread.get("dm", str(thread.get("channel") or "").startswith("D"))
+    if not starter and dm:
+      starter = asker  # one person in a direct message, then as now
+    uid = starter.get("id") or ""
+    by = starter.get("name") or asker.get("name") or "someone in Slack"
+    alone = dm or (thread.get("people") or []) == [uid]
+    return uid, by, bool(uid) and alone and not thread.get("no_personal")
 
   # Skills ---------------------------------------------------------------------------
 
@@ -1756,7 +1780,7 @@ class Bridge:
         return []
       if status != 200:
         return None
-      found = []
+      files = []
       for entry in json.loads(payload).get("entries") or []:
         name = entry.get("name") or ""
         if entry.get("type") != "file" or not name.endswith(".md"):
@@ -1764,10 +1788,8 @@ class Bridge:
         status, _, body = self.api.request("GET", f"{base}/{core.SHARED_SKILLS_DIR}/{name}")
         if status != 200:
           return None
-        skill = core.parse_shared_skill(name, body.decode("utf-8", "replace"))
-        if skill:
-          found.append(skill)
-      return found
+        files.append((name, body.decode("utf-8", "replace")))
+      return core.shared_skills_from(files)
     try:
       found = await asyncio.to_thread(read)
     except (OSError, ValueError):
@@ -1779,7 +1801,8 @@ class Bridge:
 
   async def move_dm_notes_to_personal(self) -> None:
     """Notes saved in a direct message before personal skills existed become
-    that person's personal skills."""
+    that person's personal skills, marked for direct messages only: they were
+    promised to stay in that conversation, so they never reach a channel chat."""
     moved = []
     for conversation in [c for c in self.state.data["notes"] if c.startswith("D")]:
       items = self.state.data["notes"][conversation]
@@ -1800,7 +1823,7 @@ class Bridge:
       skills = list(self.personal(uid))
       for item in items:
         if not any(s["text"].lower() == item["text"].lower() for s in skills):
-          skills.append(item)
+          skills.append({**item, "dm_only": True})
       self.set_personal(uid, name, skills[-core.MAX_PERSONAL_SKILLS:])
       del self.state.data["notes"][conversation]
       self.state.data["note_where"].pop(conversation, None)
@@ -1929,7 +1952,9 @@ class Bridge:
   async def publish_channels(self) -> None:
     watch = {}
     for cid, w in self.state.data["watch"].items():
+      _, gap, per_day = core.PACES[core.channel_pace(self.channel_choices, cid)]
       watch[cid] = {"waiting": len(w.get("buffer") or []), "looks": w.get("looks", 0),
+                    "looks_per_day": per_day, "gap_minutes": gap // 60,
                     "offers": w.get("offers", 0), "review_offers": w.get("review_offers", 0),
                     "day": w.get("day"),
                     "last_look": w.get("last_look", 0), "last": w.get("last") or {},
@@ -1943,9 +1968,7 @@ class Bridge:
       {"channels": self.state.data.get("channel_list") or [], "notes": notes, "watch": watch,
        "people": people,
        "limits": {"offers_per_day": core.MAX_OFFERS_PER_DAY,
-                  "review_offers_per_day": core.MAX_REVIEW_OFFERS_PER_DAY,
-                  "looks_per_day": core.MAX_LOOKS_PER_DAY,
-                  "gap_minutes": core.WATCH_GAP_SECONDS // 60},
+                  "review_offers_per_day": core.MAX_REVIEW_OFFERS_PER_DAY},
        "updated_at": int(time.time())})
 
   # Release posts ------------------------------------------------------------------
@@ -1988,14 +2011,17 @@ class Bridge:
         continue
       if not r.get("sha"):  # first read: note it, never announce old news
         r["sha"] = live["sha"]
+        r["history"] = [live["sha"]]
         r.pop("problem", None)
         continue
       if live["sha"] == r["sha"]:
         r.pop("problem", None)
         continue
+      history = r.get("history") or [r["sha"]]
+      again = live["sha"] in history
       try:
         await self.slack("chat.postMessage", {
-          "channel": w["channel"], "text": core.release_post(w["name"], live, r["sha"]),
+          "channel": w["channel"], "text": core.release_post(w["name"], live, r["sha"], again),
           "unfurl_links": False, "unfurl_media": False}, as_json=True)
       except SlackError as exc:
         reason = str(exc)
@@ -2003,6 +2029,7 @@ class Bridge:
           reason = "The bot isn't in that channel. Invite it there with /invite and the bot's name."
         self.release_problem(w, r, f"Couldn't post {live['sha'][:7]}: {reason[:160]}")
         continue
+      r["history"] = ([s for s in history if s != live["sha"]] + [live["sha"]])[-core.RELEASE_HISTORY:]
       r["last"] = {"sha": live["sha"], "before": r["sha"], "at": int(now)}
       r["sha"], r["posted_at"] = live["sha"], int(now)
       r.pop("problem", None)

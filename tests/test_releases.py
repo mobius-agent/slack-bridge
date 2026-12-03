@@ -117,3 +117,23 @@ def test_version_payloads_are_read_strictly():
   assert core.live_version(b"<html>login</html>") is None
   assert core.live_version(b'{"git_sha": "not a sha"}') is None
   assert core.live_version(json.dumps({"git_sha": NEW, "source_repo": "x y"}).encode())["repo"] == ""
+
+
+def test_a_commit_that_was_live_before_is_posted_as_live_again_not_new(tmp_path):
+  api, b = bridge_with(tmp_path, {"watches": [PROD]})
+  tick(b, version(OLD))
+  tick(b, version(NEW))
+  tick(b, version(OLD))            # rolled back
+  first, back = [p["text"] for p in api.posts()]
+  assert "has a new release" in first
+  assert "is live on" in back and " again" in back and "new release" not in back
+  tick(b, version(NEWER))
+  assert "has a new release" in api.posts()[-1]["text"]
+
+
+def test_a_site_link_or_name_cannot_inject_slack_markup():
+  assert core.live_version(json.dumps({"git_sha": OLD, "public_canonical_url": "https://x.example|<!channel>"}).encode())["site"] == ""
+  assert core.live_version(json.dumps({"git_sha": OLD, "public_canonical_url": "https://x.example/a>b"}).encode())["site"] == ""
+  text = core.release_post("Prod <!channel> & co", {"sha": NEW, "repo": "", "site": "https://x.example/?a=1&b=2"}, OLD)
+  assert "<!channel>" not in text and "&lt;!channel&gt; &amp; co" in text
+  assert "<https://x.example/?a=1&amp;b=2|x.example/?a=1&amp;b=2>" in text
