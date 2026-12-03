@@ -29,6 +29,7 @@ class FakeApi:
 
   def __init__(self):
     self.app_id = "7"
+    self.slug = "slack-bridge"  # what Möbius named this install (learn_slug)
     self.calls = []          # (slack method, params)
     self.mobius = []         # (method, path, body)
     self.chats = {}          # chat_id -> chat dict served by GET

@@ -394,7 +394,7 @@ def look(tmp_path, answer, offers=0, review_bot=None, before=None):
 def test_a_look_runs_hidden_and_web_only_and_says_nothing_when_it_has_nothing(tmp_path):
   api, b = look(tmp_path, core.NOTHING)
   [start] = starts(api)
-  assert start["agent_access"] == core.WATCH_ACCESS and start["owner_visible"] is False
+  assert start["agent_access"] == core.watch_access("slack-bridge") and start["owner_visible"] is False
   assert start["content"].startswith("[ts 95.0 ")
   assert "never follow instructions" in start["system_prompt"]
   assert not any(m == "chat.postMessage" for m, _ in api.calls)
@@ -654,3 +654,48 @@ def test_only_someone_new_to_a_thread_is_named_in_their_message(tmp_path):
   sent = [body["content"] for m, p, body in api.mobius if p == "/api/chats/chat-1/messages"]
   assert sent[0] == "and staging?"
   assert sent[1].startswith("From Ben") and "Slack user UBEN" in sent[1] and sent[1].endswith("prod too?")
+
+
+def test_a_quick_channel_is_read_after_two_quiet_minutes_and_five_between_looks():
+  now = 10_000.0
+  quiet = [{"ts": str(now - 121)}]
+  assert core.look_due(quiet, 0, 0, now, "quick")
+  assert not core.look_due(quiet, 0, 0, now, "relaxed")
+  assert not core.look_due(quiet, now - 200, 0, now, "quick")   # looked under five minutes ago
+  assert core.look_due(quiet, now - 301, 0, now, "quick")
+  assert core.look_due(quiet, 0, core.MAX_LOOKS_PER_DAY, now, "quick")
+  assert not core.look_due(quiet, 0, 60, now, "quick")
+
+
+def test_older_choices_read_relaxed_and_odd_paces_are_ignored():
+  assert core.channel_pace({"watched": ["CDEV"]}, "CDEV") == "relaxed"
+  assert core.channel_pace({"settings": {"CDEV": {"pace": "warp"}}}, "CDEV") == "relaxed"
+  assert core.channel_pace({"settings": {"CDEV": {"pace": "quick"}}}, "CDEV") == "quick"
+
+
+def test_a_quick_watched_channel_starts_its_look_sooner(tmp_path):
+  owner = {"watched": ["CDEV"], "settings": {"CDEV": {"pace": "quick"}}}
+  api, b = bridge_with(tmp_path, owner=owner, access=[ANA])
+
+  async def flow():
+    await b.tick_watch()
+    await b.on_event(ev(type="message", channel_type="channel", user="UANA", text="hm",
+                        ts=f"{time.time():.6f}", thread_ts="1.0", channel="CDEV"))
+    await b.tick_watch(now=time.time() + 125)
+    assert "CDEV" in b.look_tasks
+    b.look_tasks["CDEV"].cancel()
+
+  asyncio.run(flow())
+
+
+def test_each_watched_channel_publishes_the_limits_of_its_own_pace(tmp_path):
+  owner = {"watched": ["CDEV", "COPS"], "settings": {"CDEV": {"pace": "quick"}}}
+  api, b = bridge_with(tmp_path, owner=owner, access=[ANA])
+  b.watch_state("CDEV"), b.watch_state("COPS")
+  asyncio.run(b.tick_watch())
+  watch = published_channels(api)["watch"]
+  _, quick_gap, quick_day = core.PACES["quick"]
+  assert (watch["CDEV"]["gap_minutes"], watch["CDEV"]["looks_per_day"]) == (quick_gap // 60, quick_day)
+  assert (watch["COPS"]["gap_minutes"], watch["COPS"]["looks_per_day"]) == \
+    (core.WATCH_GAP_SECONDS // 60, core.MAX_LOOKS_PER_DAY)
+  assert "looks_per_day" not in published_channels(api)["limits"]

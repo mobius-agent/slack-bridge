@@ -142,7 +142,7 @@ def test_a_limited_new_thread_with_an_image_stays_confined(tmp_path):
   api.access = {"allowed": [{"id": "UANA", "name": "Ana", "level": core.LIMITED}], "blocked": []}
   dm(api, b)
   created = [b_ for m, p, b_ in api.mobius if p == "/api/app-chats"][0]
-  assert created["agent_access"] == core.LIMITED_ACCESS
+  assert created["agent_access"] == core.limited_access("slack-bridge")
   assert len(api.uploads) == 1
 
 
@@ -371,5 +371,5 @@ def test_a_limited_chat_gets_documents_too(tmp_path):
   api.access = {"allowed": [{"id": "UANA", "name": "Ana", "level": core.LIMITED}], "blocked": []}
   dm(api, b, files=(document(),))
   created = [b_ for m, p, b_ in api.mobius if p == "/api/app-chats"][0]
-  assert created["agent_access"] == core.LIMITED_ACCESS
+  assert created["agent_access"] == core.limited_access("slack-bridge")
   assert [name for _, name in api.uploads] == ["report.pdf"]
