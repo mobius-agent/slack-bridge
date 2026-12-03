@@ -134,6 +134,27 @@ def test_a_workspace_member_nobody_saved_can_ask_too(tmp_path):
   assert item["status"] == "pending" and item["person"]["id"] == "UANA"
 
 
+def test_a_thread_started_at_the_old_ask_first_level_keeps_its_chat(tmp_path):
+  api, b = bridge_with(tmp_path, {})
+  reply = ev(type="message", channel_type="channel", user="UANA", text="and the next one?",
+             ts="6.0", thread_ts="5.0", channel="CDEV")
+  old_key = core.thread_key(core.parse_event(reply, BOT).scope, core.OLD_ASK)
+  b.state.threads[old_key] = {"chat_id": "chat-old", "channel": "CDEV", "thread_ts": "5.0", "posted": [],
+                              "level": core.OLD_ASK}
+  api.chats["chat-old"] = {"running": True, "messages": []}
+
+  async def flow():
+    await b.on_event(reply)
+    api.answer("chat-old", "Here's the next one.")
+    await settle(b)
+  asyncio.run(flow())
+  assert starts(api) == []
+  [sent] = [body for m, p, body in api.mobius if p == "/api/chats/chat-old/messages"]
+  assert "and the next one?" in sent["content"]
+  assert list(b.state.threads) == [old_key]
+  assert "Here's the next one." in json.dumps(api.posts()[-1], ensure_ascii=False)
+
+
 def only_id(b):
   [aid] = b.state.data["approvals"]
   return aid

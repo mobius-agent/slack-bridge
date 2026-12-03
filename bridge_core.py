@@ -283,6 +283,17 @@ def thread_key(scope: str, level: str) -> str:
   return scope if level == FULL else f"{scope}:{level}"
 
 
+def known_thread_key(threads, scope: str, level: str) -> str:
+  """The key of the chat this thread continues at ``level``. A thread that
+  an Ask first person started before 0.11.0 keeps its ``:ask`` chat now that
+  they are Limited: both are confined the same way, so its history stays."""
+  key = thread_key(scope, level)
+  old = thread_key(scope, OLD_ASK)
+  if level == LIMITED and key not in threads and old in threads:
+    return old
+  return key
+
+
 @dataclass(frozen=True)
 class Incoming:
   """A Slack message the bridge should consider turning into an agent turn."""

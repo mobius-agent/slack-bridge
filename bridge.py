@@ -749,14 +749,14 @@ class Bridge:
       if access.reason == CHECK_FAILED:  # a fault, not a decision: say so
         await self.post(msg.channel, msg.thread_ts, CHECK_FAILED)
       return
-    key = core.thread_key(msg.scope, access.level)
+    key = core.known_thread_key(self.state.threads, msg.scope, access.level)
     lock = self.locks.setdefault(key, asyncio.Lock())
     async with lock:
       await self.forward(msg, user, access.level, decisions)
 
   async def forward(self, msg: core.Incoming, user: dict, level: str,
                     decisions: dict | None = None) -> None:
-    key = core.thread_key(msg.scope, level)
+    key = core.known_thread_key(self.state.threads, msg.scope, level)
     names = {}
     for uid in {m for m in core._MENTION.findall(msg.text) if m != self.bot_user}:
       try:
