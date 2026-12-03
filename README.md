@@ -142,7 +142,11 @@ Every allowed person has one of two levels, switched next to their name:
   thread. Decline, or no answer within a day, is said in the thread. The
   person's own chat stays confined throughout, and at most 3 requests per
   person can wait at once. (Until 0.11.0 this was a separate Ask first level;
-  people saved at it are Limited now.)
+  people saved at it are Limited now, and their threads keep their chats.)
+  Since 0.11.0 every Limited person can ask, including workspace members you
+  never saved by name, so anyone in your workspace can send you requests,
+  each with a notification. There is no switch to turn asking off; block
+  someone to stop their requests.
 - **Full**: runs as you, with your agent's full access to this Möbius. Give it
   only to people you trust with that. People allowed before levels existed
   keep Full until you change it.
