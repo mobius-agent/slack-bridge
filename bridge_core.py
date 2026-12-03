@@ -1856,10 +1856,23 @@ def _button_label(value) -> str:
   return label
 
 
+# A button name that is only a word of the other answer reads as that answer
+# ("Dismiss" on the button that approves), so it is dropped for the default.
+# A name that says what happens ("Cancel meeting") is kept: it can be either.
+_OPPOSITE_NAMES = {
+  "approve": {"decline", "reject", "deny", "dismiss", "refuse", "no", "nope", "cancel", "skip",
+              "ignore", "don't", "dont", "do not", "not now", "never mind"},
+  "decline": {"approve", "accept", "allow", "confirm", "yes", "ok", "okay", "go", "go ahead",
+              "do it", "proceed"},
+}
+
+
 def _button_labels(cmd: dict) -> dict:
-  """A suggestion's own names for its two buttons, kept only when given."""
+  """A suggestion's own names for its two buttons, kept only when given and
+  not just the other button's answer."""
   labels = {verdict: _button_label(cmd.get(f"{verdict}_label")) for verdict in ("approve", "decline")}
-  labels = {verdict: label for verdict, label in labels.items() if label}
+  labels = {verdict: label for verdict, label in labels.items()
+            if label and label.lower().replace("’", "'").strip(" .!?") not in _OPPOSITE_NAMES[verdict]}
   return {"labels": labels} if labels else {}
 
 

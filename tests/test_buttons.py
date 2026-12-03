@@ -677,6 +677,17 @@ def test_a_named_button_still_answers_as_approved_and_closes_with_its_name(tmp_p
   assert "Approved (Merge) by Ada" in json.dumps(update["blocks"], ensure_ascii=False)
 
 
+def test_a_button_name_that_is_only_the_other_answer_is_dropped():
+  def labels(approve, decline):
+    cmd = {"action": "x", "approve_label": approve, "decline_label": decline}
+    _, [item] = core.apply_suggest_blocks("```mobius-suggest\n" + json.dumps(cmd) + "\n```", core.FULL, lambda: "s1", 9)
+    return core.button_label(item, "approve"), core.button_label(item, "decline")
+  assert labels("Dismiss", "Approve!") == ("Approve", "Decline")
+  assert labels("Don’t", "Yes") == ("Approve", "Decline")
+  assert labels("Cancel meeting", "Keep it") == ("Cancel meeting", "Keep it")
+  assert labels("Merge", "Cancel") == ("Merge", "Cancel")
+
+
 def test_button_names_are_optional_trimmed_and_ignored_when_not_text():
   odd = {"action": "x", "approve_label": "  Go\n now ", "decline_label": 7}
   _, [item] = core.apply_suggest_blocks("```mobius-suggest\n" + json.dumps(odd) + "\n```", core.FULL, lambda: "s1", 9)
