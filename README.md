@@ -21,7 +21,7 @@ People can send the bot images (PNG, JPEG, GIF or WebP) and documents (PDF,
 Word, Excel, PowerPoint, CSV, plain text, Markdown or JSON) with their message,
 or on their own. The bridge downloads each one from Slack and attaches it to
 that message in the Möbius chat: the agent looks at images and opens documents
-from the chat's uploads, which Limited and Ask-first chats can read too. Up to
+from the chat's uploads, which Limited chats can read too. Up to
 10 files a message (at most 5 of them images) and 20 MB each. A download that
 isn't the kind of file Slack described (such as Slack's sign-in page) is
 refused. Other kinds of file, and anything past those limits, are named to the
@@ -50,7 +50,7 @@ their locked-down environment that chat's outbox as its only writable folder.
   coworker's skills). **Shared skills** are the owner's team playbook, written
   in the **Skills** card: a name, when to use it, the instructions in
   Markdown, and who gets it (everyone, or Full access only, which keeps it from
-  Limited and Ask-first chats and from reading along). Each is a markdown file
+  Limited chats and from reading along). Each is a markdown file
   in the app's storage (`skills/shared/<name>.md`, front matter `title`,
   `when`, `for`), so it can also be written by hand; its name is the file
   name in lower case with anything but letters, digits and dashes turned into
@@ -78,7 +78,7 @@ their locked-down environment that chat's outbox as its only writable folder.
   access level). Notes are given only to chats in that same conversation, up
   to 30 each, and each note keeps the level of the chat that wrote it: a chat
   sees only notes written at its own level or above, so a note from a Limited
-  or Ask-first chat, or from reading along, never reaches a Full chat. A chat
+  chat, or from reading along, never reaches a Full chat. A chat
   can drop only notes written at its level or below. The owner can read and
   delete every note under **Channels**.
 - **Reading along** (off unless the owner switches a channel on): messages
@@ -113,7 +113,7 @@ The owner taps **Allow** or **Block**:
 
 **Everyone in the workspace** can use the bot: every full member of the bot's
 own Slack workspace gets **Limited** without asking, and with no notification.
-They appear under "Using it as workspace members", where the owner can raise
+They appear in the People list at Limited, where the owner can raise
 someone to Full or block them. Guests, bots, blocked people and people from
 other organisations reaching the bot through a shared channel still need the
 owner's Allow. Colleagues who were still waiting from before are let in and get
@@ -126,7 +126,7 @@ effect on the person's next message. If they can't be read, nobody gets in.
 
 ## What each person can do
 
-Every allowed person has a level, switched next to their name:
+Every allowed person has one of two levels, switched next to their name:
 
 - **Limited** (where everyone newly allowed starts): web research and
   pull-request reviews through Review Bot. Möbius itself confines their chats,
@@ -134,13 +134,15 @@ Every allowed person has a level, switched next to their name:
   write. This needs a Möbius with per-chat agent access (see
   **Requirements**). On an older one the bot tells Limited people it can't
   start, and never runs their request without the limit.
-- **Ask first**: confined exactly like Limited, but when a request needs more,
-  the agent writes one self-contained task and asks the owner. The owner gets a
-  notification and sees that exact task under **Waiting for your OK** in Slack
-  Bridge. Approve runs it once, in its own chat with full access, and posts the
-  answer in the thread. Decline, or no answer within a day, is said in the
-  thread. The person's own chat stays confined throughout, and at most 3
-  requests per person can wait at once.
+
+  When a request needs more, the agent asks first: it writes one
+  self-contained task and asks the owner. The owner gets a notification and
+  sees that exact task under **Waiting for your OK** in Slack Bridge. Approve
+  runs it once, in its own chat with full access, and posts the answer in the
+  thread. Decline, or no answer within a day, is said in the thread. The
+  person's own chat stays confined throughout, and at most 3 requests per
+  person can wait at once. (Until 0.11.0 this was a separate Ask first level;
+  people saved at it are Limited now.)
 - **Full**: runs as you, with your agent's full access to this Möbius. Give it
   only to people you trust with that. People allowed before levels existed
   keep Full until you change it.
@@ -156,16 +158,24 @@ its own chat, so a Limited chat never sees a Full chat's history.
   request, deploy…), the agent suggests it instead of doing it. The bot posts
   the action in the thread with **Approve** and **Decline** buttons. Approve
   sends that exact action back to the chat, which does it and answers in the
-  thread. Decline tells the chat not to. A suggestion expires after 7 days.
+  thread. Decline tells the chat not to. A suggestion can name its two
+  buttons after the action (for example **Merge** and **Cancel**); they still
+  work as Approve and Decline. A suggestion expires after 7 days.
+- **Choices.** When there are alternative ways to handle one thing, the agent
+  posts them as one card instead: the options are listed, with one button per
+  option and **None of these**. Picking one sends only that option's action
+  back to the chat; the others are dropped. Only people with Full access can
+  pick.
 - **Tickets for action items.** When a message to a Full chat, or its thread,
   holds something that could be an action item (a task, a bug, a follow-up, a
   deadline), the agent suggests a Kanban ticket for it, even unasked. In
   channels the bot reads along in, it suggests tickets for clear action items
   too, at most 3 per look and 10 a day per channel, in that message's thread.
   Approving one starts a separate full-access chat that creates the card and
-  answers in the thread; declining does nothing.
-- **Ask-first requests** are posted in their thread with the same buttons, as
-  well as under **Waiting for your OK** in the window. Whichever is used first
+  answers in the thread; images and documents on the message it came from go
+  to that chat and onto the card. Declining does nothing.
+- **Requests for the owner's OK** from Limited people are posted in their
+  thread with the same buttons, as well as under **Waiting for your OK** in the window. Whichever is used first
   decides it. The thread, and the chat that carries it out, say who approved
   it. A request expires after 24 hours and can't be decided after that.
 
@@ -218,7 +228,7 @@ watch with `"paused": true` is skipped.
 
 ## Requirements
 
-Limited, Ask first, reading along and web-only scheduled posts rely on Möbius
+Limited, reading along and web-only scheduled posts rely on Möbius
 confining one app chat: the bridge creates the chat with `agent_access` and
 starts it only when Möbius echoes that access back. On a Möbius without that
 support, those requests are refused (never run unconfined), the window says

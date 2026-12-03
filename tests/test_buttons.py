@@ -1,5 +1,5 @@
-"""Approve and Decline buttons: a full-access chat's suggested action, or an
-ask-first request, is posted with buttons that only people with Full access
+"""Approve and Decline buttons: a full-access chat's suggested action, or
+a Limited person's request for the owner, is posted with buttons that only people with Full access
 can press.
 
 Run: python3 -m pytest -q tests  (from the app folder)
@@ -66,7 +66,7 @@ def calls(api, method):
   return [p for m, p in api.calls if m == method]
 
 
-def suggested(tmp_path):
+def suggested(tmp_path, block=None):
   api, b = make(tmp_path)
   b.bot_user, b.team_id = BOT, "T1"
   with_ts(api)
@@ -76,7 +76,7 @@ def suggested(tmp_path):
   async def flow():
     await b.on_event(ev(type="app_mention", user="UANA", text=f"<@{BOT}> what's next for onboarding?",
                         ts="5.0", channel="CDEV"))
-    api.answer("chat-1", "Next is a kickoff ticket.\n\n" + suggest_block())
+    api.answer("chat-1", "Next is a kickoff ticket.\n\n" + (block or suggest_block()))
     await settle(b)
   asyncio.run(flow())
   return api, b
@@ -87,7 +87,6 @@ def suggested(tmp_path):
 def test_only_full_chats_are_told_how_to_suggest():
   assert "mobius-suggest" in core.conversation_prompt("7", core.FULL)
   assert "mobius-suggest" not in core.conversation_prompt("7", core.LIMITED)
-  assert "mobius-suggest" not in core.conversation_prompt("7", core.ASK)
 
 
 def test_chats_that_carry_out_an_approval_are_not_told_to_suggest():
@@ -152,6 +151,46 @@ def test_someone_without_full_access_pressing_the_button_changes_nothing(tmp_pat
   assert note["user"] == "UBEN" and note["text"] == core.NOT_FULL
   assert not [1 for m, p, _ in api.mobius if p == "/api/chats/chat-1/messages"]
   assert list(b.state.data["suggestions"].values())[0]["status"] == "pending"
+
+
+def published_members(api):
+  saved = [body for m, p, body in api.mobius if m == "PUT" and p.endswith("/requests.json")]
+  return saved[-1].get("members", []) if saved else []
+
+
+def test_a_workspace_member_refused_at_the_button_is_listed_so_the_owner_can_raise_them(tmp_path):
+  api, b = suggested(tmp_path)
+  [card] = cards(api)
+  asyncio.run(b.on_click(click(card, user="UGHO")))   # never wrote to the bot, not named
+  [note] = calls(api, "chat.postEphemeral")
+  assert note["user"] == "UGHO" and note["text"] == core.NOT_FULL
+  assert list(b.state.data["suggestions"].values())[0]["status"] == "pending"
+  [member] = published_members(api)
+  assert member["id"] == "UGHO" and member["via"] == "button" and member["where"] == "#dev"
+  assert api.access == {"allowed": [ANA_FULL, BEN, ADA], "blocked": []}   # nobody's access changed
+
+
+def test_named_or_blocked_people_refused_at_the_button_are_not_listed_again(tmp_path):
+  api, b = suggested(tmp_path)
+  api.access = {"allowed": [ANA_FULL, BEN, ADA], "blocked": [{"id": "UGHO"}]}
+  [card] = cards(api)
+  asyncio.run(b.on_click(click(card, user="UBEN")))   # already named, at Limited
+  asyncio.run(b.on_click(click(card, user="UGHO")))   # blocked
+  assert published_members(api) == []
+
+
+def test_presses_refused_before_this_version_are_listed_once(tmp_path):
+  api, b = suggested(tmp_path)
+  b.state.data["activity"] = [
+    {"user": "UGHO", "name": "Ghost", "outcome": "button refused", "detail": "no full access", "at": 50},
+    {"user": "UBEN", "name": "Ben", "outcome": "button refused", "detail": "no full access", "at": 40},
+  ]
+  asyncio.run(b.adopt_refused_pressers())
+  [member] = published_members(api)
+  assert member["id"] == "UGHO" and member["via"] == "button" and member["last_at"] == 50
+  before = len(api.mobius)
+  asyncio.run(b.adopt_refused_pressers())   # done once only
+  assert len(api.mobius) == before
 
 
 def test_the_person_who_asked_can_approve_when_they_have_full_access(tmp_path):
@@ -288,7 +327,7 @@ def test_if_the_chat_cannot_take_it_the_button_can_be_pressed_again(tmp_path):
   assert list(b.state.data["suggestions"].values())[0]["status"] == "pending"
 
 
-def test_someone_with_full_access_can_approve_an_ask_first_request_from_slack(tmp_path):
+def test_someone_with_full_access_can_approve_a_limited_persons_request_from_slack(tmp_path):
   api, b = bridge_with(tmp_path, {})
   with_ts(api)
   api.users.update(USERS)
@@ -300,7 +339,7 @@ def test_someone_with_full_access_can_approve_an_ask_first_request_from_slack(tm
     api.answer("chat-1", "That needs the owner.\n\n" + ask_block())
     await settle(b)
     [card] = cards(api)
-    await b.on_click(click(card, user="UANA"))       # ask-first, so not Full
+    await b.on_click(click(card, user="UANA"))       # Limited, so not Full
     assert len([1 for m, p, _ in api.mobius if p == "/api/app-chats/start"]) == 1
     await b.on_click(click(card))
     api.answer("chat-2", "Done: Ana is now a reviewer.")
@@ -317,7 +356,7 @@ def test_someone_with_full_access_can_approve_an_ask_first_request_from_slack(tm
   assert "Approved by Ada" in json.dumps(update["blocks"])
 
 
-def test_an_expired_ask_first_request_cannot_be_approved_from_slack(tmp_path):
+def test_an_expired_request_for_the_owner_cannot_be_approved_from_slack(tmp_path):
   api, b = bridge_with(tmp_path, {})
   with_ts(api)
   api.users.update(USERS)
@@ -361,8 +400,11 @@ def test_full_chats_are_told_to_suggest_tickets_for_action_items():
   assert "Kanban ticket" in core.conversation_prompt("7", core.FULL)
 
 
-def read_along_ticket(tmp_path):
-  api, b = make(tmp_path)
+def read_along_ticket(tmp_path, api=None):
+  if api is None:
+    api, b = make(tmp_path)
+  else:
+    b = bridge.Bridge(api, bridge.State(tmp_path / "s.json"), origin="https://m.example")
   b.bot_user, b.team_id = BOT, "T1"
   with_ts(api)
   api.users.update(USERS)
@@ -397,6 +439,51 @@ def test_approving_a_read_along_ticket_starts_one_full_chat_that_creates_it(tmp_
   assert item["status"] == "approved"
 
 
+def test_an_approved_ticket_brings_the_source_message_files_to_its_chat(tmp_path):
+  from test_images import ImageApi, image
+
+  class SourceApi(ImageApi):
+    def slack(self, method, params=None, **kw):
+      if method == "conversations.replies":
+        self.calls.append((method, params))
+        return {"ok": True, "messages": [
+          {"ts": "94.0", "user": "UADA", "text": "root"},
+          {"ts": "95.0", "user": "UBEN", "text": "login is flaky", "files": [image(name="blur.png")]}]}
+      return super().slack(method, params, **kw)
+
+  api, b = read_along_ticket(tmp_path, SourceApi())
+  [card] = cards(api)
+  asyncio.run(b.on_click(click(card)))
+  [(method, params)] = [c for c in api.calls if c[0] == "conversations.replies"]
+  assert params["ts"] == "94.0" and params["oldest"] == params["latest"] == "95.0"
+  assert not [1 for m, p, _ in api.mobius if p == "/api/app-chats/start"]
+  [(chat_id, name)] = api.uploads
+  assert name == "blur.png"
+  [(path, body)] = [(p, body) for p, body in api.sent() if p.endswith("/messages")]
+  assert path == f"/api/chats/{chat_id}/messages"
+  assert body["content"].startswith("Approved in Slack by Ada:\n\nCreate a Kanban ticket")
+  assert [a["name"] for a in body["attachments"]] == ["blur.png"]
+  [item] = b.state.data["suggestions"].values()
+  assert item["chat_id"] == chat_id and item["status"] == "approved"
+
+
+def test_a_ticket_whose_message_cant_be_read_still_goes_ahead_without_files(tmp_path):
+  from test_images import ImageApi
+
+  class Unreadable(ImageApi):
+    def slack(self, method, params=None, **kw):
+      if method == "conversations.replies":
+        raise bridge.SlackError("not_in_channel")
+      return super().slack(method, params, **kw)
+
+  api, b = read_along_ticket(tmp_path, Unreadable())
+  [card] = cards(api)
+  asyncio.run(b.on_click(click(card)))
+  started = [body for m, p, body in api.mobius if p == "/api/app-chats/start"]
+  assert len(started) == 1 and api.uploads == []
+  assert started[0]["content"].startswith("Approved in Slack by Ada:")
+
+
 def test_declining_a_read_along_ticket_starts_nothing(tmp_path):
   api, b = read_along_ticket(tmp_path)
   [card] = cards(api)
@@ -414,3 +501,165 @@ def test_read_along_tickets_keep_only_the_newest_suggestions(tmp_path, monkeypat
     asyncio.run(b.suggest_tickets("CDEV", "#dev", [{"reply_to": f"9{n}.5", "title": f"T{n}", "details": ""}],
                                   [{"ts": f"9{n}.5", "user": "UBEN", "text": "x"}]))
   assert len(b.state.data["suggestions"]) == 2
+
+
+# Choices: one card, one button per option ----------------------------------------------
+
+def choice_block(options=None, question="How should I handle the review on PR #2?"):
+  options = options or [{"label": "Fix everything", "action": "Fix all findings and push to PR #2."},
+                        {"label": "Fix the blocker only", "action": "Fix finding 1 only and push to PR #2."}]
+  return f"```mobius-choice\n{json.dumps({'question': question, 'options': options, 'why': 'One round.'})}\n```"
+
+
+def pick(card, n, user="UADA"):
+  """A press on option n (1-based), or on None of these when n is 0."""
+  [actions] = [b for b in card["blocks"] if b["type"] == "actions"]
+  button = actions["elements"][n - 1 if n else -1]
+  payload = click(card, user=user)
+  payload["actions"] = [{"action_id": button["action_id"], "value": button["value"]}]
+  return payload
+
+
+def chosen_flow(tmp_path):
+  api, b = make(tmp_path)
+  b.bot_user, b.team_id = BOT, "T1"
+  with_ts(api)
+  api.users.update(USERS)
+  api.access = {"allowed": [ANA_FULL, BEN, ADA], "blocked": []}
+
+  async def flow():
+    await b.on_event(ev(type="app_mention", user="UANA", text=f"<@{BOT}> anything on PR #2?",
+                        ts="5.0", channel="CDEV"))
+    api.answer("chat-1", "Review Bot asked for changes.\n\n" + choice_block())
+    await settle(b)
+  asyncio.run(flow())
+  return api, b
+
+
+def test_full_chats_are_told_how_to_offer_a_choice():
+  assert "mobius-choice" in core.conversation_prompt("7", core.FULL)
+  assert "mobius-choice" not in core.conversation_prompt("7", core.LIMITED)
+  assert "mobius-choice" not in core.system_prompt("7", core.FULL)
+
+
+def test_a_choice_block_becomes_one_pending_suggestion_with_its_options():
+  text, [item] = core.apply_suggest_blocks("Two ways.\n\n" + choice_block(), core.FULL, lambda: "s1", 9)
+  assert text == "Two ways." and item["question"].startswith("How should I")
+  assert [o["label"] for o in item["options"]] == ["Fix everything", "Fix the blocker only"]
+  assert item["action"] == item["question"]   # logs and expiry read the action
+  one = [{"label": "Only", "action": "x"}]
+  text, made = core.apply_suggest_blocks(choice_block(one), core.FULL, lambda: "x", 9)
+  assert made == [] and "at least two options" in text
+  five = [{"label": f"O{n}", "action": "x"} for n in range(5)]
+  text, made = core.apply_suggest_blocks(choice_block(five), core.FULL, lambda: "x", 9)
+  assert made == [] and "at most 4 options" in text
+  _, made = core.apply_suggest_blocks(choice_block(), core.LIMITED, lambda: "x", 9)
+  assert made == []
+  ids = iter(["a", "b", "c", "d"])
+  _, made = core.apply_suggest_blocks(suggest_block() * 2 + choice_block() * 2, core.FULL, lambda: next(ids), 9)
+  assert len(made) == 3                       # a choice counts as one suggestion
+
+
+def test_long_option_labels_fit_a_slack_button():
+  long = [{"label": "L" * 200, "action": "x"}, {"label": "Short", "action": "y"}]
+  _, [item] = core.apply_suggest_blocks(choice_block(long), core.FULL, lambda: "s1", 9)
+  [actions] = [b for b in core.card_blocks(core.SUGGESTION, item) if b["type"] == "actions"]
+  assert all(len(e["text"]["text"]) <= 75 for e in actions["elements"])
+
+
+def test_a_choice_is_posted_as_one_card_with_a_button_per_option_and_none_of_these(tmp_path):
+  api, b = chosen_flow(tmp_path)
+  [card] = cards(api)
+  [actions] = [x for x in card["blocks"] if x["type"] == "actions"]
+  assert [e["text"]["text"] for e in actions["elements"]] == \
+    ["1. Fix everything", "2. Fix the blocker only", "None of these"]
+  body = json.dumps(card["blocks"], ensure_ascii=False)
+  assert "Choose one:" in body and "Fix finding 1 only" in body and "mobius-choice" not in body
+
+
+def test_picking_an_option_sends_only_that_action_and_closes_the_card(tmp_path):
+  api, b = chosen_flow(tmp_path)
+  [card] = cards(api)
+
+  async def flow():
+    await b.on_click(pick(card, 2))
+    await b.on_click(pick(card, 1))     # decided already: nothing more
+    api.answer("chat-1", "Fixed finding 1 and pushed.", mid="a2")
+    await settle(b)
+  asyncio.run(flow())
+  [sent] = [body for m, p, body in api.mobius if p == "/api/chats/chat-1/messages" and "in Slack by" in body["content"]]
+  assert sent["content"] == ("Chose in Slack by Ada: option 2, “Fix the blocker only”:\n\n"
+                             "Fix finding 1 only and push to PR #2.")
+  [item] = b.state.data["suggestions"].values()
+  assert item["status"] == "approved" and item["chosen"] == 2
+  [update] = calls(api, "chat.update")
+  assert "Chose “Fix the blocker only” by Ada" in json.dumps(update["blocks"], ensure_ascii=False)
+  assert not any(x["type"] == "actions" for x in update["blocks"])
+  assert "Fixed finding 1 and pushed." in json.dumps(calls(api, "chat.postMessage")[-1])
+
+
+def test_none_of_these_declines_the_whole_choice(tmp_path):
+  api, b = chosen_flow(tmp_path)
+  [card] = cards(api)
+  asyncio.run(b.on_click(pick(card, 0)))
+  [sent] = [body for m, p, body in api.mobius if p == "/api/chats/chat-1/messages" and "in Slack by" in body["content"]]
+  assert sent["content"] == "Declined in Slack by Ada:\n\nHow should I handle the review on PR #2?"
+  assert "Declined all options by Ada" in json.dumps(calls(api, "chat.update")[0]["blocks"])
+
+
+def test_a_choice_needs_full_access_and_its_own_buttons(tmp_path):
+  api, b = chosen_flow(tmp_path)
+  [card] = cards(api)
+  asyncio.run(b.on_click(pick(card, 1, user="UBEN")))
+  assert calls(api, "chat.postEphemeral")[-1]["text"] == core.NOT_FULL
+  forged = pick(card, 1)
+  forged["actions"][0]["action_id"] = core.APPROVE_ACTION      # Approve isn't on a choice
+  asyncio.run(b.on_click(forged))
+  out_of_range = pick(card, 1)
+  out_of_range["actions"][0]["action_id"] = core.CHOOSE_ACTION + "3"
+  asyncio.run(b.on_click(out_of_range))
+  assert [p["text"] for p in calls(api, "chat.postEphemeral")[-2:]] == \
+    ["That button doesn't belong to this suggestion, so nothing was done."] * 2
+  assert list(b.state.data["suggestions"].values())[0]["status"] == "pending"
+  assert not [1 for m, p, body in api.mobius if p == "/api/chats/chat-1/messages" and "in Slack by" in body["content"]]
+
+
+def test_a_suggestion_card_says_what_approve_does():
+  blocks = core.card_blocks(core.SUGGESTION, {"id": "s1", "action": "x"})
+  assert "Approve tells Möbius to do this now." in json.dumps(blocks, ensure_ascii=False)
+
+
+MERGE = ("```mobius-suggest\n" + json.dumps({"action": "Merge acme/app#2 with a squash merge.", "why": "Approved.",
+                                               "approve_label": "Merge", "decline_label": "Cancel"}) + "\n```")
+
+
+def test_a_suggestion_can_name_its_own_buttons(tmp_path):
+  api, b = suggested(tmp_path, MERGE)
+  [card] = cards(api)
+  [actions] = [x for x in card["blocks"] if x["type"] == "actions"]
+  assert [e["text"]["text"] for e in actions["elements"]] == ["Merge", "Cancel"]
+  assert "Merge tells Möbius to do this now." in json.dumps(card["blocks"], ensure_ascii=False)
+  assert "approve_label" in core.conversation_prompt("7", core.FULL)
+
+
+def test_a_named_button_still_answers_as_approved_and_closes_with_its_name(tmp_path):
+  api, b = suggested(tmp_path, MERGE)
+  [card] = cards(api)
+  asyncio.run(b.on_click(click(card)))
+  [sent] = [body for m, p, body in api.mobius if p == "/api/chats/chat-1/messages" and "in Slack by" in body["content"]]
+  assert sent["content"] == "Approved in Slack by Ada:\n\nMerge acme/app#2 with a squash merge."
+  [update] = calls(api, "chat.update")
+  assert "Approved (Merge) by Ada" in json.dumps(update["blocks"], ensure_ascii=False)
+
+
+def test_button_names_are_optional_trimmed_and_ignored_when_not_text():
+  odd = {"action": "x", "approve_label": "  Go\n now ", "decline_label": 7}
+  _, [item] = core.apply_suggest_blocks("```mobius-suggest\n" + json.dumps(odd) + "\n```", core.FULL, lambda: "s1", 9)
+  assert item["labels"] == {"approve": "Go now"}
+  assert core.button_label(item, "decline") == "Decline"
+  long = {"action": "x", "approve_label": "M" * 200}
+  _, [item] = core.apply_suggest_blocks("```mobius-suggest\n" + json.dumps(long) + "\n```", core.FULL, lambda: "s1", 9)
+  [actions] = [x for x in core.card_blocks(core.SUGGESTION, item) if x["type"] == "actions"]
+  assert all(len(e["text"]["text"]) <= 75 for e in actions["elements"])
+  _, [plain] = core.apply_suggest_blocks(suggest_block(), core.FULL, lambda: "s2", 9)
+  assert "labels" not in plain

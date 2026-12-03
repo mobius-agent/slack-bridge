@@ -26,7 +26,7 @@ INTERNAL = """---
 title: Release process
 for: full
 ---
-Production releases go through the deploy script on the prod host.
+Production releases go through deploy script on the prod host.
 """
 
 
@@ -88,7 +88,7 @@ def test_a_shared_skill_without_front_matter_is_named_after_its_file_and_meant_f
 def test_a_full_only_shared_skill_never_reaches_a_confined_chat_or_a_look():
   skills = [core.parse_shared_skill("k.md", KANBAN), core.parse_shared_skill("r.md", INTERNAL)]
   assert [s["name"] for s in core.shared_skills_for(skills, core.FULL)] == ["k", "r"]
-  for level in (core.LIMITED, core.ASK, core.WATCHING):
+  for level in (core.LIMITED, core.WATCHING):
     assert [s["name"] for s in core.shared_skills_for(skills, level)] == ["k"]
   look = core.watch_system_prompt("#dev", [], shared=skills)
   assert "- k: Kanban tickets" in look and "Release process" not in look

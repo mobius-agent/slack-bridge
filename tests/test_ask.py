@@ -1,5 +1,6 @@
-"""Ask-first access: a confined chat that can hand one task to the owner, which
-runs with full access only after the owner approves that exact task.
+"""Asking the owner: a Limited person's confined chat can hand one task
+to the owner, which runs with full access only after the owner approves that
+exact task.
 
 Run: python3 -m pytest -q tests  (from the app folder)
 """
@@ -14,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bridge_core as core  # noqa: E402
 from test_bridge import BOT, ev, fast, make, settle  # noqa: E402,F401
 
-ANA = {"id": "UANA", "name": "Ana Kovač", "level": "ask"}
+ANA = {"id": "UANA", "name": "Ana Kovač", "level": "limited"}
 ORIGIN = {"person": {"id": "UANA", "name": "ana"}, "where": "#dev", "channel": "CDEV", "thread_ts": "1.0"}
 
 
@@ -29,18 +30,23 @@ def counter():
 
 # The level ---------------------------------------------------------------------
 
-def test_ask_first_is_confined_like_limited_in_its_own_chat():
-  assert core.start_access(core.ASK) == {"agent_access": core.limited_access("slack-bridge")}
-  assert core.thread_key("slack:T1:C:1.0", core.ASK) == "slack:T1:C:1.0:ask"
-  assert core.thread_key("slack:T1:C:1.0", core.LIMITED) == "slack:T1:C:1.0:limited"
-  assert core.level_of({"allowed": [ANA]}, "UANA") == core.ASK
-  prompt = core.system_prompt("7", core.ASK)
+def test_a_limited_chat_stays_confined_but_is_told_how_to_ask_the_owner():
+  assert core.start_access(core.LIMITED) == {"agent_access": core.limited_access("slack-bridge")}
+  prompt = core.system_prompt("7", core.LIMITED)
   assert "mobius-ask-owner" in prompt and "/data/apps/7" not in prompt
-  assert "mobius-ask-owner" not in core.system_prompt("7", core.LIMITED)
+  assert "mobius-ask-owner" not in core.system_prompt("7", core.FULL)
+
+
+def test_someone_saved_at_the_old_ask_first_level_is_limited():
+  assert core.LEVELS == (core.FULL, core.LIMITED)
+  assert core.level_of({"allowed": [{**ANA, "level": core.OLD_ASK}]}, "UANA") == core.LIMITED
+  old = [{"id": "n1", "text": "from an ask-first chat", "level": core.OLD_ASK}]
+  assert [n["id"] for n in core.notes_for(old, core.LIMITED)] == ["n1"]
+  assert core.notes_for(old, core.WATCHING) == old
 
 
 def test_an_ask_block_becomes_one_pending_request_and_a_note_for_the_thread():
-  text, made = core.apply_ask_blocks(f"I need the owner for that.\n\n{ask_block()}", core.ASK, 0,
+  text, made = core.apply_ask_blocks(f"I need the owner for that.\n\n{ask_block()}", core.LIMITED, 0,
                                      counter(), 100, ORIGIN)
   assert "asked the Möbius owner to approve this" in text and "mobius-ask-owner" not in text
   [item] = made
@@ -48,12 +54,13 @@ def test_an_ask_block_becomes_one_pending_request_and_a_note_for_the_thread():
   assert item["why"] == "She reviews design PRs now." and item["channel"] == "CDEV"
 
 
-def test_only_ask_first_chats_can_ask_and_waiting_requests_are_capped():
-  text, made = core.apply_ask_blocks(ask_block(), core.LIMITED, 0, counter(), 1, ORIGIN)
-  assert made == [] and "Only people with ask-first access" in text
-  text, made = core.apply_ask_blocks(ask_block(), core.ASK, core.MAX_PENDING_PER_PERSON, counter(), 1, ORIGIN)
+def test_only_limited_chats_can_ask_and_waiting_requests_are_capped():
+  for level in (core.FULL, core.WATCHING):
+    text, made = core.apply_ask_blocks(ask_block(), level, 0, counter(), 1, ORIGIN)
+    assert made == [] and "Only a chat with limited access" in text
+  text, made = core.apply_ask_blocks(ask_block(), core.LIMITED, core.MAX_PENDING_PER_PERSON, counter(), 1, ORIGIN)
   assert made == [] and "already have" in text
-  _, made = core.apply_ask_blocks(ask_block(task="  "), core.ASK, 0, counter(), 1, ORIGIN)
+  _, made = core.apply_ask_blocks(ask_block(task="  "), core.LIMITED, 0, counter(), 1, ORIGIN)
   assert made == []
 
 
@@ -100,11 +107,11 @@ def ask(api, b):
   asyncio.run(flow())
 
 
-def test_an_ask_first_request_waits_for_the_owner_and_runs_nothing_more(tmp_path):
+def test_a_limited_persons_request_waits_for_the_owner_and_runs_nothing_more(tmp_path):
   api, b = bridge_with(tmp_path, {})
   ask(api, b)
   [start] = starts(api)
-  assert start["agent_access"] == core.limited_access("slack-bridge") and start["scope"].endswith(":ask")
+  assert start["agent_access"] == core.limited_access("slack-bridge") and start["scope"].endswith(":limited")
   *_, note, card = thread_posts(api)
   assert "asked the Möbius owner" in note and "mobius_approve" in card
   [push] = [p for p in api.pushes() if "needs your OK" in p["title"]]
@@ -113,6 +120,18 @@ def test_an_ask_first_request_waits_for_the_owner_and_runs_nothing_more(tmp_path
   assert published["approvals"][0]["status"] == "pending"
   asyncio.run(b.settle_approvals())   # the owner hasn't answered
   assert len(starts(api)) == 1
+
+
+def test_a_workspace_member_nobody_saved_can_ask_too(tmp_path):
+  api, b = bridge_with(tmp_path, {})
+  api.access = {"allowed": [], "blocked": []}
+  api.users["UANA"] = {**api.users["UANA"], "team_id": "T1"}
+  ask(api, b)
+  [start] = starts(api)
+  assert start["agent_access"] == core.limited_access("slack-bridge")
+  assert "mobius-ask-owner" in start["system_prompt"]
+  [item] = b.state.data["approvals"].values()
+  assert item["status"] == "pending" and item["person"]["id"] == "UANA"
 
 
 def only_id(b):
