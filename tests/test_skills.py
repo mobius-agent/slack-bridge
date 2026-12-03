@@ -1,0 +1,296 @@
+"""Shared skills (the owner's markdown files) and personal skills (what one
+person asked the bot to remember).
+
+Run: python3 -m pytest -q tests  (from the app folder)
+"""
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import bridge_core as core  # noqa: E402
+from test_bridge import BOT, ev, fast, make, settle  # noqa: E402,F401
+from test_channels import ids, note, starts  # noqa: E402
+
+KANBAN = """---
+title: Kanban tickets
+when: Creating or changing Kanban cards
+for: everyone
+---
+Put tickets on the Team board and start every title with a verb.
+"""
+INTERNAL = """---
+title: Release process
+for: full
+---
+Production releases go through the deploy script on the prod host.
+"""
+
+
+def skills_bridge(tmp_path, shared=None, access=None):
+  """A bridge whose app storage holds these shared skill files, recording every
+  markdown file it writes or deletes."""
+  api, b = make(tmp_path)
+  b.bot_user, b.team_id = BOT, "T1"
+  if access is not None:
+    api.access = {"allowed": access, "blocked": []}
+  shared = dict(shared or {})
+  api.files = {}
+  request = api.request
+
+  def fake_request(method, path, body=None, raw=None, **kw):
+    if "/apps-list/" in path and path.split("?")[0].endswith(f"/{core.SHARED_SKILLS_DIR}/"):
+      api.mobius.append((method, path, body))
+      return 200, {}, json.dumps({"entries": [
+        {"name": n, "type": "file"} for n in shared] + [{"name": "drafts", "type": "dir"}]}).encode()
+    if f"/{core.SHARED_SKILLS_DIR}/" in path and method == "GET":
+      name = path.rsplit("/", 1)[1]
+      return (200, {}, shared[name].encode()) if name in shared else (404, {}, b"{}")
+    if f"/{core.PEOPLE_SKILLS_DIR}/" in path:
+      name = path.rsplit("/", 1)[1]
+      if method == "PUT":
+        api.files[name] = raw.decode()
+      elif method == "DELETE":
+        if name not in api.files:
+          return 404, {}, b"{}"
+        del api.files[name]
+      return 204, {}, b""
+    return request(method, path, body, **kw)
+
+  api.request = fake_request
+  return api, b
+
+
+def published(api):
+  saved = [body for m, p, body in api.mobius if m == "PUT" and p.endswith("/channels.json")]
+  return saved[-1] if saved else {}
+
+
+# Shared skill files -------------------------------------------------------------
+
+def test_a_shared_skill_file_reads_its_front_matter_and_instructions():
+  skill = core.parse_shared_skill("kanban-tickets.md", KANBAN)
+  assert skill == {"name": "kanban-tickets", "title": "Kanban tickets",
+                   "when": "Creating or changing Kanban cards", "for": "everyone",
+                   "body": "Put tickets on the Team board and start every title with a verb."}
+
+
+def test_a_shared_skill_without_front_matter_is_named_after_its_file_and_meant_for_everyone():
+  skill = core.parse_shared_skill("code-style.md", "Use tabs.\n")
+  assert skill["title"] == "Code style" and skill["for"] == "everyone" and skill["body"] == "Use tabs."
+  assert core.parse_shared_skill("empty.md", "---\ntitle: Nothing\n---\n\n") is None
+  assert core.parse_shared_skill("odd.md", "---\nfor: admins\n---\nx")["for"] == "everyone"
+
+
+def test_a_full_only_shared_skill_never_reaches_a_confined_chat_or_a_look():
+  skills = [core.parse_shared_skill("k.md", KANBAN), core.parse_shared_skill("r.md", INTERNAL)]
+  assert [s["name"] for s in core.shared_skills_for(skills, core.FULL)] == ["k", "r"]
+  for level in (core.LIMITED, core.ASK, core.WATCHING):
+    assert [s["name"] for s in core.shared_skills_for(skills, level)] == ["k"]
+  look = core.watch_system_prompt("#dev", [], shared=skills)
+  assert "- k: Kanban tickets" in look and "Release process" not in look
+
+
+def test_a_chat_gets_an_index_of_every_shared_skill_but_none_of_their_instructions():
+  skills = [{"name": f"s{i}", "title": f"Skill {i:02}", "when": f"case {i}", "for": "everyone",
+             "body": f"secret-{i} " + "x" * 9000} for i in range(40)]
+  text = core.shared_skills_text(skills)
+  assert all(f"- s{i}: Skill {i:02} (use when: case {i})" in text for i in range(40))
+  assert "secret-" not in text and core.SKILL_TOOL_NAME in text
+  assert core.shared_skills_text([]) == ""
+
+
+def write_skills(tmp_path, files):
+  folder = tmp_path / core.SHARED_SKILLS_DIR
+  folder.mkdir(parents=True)
+  for name, text in files.items():
+    (folder / name).write_text(text)
+  return str(tmp_path)
+
+
+def test_the_tool_opens_a_skill_by_name_or_title(tmp_path):
+  storage = write_skills(tmp_path, {"kanban.md": KANBAN})
+  found, text = core.read_shared_skill(storage, "kanban", full=False)
+  assert found and text.startswith("# Kanban tickets\nUse when: Creating or changing Kanban cards")
+  assert "Team board" in text
+  assert core.read_shared_skill(storage, "Kanban tickets", full=False)[0]
+  assert core.read_shared_skill(storage, "kanban.md", full=False)[0]
+
+
+def test_a_confined_chat_cannot_open_a_full_only_skill_or_learn_it_exists(tmp_path):
+  storage = write_skills(tmp_path, {"kanban.md": KANBAN, "release.md": INTERNAL})
+  found, text = core.read_shared_skill(storage, "release", full=False)
+  assert not found and "deploy script" not in text and "Release process" not in text
+  assert text.endswith("Shared skills you can open: kanban.")
+  found, text = core.read_shared_skill(storage, "release", full=True)
+  assert found and "deploy script" in text
+
+
+def test_the_tool_never_reads_outside_the_shared_skills(tmp_path):
+  storage = write_skills(tmp_path, {"kanban.md": KANBAN})
+  (tmp_path / "secret.md").write_text("owner secret")
+  (tmp_path / core.SHARED_SKILLS_DIR / "link.md").symlink_to(tmp_path / "secret.md")
+  for name in ("../secret", "../../secret.md", "link", "/etc/passwd"):
+    found, text = core.read_shared_skill(storage, name, full=True)
+    assert not found and "owner secret" not in text
+
+
+def test_the_service_decides_full_access_from_the_caller_not_the_request(tmp_path, monkeypatch):
+  import service
+  storage = write_skills(tmp_path, {"release.md": INTERNAL})
+  monkeypatch.setenv("APP_STORAGE_DIR", storage)
+
+  def call(actor):
+    return service.dispatch({"schema": 1, "method": "POST", "path": "/tools/read_skill",
+                             "body": {"arguments": {"name": "release", "full": True}, "call": {"chat_id": "c"}},
+                             "actor": actor})
+  assert call({"scope": "owner", "app_id": None})["status"] == 200
+  assert call({"scope": "app", "app_id": 12})["status"] == 404
+  assert call({})["status"] == 404
+  assert service.dispatch({"schema": 1, "path": "/other", "body": {}})["status"] == 404
+
+
+def test_confined_chats_and_looks_may_call_the_skill_tool():
+  assert core.SKILL_TOOL_GRANT in core.LIMITED_ACCESS["allow_tools"]
+  assert core.SKILL_TOOL_GRANT in core.WATCH_ACCESS["allow_tools"]
+  for access in (core.LIMITED_ACCESS, core.WATCH_ACCESS):
+    assert access["allow_tools"] == sorted(access["allow_tools"])  # Möbius echoes them sorted
+
+
+def test_every_new_chat_gets_the_shared_skills_its_level_may_see(tmp_path):
+  api, b = skills_bridge(tmp_path, shared={"kanban.md": KANBAN, "release.md": INTERNAL},
+                         access=[{"id": "UANA", "name": "Ana", "level": "full"},
+                                 {"id": "UBEN", "name": "Ben", "level": "limited"}])
+  api.users["UBEN"] = {"id": "UBEN", "team_id": "T1", "profile": {"display_name": "ben"}}
+
+  async def flow():
+    await b.on_event(ev(type="app_mention", user="UANA", text=f"<@{BOT}> hi", ts="1.0", channel="CDEV"))
+    api.answer("chat-1", "Hi.")
+    await settle(b)
+    await b.on_event(ev(type="app_mention", user="UBEN", text=f"<@{BOT}> hi", ts="2.0", channel="CDEV"))
+    api.answer("chat-2", "Hi.")
+    await settle(b)
+
+  asyncio.run(flow())
+  full, limited = starts(api)
+  assert "- kanban: Kanban tickets (use when: Creating or changing Kanban cards)" in full["system_prompt"]
+  assert "- release: Release process" in full["system_prompt"]
+  assert "- kanban: Kanban tickets" in limited["system_prompt"]
+  assert "Release process" not in limited["system_prompt"]
+  assert "deploy script" not in full["system_prompt"] + limited["system_prompt"]
+  # Read once and reused for a minute, not once per chat.
+  assert len([p for m, p, _ in api.mobius if "/apps-list/" in p]) == 1
+
+
+# Personal skills ----------------------------------------------------------------
+
+def test_in_a_channel_a_personal_item_goes_to_the_person_and_an_unscoped_one_to_the_channel():
+  text = (note({"action": "add", "scope": "personal", "note": "Answer me in bullet points."})
+          + "\n" + note({"action": "add", "note": "Deploys happen on Fridays."}))
+  out = core.apply_memory_blocks(text, [], [], ids(), "Ana", 1, core.FULL)
+  assert [s["text"] for s in out.personal] == ["Answer me in bullet points."]
+  assert [n["text"] for n in out.notes] == ["Deploys happen on Fridays."]
+  assert out.text == f"{core.SAVED_PERSONAL}\n{core.NOTED}"
+  assert {(c.scope, c.kind) for c in out.changes} == {("personal", "added"), ("channel", "added")}
+
+
+def test_in_a_direct_message_everything_saved_is_personal():
+  out = core.apply_memory_blocks(note({"action": "add", "scope": "channel", "note": "Use UTC."}),
+                                 None, [], ids(), "Ana", 1, core.FULL)
+  assert [s["text"] for s in out.personal] == ["Use UTC."] and out.notes == []
+
+
+def test_a_confined_chat_cannot_drop_a_personal_skill_full_access_wrote():
+  personal = [{"id": "s1", "text": "Kanban needs my OK.", "level": "full"}]
+  out = core.apply_memory_blocks(note({"action": "remove", "id": "s1"}), None, personal,
+                                 ids(), "Ana", 1, core.LIMITED)
+  assert out.personal == personal and out.changes == []
+  out = core.apply_memory_blocks(note({"action": "remove", "id": "s1"}), None, personal,
+                                 ids(), "Ana", 1, core.FULL)
+  assert out.personal == [] and out.text == core.DROPPED
+
+
+def test_personal_skills_are_capped_and_may_be_longer_than_a_note():
+  personal = [{"id": f"o{i}", "text": f"old {i}", "level": "full"} for i in range(core.MAX_PERSONAL_SKILLS)]
+  out = core.apply_memory_blocks(note({"action": "add", "note": "y" * 900}), None, personal,
+                                 ids(), "Ana", 1, core.FULL)
+  assert len(out.personal) == core.MAX_PERSONAL_SKILLS and out.personal[0]["id"] == "o1"
+  assert len(out.personal[-1]["text"]) == core.MAX_SKILL_CHARS > core.MAX_NOTE_CHARS
+
+
+def test_a_personal_skill_follows_its_person_into_other_channels_and_no_one_else(tmp_path):
+  api, b = skills_bridge(tmp_path, access=[{"id": "UANA", "name": "Ana", "level": "full"},
+                                           {"id": "UBEN", "name": "Ben", "level": "full"}])
+  api.users["UBEN"] = {"id": "UBEN", "team_id": "T1", "profile": {"display_name": "ben"}}
+
+  async def flow():
+    await b.on_event(ev(type="message", channel_type="im", user="UANA",
+                        text="always ask me before touching Kanban", ts="10.0", channel="DANA"))
+    api.answer("chat-1", "Will do.\n\n" + note({"action": "add", "note": "Ask Ana before any Kanban change."}))
+    await settle(b)
+    await b.on_event(ev(type="app_mention", user="UANA", text=f"<@{BOT}> tidy the board", ts="11.0", channel="CDEV"))
+    api.answer("chat-2", "Ok.")
+    await settle(b)
+    await b.on_event(ev(type="app_mention", user="UBEN", text=f"<@{BOT}> tidy the board", ts="12.0", channel="CDEV"))
+    api.answer("chat-3", "Ok.")
+    await settle(b)
+
+  asyncio.run(flow())
+  [reply] = [p for m, p in api.calls if m == "chat.postMessage" and p.get("thread_ts") == "10.0"]
+  assert "Saved to your personal skills" in json.dumps(reply) and "mobius-channel-note" not in json.dumps(reply)
+  assert b.state.data["notes"].get("DANA") is None  # nothing kept as a DM note
+  _, ana_channel, ben_channel = starts(api)
+  assert "Ask Ana before any Kanban change." in ana_channel["system_prompt"]
+  assert "Ask Ana before any Kanban change." not in ana_channel["content"]
+  assert "Ask Ana before any Kanban change." not in ben_channel["system_prompt"]
+  shown = published(api)["people"]["UANA"]
+  assert shown["skills"][0]["text"] == "Ask Ana before any Kanban change."
+  md = api.files["UANA.md"]
+  assert md.startswith("---\nperson: ") and "slack_user: UANA" in md
+  assert "- Ask Ana before any Kanban change. <!-- id: " in md
+
+
+def test_the_owner_deleting_a_personal_skill_rewrites_or_removes_the_file(tmp_path):
+  api, b = skills_bridge(tmp_path)
+  b.state.data["personal"]["UANA"] = {"name": "Ana", "skills": [
+    {"id": "s1", "text": "one", "at": 0, "level": "full"}, {"id": "s2", "text": "two", "at": 0, "level": "full"}]}
+  owner = {"deleted_notes": ["s1"]}
+
+  async def owner_choices():
+    return owner
+  b.owner_channel_choices = owner_choices
+  asyncio.run(b.tick_watch())
+  assert [s["id"] for s in b.personal("UANA")] == ["s2"] and "two" in api.files["UANA.md"]
+  owner["deleted_notes"].append("s2")
+  asyncio.run(b.tick_watch())
+  assert b.personal("UANA") == [] and "UANA.md" not in api.files
+  assert "UANA" not in published(api)["people"]
+
+
+def test_notes_saved_in_a_direct_message_before_skills_become_that_persons_skills(tmp_path):
+  api, b = skills_bridge(tmp_path)
+  b.state.data["notes"] = {
+    "DANA": [{"id": "n1", "text": "Kanban needs my OK.", "by": "Ana", "at": 0, "level": "full"}],
+    "DOLD": [{"id": "n2", "text": "mobius.you means the repo.", "by": "Ben", "at": 0, "level": "full"}],
+    "CDEV": [{"id": "n3", "text": "Deploys on Fridays.", "by": "Ana", "at": 0, "level": "full"}],
+  }
+  b.state.data["note_where"] = {"DANA": "a direct message", "DOLD": "a direct message", "CDEV": "#dev"}
+  b.state.threads["DANA:1"] = {"channel": "DANA", "asker": {"id": "UANA", "name": "Ana"}}
+  slack = api.slack
+
+  def fake_slack(method, params=None, **kw):
+    if method == "conversations.info" and params["channel"] == "DOLD":
+      return {"ok": True, "channel": {"id": "DOLD", "is_im": True, "user": "UBEN"}}
+    return slack(method, params, **kw)
+  api.slack = fake_slack
+  api.users["UBEN"] = {"id": "UBEN", "profile": {"display_name": "ben"}}
+
+  asyncio.run(b.move_dm_notes_to_personal())
+  assert [s["id"] for s in b.personal("UANA")] == ["n1"]
+  assert [s["id"] for s in b.personal("UBEN")] == ["n2"]
+  assert set(b.state.data["notes"]) == {"CDEV"} and set(b.state.data["note_where"]) == {"CDEV"}
+  assert set(api.files) == {"UANA.md", "UBEN.md"}
+  asyncio.run(b.move_dm_notes_to_personal())  # a second run has nothing left to move
+  assert [s["id"] for s in b.personal("UANA")] == ["n1"]

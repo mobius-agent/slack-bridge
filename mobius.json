@@ -2,7 +2,7 @@
   "id": "slack-bridge",
   "package_id": "urn:uuid:7dbe64bc-e48d-4155-84c8-e7a86a8276ef",
   "name": "Slack Bridge",
-  "version": "0.7.2",
+  "version": "0.10.0",
   "description": "Use this Möbius from Slack: @mention or DM the bot and the agent answers in the thread.",
   "author": "alenbrkic-cod",
   "homepage": "https://github.com/mobius-agent/slack-bridge",
@@ -23,6 +23,25 @@
     "scope": "admin",
     "reason": "Answers Slack requests from your channels as your agent."
   },
+  "service": {
+    "id": "slack-bridge-skills",
+    "entry": "service.py",
+    "access": "self"
+  },
+  "tools": [
+    {
+      "name": "read_skill",
+      "description": "Open one of the owner's Slack Bridge shared skills by its name from the skill list in your instructions, before you work on a request it covers. Returns the skill's instructions.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string", "description": "The skill's name as listed, for example kanban-tickets."}
+        },
+        "required": ["name"]
+      },
+      "routine": true
+    }
+  ],
   "permissions": {},
   "schedule": {
     "default": "* * * * *",
@@ -41,7 +60,9 @@
     "Channels.jsx",
     "People.jsx",
     "SlackApp.jsx",
+    "Skills.jsx",
     "bridge_core.py",
-    "requirements.lock"
+    "requirements.lock",
+    "service.py"
   ]
 }

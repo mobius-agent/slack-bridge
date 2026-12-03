@@ -63,6 +63,10 @@ CHANNELS_FILE = "channels.json"              # channels, notes and watch status,
 CHANNEL_OWNER_FILE = "channels-owner.json"   # {"watched": [ids], "deleted_notes": [ids]}, written only by the window
 WATCH_TICK_SECONDS = 60
 CHANNEL_LIST_SECONDS = 30 * 60
+RELEASES_FILE = "releases.json"               # each release watch's last commit and post, written only by this job
+RELEASES_OWNER_FILE = "releases-owner.json"   # {"watches": [{id, name, url, channel}]}, the owner's choice
+RELEASE_USER_AGENT = "mobius-slack-bridge (release posts)"  # some sites refuse Python's default
+SHARED_SKILLS_SECONDS = 60        # how long the shared skills read are reused
 CONFINE_RETRY_SECONDS = 6 * 3600   # after Möbius couldn't confine a chat, ask again this much later
 
 
@@ -266,11 +270,13 @@ class State:
     self.data.setdefault("schedule_runs", {})   # id -> {slot, pending, last, last_text}
     self.data.setdefault("notes", {})           # conversation id -> [{id, text, by, at}]
     self.data.setdefault("note_where", {})      # conversation id -> "#dev", for the window
+    self.data.setdefault("personal", {})        # Slack user id -> {name, skills: [{id, text, by, at, level}]}
     self.data.setdefault("watch", {})           # channel id -> buffer, counts, pending look
     self.data.setdefault("approvals", {})       # id -> an ask-first request for the owner
     self.data.setdefault("suggestions", {})     # id -> an action a full chat suggested, for the owner's buttons
     self.data.setdefault("offered", {})         # thread scope -> when the bot offered help there
     self.data.setdefault("offered_prs", {})     # channel id -> {owner/repo#n: when a review was offered}
+    self.data.setdefault("releases", {})        # watch id -> {sha, checked_at, posted_at, last, problem}
 
   def save(self) -> None:
     tmp = self.path.with_suffix(".tmp")
@@ -312,6 +318,8 @@ class Bridge:
     self.look_tasks: dict[str, asyncio.Task] = {}
     self.review_bot: bool | None = None  # learned from Review Bot's completion check; None until then
     self._listed_at = 0.0
+    self._shared: list = []          # the owner's shared skills, as last read
+    self._shared_at = 0.0
 
   # Slack helpers --------------------------------------------------------------
 
@@ -760,7 +768,9 @@ class Bridge:
           "scope": key, "scope_label": label, "title": title,
           "system_prompt": core.conversation_prompt(
             self.api.app_id, level, who=core.sender(user, msg.user), where=where,
-            notes=core.notes_for(self.notes(msg.channel), level)),
+            notes=[] if msg.is_dm else core.notes_for(self.notes(msg.channel), level),
+            shared=core.shared_skills_for(await self.shared_skills(), level),
+            personal=core.notes_for(self.personal(msg.user), level)),
           "owner_visible": True,
         }
         if chosen:
@@ -775,7 +785,7 @@ class Bridge:
           chat_id = started.get("chat_id")
           if not chat_id:
             raise RuntimeError(f"no chat started: {started}")
-        thread = {"chat_id": chat_id, "channel": msg.channel,
+        thread = {"chat_id": chat_id, "channel": msg.channel, "dm": msg.is_dm,
                   "thread_ts": msg.thread_ts, "posted": [], "level": level}
         self.state.threads[key] = thread
         if chosen:
@@ -879,9 +889,7 @@ class Bridge:
           return
         continue
       text = await self.apply_schedule_blocks(thread, reply.text)
-      text = await self.apply_note_blocks(thread["channel"], text, thread.get("where") or "",
-                                          (thread.get("asker") or {}).get("name") or "someone in Slack",
-                                          core.ASK if thread.get("approval") else thread.get("level") or core.FULL)
+      text = await self.apply_memory_blocks(thread, text)
       text, asked = await self.apply_ask_blocks(thread, text)
       text, suggested = self.apply_suggest_blocks(scope, thread, text)
       cards = [(core.APPROVAL, item) for item in asked] + [(core.SUGGESTION, item) for item in suggested]
@@ -1368,7 +1376,8 @@ class Bridge:
     started = await self.start_chat({
       "scope": key, "scope_label": f"{item.get('where') or 'Slack'} · approved for {person.get('name') or 'someone'}"[:120],
       "title": f"Approved: {' '.join(item['task'].split())}"[:80],
-      "system_prompt": core.system_prompt(self.api.app_id, core.FULL) + core.APPROVED_PROMPT,
+      "system_prompt": (core.system_prompt(self.api.app_id, core.FULL) + core.APPROVED_PROMPT
+                        + core.shared_skills_text(await self.shared_skills())),
       "owner_visible": True, "content": core.approved_request(item), "cid": str(uuid.uuid4()),
     }, core.FULL)
     chat_id = started.get("chat_id")
@@ -1393,7 +1402,8 @@ class Bridge:
     started = await self.start_chat({
       "scope": key, "scope_label": f"{item.get('where') or 'Slack'} · ticket approved by {by}"[:120],
       "title": f"Ticket: {' '.join(item['action'].split())}"[:80],
-      "system_prompt": core.system_prompt(self.api.app_id, core.FULL) + core.TICKET_PROMPT,
+      "system_prompt": (core.system_prompt(self.api.app_id, core.FULL) + core.TICKET_PROMPT
+                        + core.shared_skills_text(await self.shared_skills())),
       "owner_visible": True, "content": core.approved_ticket(item, by), "cid": cid,
     }, core.FULL)
     chat_id = started.get("chat_id")
@@ -1656,8 +1666,8 @@ class Bridge:
 
   async def apply_note_blocks(self, conversation: str, text: str, where: str, by: str,
                               level: str) -> str:
-    """Save or drop the notes an answer asked for, before it reaches Slack.
-    Each note keeps the level of the chat that wrote it."""
+    """Save or drop the channel notes a look asked for, before anything reaches
+    Slack. Each note keeps the level of the chat that wrote it."""
     if "mobius-channel-note" not in (text or ""):
       return text
     cleaned, notes, changes = core.apply_note_blocks(
@@ -1672,6 +1682,135 @@ class Bridge:
       self.state.save()
       await self.publish_channels()
     return cleaned
+
+  async def apply_memory_blocks(self, thread: dict, text: str) -> str:
+    """Save or drop the personal skills and channel notes an answer asked for,
+    before it reaches Slack. Personal ones belong to the person it answers (the
+    last to write in the thread); in a direct message everything is personal."""
+    if "mobius-channel-note" not in (text or ""):
+      return text
+    channel = thread["channel"]
+    where = thread.get("where") or ""
+    asker = thread.get("asker") or {}
+    uid = asker.get("id") or ""
+    by = asker.get("name") or "someone in Slack"
+    level = core.ASK if thread.get("approval") else thread.get("level") or core.FULL
+    dm = thread.get("dm", channel.startswith("D"))
+    outcome = core.apply_memory_blocks(
+      text, None if dm else self.notes(channel), self.personal(uid) if uid else None,
+      self.new_note_id, by, int(time.time()), level)
+    if not outcome.changes:
+      return outcome.text
+    scopes = {c.scope for c in outcome.changes}
+    if "channel" in scopes:
+      self.state.data["notes"][channel] = outcome.notes
+      if where:
+        self.state.data["note_where"][channel] = where
+    if "personal" in scopes:
+      self.set_personal(uid, by, outcome.personal)
+    for change in outcome.changes:
+      self.state.log(where=where or channel, outcome=f"{'skill' if change.scope == 'personal' else 'note'} {change.kind}",
+                     detail=change.note["text"][:200])
+    self.state.save()
+    if "personal" in scopes:
+      await self.write_personal_file(uid)
+    await self.publish_channels()
+    return outcome.text
+
+  # Skills ---------------------------------------------------------------------------
+
+  def personal(self, uid: str) -> list:
+    return (self.state.data["personal"].get(uid) or {}).get("skills") or []
+
+  def set_personal(self, uid: str, name: str, skills: list) -> None:
+    entry = self.state.data["personal"].setdefault(uid, {})
+    entry["name"] = name or entry.get("name") or uid
+    entry["skills"] = skills
+
+  async def write_personal_file(self, uid: str) -> None:
+    """Keep skills/people/<user>.md in step with the person's skills; no file
+    for someone with none."""
+    entry = self.state.data["personal"].get(uid) or {}
+    path = f"/api/storage/apps/{self.api.app_id}/{core.PEOPLE_SKILLS_DIR}/{uid}.md"
+    if entry.get("skills"):
+      body = core.personal_skills_markdown(entry.get("name") or uid, uid, entry["skills"])
+      status, _, _ = await asyncio.to_thread(
+        self.api.request, "PUT", path, raw=body.encode(), content_type="text/markdown; charset=utf-8")
+    else:
+      status, _, _ = await asyncio.to_thread(self.api.request, "DELETE", path)
+      if status == 404:
+        status = 204
+    if status >= 300:
+      self.state.log(outcome="error", detail=f"couldn't write {uid}'s skills file (HTTP {status})")
+
+  async def shared_skills(self) -> list:
+    """The owner's shared skills, read again at most once a minute. When they
+    can't be read, the last ones read are kept."""
+    if time.time() - self._shared_at < SHARED_SKILLS_SECONDS:
+      return self._shared
+    def read() -> list | None:
+      base = f"/api/storage/apps/{self.api.app_id}"
+      status, _, payload = self.api.request(
+        "GET", f"/api/storage/apps-list/{self.api.app_id}/{core.SHARED_SKILLS_DIR}/?limit=200")
+      if status == 404:
+        return []
+      if status != 200:
+        return None
+      found = []
+      for entry in json.loads(payload).get("entries") or []:
+        name = entry.get("name") or ""
+        if entry.get("type") != "file" or not name.endswith(".md"):
+          continue
+        status, _, body = self.api.request("GET", f"{base}/{core.SHARED_SKILLS_DIR}/{name}")
+        if status != 200:
+          return None
+        skill = core.parse_shared_skill(name, body.decode("utf-8", "replace"))
+        if skill:
+          found.append(skill)
+      return found
+    try:
+      found = await asyncio.to_thread(read)
+    except (OSError, ValueError):
+      found = None
+    if found is not None:
+      self._shared = found
+      self._shared_at = time.time()
+    return self._shared
+
+  async def move_dm_notes_to_personal(self) -> None:
+    """Notes saved in a direct message before personal skills existed become
+    that person's personal skills."""
+    moved = []
+    for conversation in [c for c in self.state.data["notes"] if c.startswith("D")]:
+      items = self.state.data["notes"][conversation]
+      uid = next((t.get("asker", {}).get("id") for t in self.state.threads.values()
+                  if t.get("channel") == conversation and (t.get("asker") or {}).get("id")), "")
+      if not uid:
+        try:
+          uid = ((await self.slack("conversations.info", {"channel": conversation})).get("channel") or {}).get("user") or ""
+        except SlackError:
+          continue  # try again next run
+      if not uid:
+        continue
+      name = next((n.get("by") for n in items if n.get("by")), "")
+      try:
+        name = core.display_name(await self.user(uid)) or name
+      except SlackError:
+        pass
+      skills = list(self.personal(uid))
+      for item in items:
+        if not any(s["text"].lower() == item["text"].lower() for s in skills):
+          skills.append(item)
+      self.set_personal(uid, name, skills[-core.MAX_PERSONAL_SKILLS:])
+      del self.state.data["notes"][conversation]
+      self.state.data["note_where"].pop(conversation, None)
+      moved.append(uid)
+    if moved:
+      self.state.log(outcome="skills", detail=f"moved direct-message notes of {len(moved)} people to personal skills")
+      self.state.save()
+      for uid in moved:
+        await self.write_personal_file(uid)
+      await self.publish_channels()
 
   # Watched channels ---------------------------------------------------------------
 
@@ -1797,13 +1936,97 @@ class Bridge:
                     "looking": bool(w.get("pending"))}
     notes = {cid: {"where": self.state.data["note_where"].get(cid, ""), "notes": items}
              for cid, items in self.state.data["notes"].items() if items}
+    people = {uid: {"name": p.get("name") or uid, "skills": p["skills"]}
+              for uid, p in self.state.data["personal"].items() if p.get("skills")}
     await asyncio.to_thread(
       self.api.request, "PUT", f"/api/storage/apps/{self.api.app_id}/{CHANNELS_FILE}",
       {"channels": self.state.data.get("channel_list") or [], "notes": notes, "watch": watch,
+       "people": people,
        "limits": {"offers_per_day": core.MAX_OFFERS_PER_DAY,
                   "review_offers_per_day": core.MAX_REVIEW_OFFERS_PER_DAY,
                   "looks_per_day": core.MAX_LOOKS_PER_DAY,
                   "gap_minutes": core.WATCH_GAP_SECONDS // 60},
+       "updated_at": int(time.time())})
+
+  # Release posts ------------------------------------------------------------------
+
+  async def owner_release_choices(self) -> dict | None:
+    def read() -> dict | None:
+      status, _, payload = self.api.request(
+        "GET", f"/api/storage/apps/{self.api.app_id}/{RELEASES_OWNER_FILE}")
+      if status == 404:
+        return {}
+      if status != 200:
+        return None
+      try:
+        data = json.loads(payload)
+      except ValueError:
+        return None
+      return data if isinstance(data, dict) else None
+    return await asyncio.to_thread(read)
+
+  async def tick_releases(self, now: float | None = None, fetch=None) -> None:
+    """Read each watched version endpoint and post once when its commit changes."""
+    now = now or time.time()
+    owner = await self.owner_release_choices()
+    if owner is None:  # storage unreachable: keep what we know
+      return
+    watches = core.release_watches(owner)
+    seen = self.state.data["releases"]
+    for gone in set(seen) - {w["id"] for w in watches}:
+      seen.pop(gone)
+    for w in watches:
+      r = seen.setdefault(w["id"], {})
+      r["checked_at"] = int(now)
+      try:
+        live = await asyncio.to_thread(fetch or fetch_version, w["url"])
+      except Exception as exc:  # noqa: BLE001 - a site down for a moment is retried
+        self.release_problem(w, r, f"Couldn't read {w['url']}: {str(exc)[:120]}")
+        continue
+      if live is None:
+        self.release_problem(w, r, f"{w['url']} didn't report a commit.")
+        continue
+      if not r.get("sha"):  # first read: note it, never announce old news
+        r["sha"] = live["sha"]
+        r.pop("problem", None)
+        continue
+      if live["sha"] == r["sha"]:
+        r.pop("problem", None)
+        continue
+      try:
+        await self.slack("chat.postMessage", {
+          "channel": w["channel"], "text": core.release_post(w["name"], live, r["sha"]),
+          "unfurl_links": False, "unfurl_media": False}, as_json=True)
+      except SlackError as exc:
+        reason = str(exc)
+        if "not_in_channel" in reason or "channel_not_found" in reason:
+          reason = "The bot isn't in that channel. Invite it there with /invite and the bot's name."
+        self.release_problem(w, r, f"Couldn't post {live['sha'][:7]}: {reason[:160]}")
+        continue
+      r["last"] = {"sha": live["sha"], "before": r["sha"], "at": int(now)}
+      r["sha"], r["posted_at"] = live["sha"], int(now)
+      r.pop("problem", None)
+      self.state.log(outcome="release posted", detail=f"{w['name']} {live['sha'][:7]}")
+    self.state.save()
+    await self.publish_releases(watches)
+
+  def release_problem(self, watch: dict, seen: dict, problem: str) -> None:
+    if seen.get("problem") != problem:  # log a new problem once, not every tick
+      self.state.log(outcome="release watch problem", detail=f"{watch['name']}: {problem}")
+    seen["problem"] = problem
+
+  async def publish_releases(self, watches: list[dict]) -> None:
+    names = {c["id"]: c["name"] for c in self.state.data.get("channel_list") or []}
+    items = []
+    for w in watches:
+      r = self.state.data["releases"].get(w["id"]) or {}
+      items.append({**w, "where": f"#{names[w['channel']]}" if w["channel"] in names else "",
+                    "sha": r.get("sha", ""), "checked_at": r.get("checked_at", 0),
+                    "posted_at": r.get("posted_at", 0), "last": r.get("last") or {},
+                    "problem": r.get("problem", "")})
+    await asyncio.to_thread(
+      self.api.request, "PUT", f"/api/storage/apps/{self.api.app_id}/{RELEASES_FILE}",
+      {"watches": items, "every_minutes": core.RELEASE_TICK_SECONDS // 60,
        "updated_at": int(time.time())})
 
   async def tick_watch(self, now: float | None = None) -> None:
@@ -1819,6 +2042,13 @@ class Bridge:
       if len(kept) != len(items):
         self.state.data["notes"][cid] = kept
         changed = True
+    for uid, person in self.state.data["personal"].items():
+      skills = person.get("skills") or []
+      kept = [n for n in skills if n["id"] not in deleted]
+      if len(kept) != len(skills):
+        person["skills"] = kept
+        changed = True
+        await self.write_personal_file(uid)
     watched = self.watched()
     for cid, w in self.state.data["watch"].items():
       if cid not in watched and (w.get("buffer") or w.get("read_from") or w.get("pending")):
@@ -1844,7 +2074,8 @@ class Bridge:
       w = self.watch_state(cid)
       if not w.get("pending"):
         changed = await self.read_new(cid, now) or changed
-      if w.get("pending") or core.look_due(w["buffer"], float(w.get("last_look") or 0), w["looks"], now):
+      pace = core.channel_pace(choices, cid)
+      if w.get("pending") or core.look_due(w["buffer"], float(w.get("last_look") or 0), w["looks"], now, pace):
         self.look_tasks[cid] = asyncio.create_task(self.run_look(cid))
         changed = True
     if changed:
@@ -1879,7 +2110,8 @@ class Bridge:
         started = await self.start_chat({
           "scope": f"watch:{channel}:{since}", "scope_label": f"{where} · watching",
           "title": f"Watching {where}"[:80], "system_prompt": core.watch_system_prompt(
-            where, core.notes_for(self.notes(channel), core.WATCHING), review_bot),
+            where, core.notes_for(self.notes(channel), core.WATCHING), review_bot,
+            await self.shared_skills()),
           "owner_visible": False, "cid": str(uuid.uuid4()),
           "content": core.watch_request(
             batch, names, self.bot_user, core.MAX_OFFERS_PER_DAY - w.get("offers", 0),
@@ -1994,6 +2226,14 @@ class Bridge:
 
 
 # Status shown in the app's window --------------------------------------------
+
+def fetch_version(url: str) -> dict | None:
+  """What a site's public version endpoint says is live (None: not a version)."""
+  req = urllib.request.Request(url, headers={"User-Agent": RELEASE_USER_AGENT,
+                                             "Accept": "application/json"})
+  with urllib.request.urlopen(req, timeout=20) as res:
+    return core.live_version(res.read(256 * 1024))
+
 
 def running_version() -> str:
   """The version of the code this job is actually running (its own manifest)."""
@@ -2111,6 +2351,16 @@ async def watch_channels(bridge: Bridge) -> None:
     await asyncio.sleep(WATCH_TICK_SECONDS)
 
 
+async def watch_releases(bridge: Bridge) -> None:
+  """Post in the owner's chosen channel when a watched site goes live on a new commit."""
+  while True:
+    try:
+      await bridge.tick_releases()
+    except Exception as exc:  # noqa: BLE001 - try again on the next round
+      bridge.state.log(outcome="error", detail=f"release posts: {str(exc)[:200]}")
+    await asyncio.sleep(core.RELEASE_TICK_SECONDS)
+
+
 async def guard(bridge: Bridge, payload: dict, handler=None) -> None:
   try:
     await (handler or bridge.on_event)(payload)
@@ -2145,10 +2395,15 @@ async def run(api: Mobius, state: State, origin: str) -> int:
   bridge.status = {"state": "connecting"}
   write_status(api, bridge, **bridge.status)
   bridge.resume()
+  try:
+    await bridge.move_dm_notes_to_personal()
+  except Exception as exc:  # noqa: BLE001 - notes stay where they are until the next run
+    state.log(outcome="error", detail=f"moving notes to skills: {str(exc)[:200]}")
   beat = asyncio.create_task(heartbeat(bridge))
   decisions = asyncio.create_task(watch_decisions(bridge))
   scheduled = asyncio.create_task(run_schedules(bridge))
   watching = asyncio.create_task(watch_channels(bridge))
+  releasing = asyncio.create_task(watch_releases(bridge))
   try:
     await socket_loop(bridge, time.time() + RUN_SECONDS)
   except VaultDenied as exc:
@@ -2158,6 +2413,7 @@ async def run(api: Mobius, state: State, origin: str) -> int:
     decisions.cancel()
     scheduled.cancel()
     watching.cancel()
+    releasing.cancel()
   if bridge.inflight:  # let requests already taken reach Möbius before handing over
     await asyncio.wait(bridge.inflight, timeout=60)
   write_status(api, bridge, state="restarting",

@@ -46,6 +46,22 @@ their locked-down environment that chat's outbox as its only writable folder.
   (and the bot's own) are included: guests, blocked people, people nobody
   allowed, other organisations and other bots are left out, as in reading
   along. Direct messages read no channel history.
+- **Skills:** what the bot knows before it answers, in two kinds (like an AI
+  coworker's skills). **Shared skills** are the owner's team playbook, written
+  in the **Skills** card: a name, when to use it, the instructions in
+  Markdown, and who gets it (everyone, or Full access only, which keeps it from
+  Limited and Ask-first chats and from reading along). Each is a markdown file
+  in the app's storage (`skills/shared/<name>.md`, front matter `title`,
+  `when`, `for`), so it can also be written by hand. The bridge reads them
+  again at most once a minute and gives them to every new chat, ticket and
+  approved task. **Personal skills** are what one person asked the bot to
+  remember about working with them ("always…", "remember that I…"): the
+  agent saves them itself, they follow that person into every chat they
+  start, in any channel or DM, and nobody else's chats get them. The bridge
+  keeps each person's in `skills/people/<Slack user id>.md`. The owner can
+  delete a personal skill, or share it with everyone, which turns it into a
+  shared skill. In a direct message everything saved is personal; notes
+  saved in DMs before skills existed were moved to their person's skills.
 - **Notes:** when someone states a lasting fact about a channel's work, or asks
   the bot to remember something there, the agent saves a short note (at any
   access level). Notes are given only to chats in that same conversation, up
@@ -55,9 +71,11 @@ their locked-down environment that chat's outbox as its only writable folder.
   can drop only notes written at its level or below. The owner can read and
   delete every note under **Channels**.
 - **Reading along** (off unless the owner switches a channel on): messages
-  from people who can use the bot are collected. Once the talk settles (10
-  minutes, at most every 30 minutes, 20 looks a day), a hidden web-only Möbius
-  chat reads them. It offers help in that message's thread only when it's
+  from people who can use the bot are collected. Once the talk settles, a
+  hidden web-only Möbius chat reads them, at the pace the owner picks for that
+  channel: **Relaxed** (10 quiet minutes, at most every 30 minutes, 20 looks a
+  day) or **Quick** (2 quiet minutes, at most every 5 minutes, 60 looks a day).
+  It offers help in that message's thread only when it's
   clearly useful, at most 3 times per channel a day. When Review Bot is
   installed, it also offers a Review Bot review of an open pull request
   someone links (a draft counts), once per pull request per channel and at
@@ -165,6 +183,24 @@ the date and its previous post.
 - **When its creator loses access.** While the person who set it up is blocked
   or no longer let in, the schedule waits instead of posting, and the owner
   hears once. It posts again if they get access back.
+
+## Release posts
+
+The bridge can post in a channel whenever a site goes live on a new commit.
+The owner lists each site's public version endpoint (JSON naming the live
+commit as `git_sha`, like `https://www.mobius.you/version`) and a channel ID in
+`releases-owner.json` in the app's storage:
+
+```json
+{"watches": [{"id": "prod", "name": "Prod", "url": "https://www.mobius.you/version", "channel": "C0123456789"}]}
+```
+
+The job reads each endpoint every 2 minutes. The first read only notes the
+commit, so nothing old is announced. After that it posts once per new commit,
+with links to the commit and to what changed since the last post when the
+endpoint names its GitHub repo (`source_repo`). The bot must be in the channel;
+until it is, the Channels tab shows the problem and the post is retried. A
+watch with `"paused": true` is skipped.
 
 ## Requirements
 

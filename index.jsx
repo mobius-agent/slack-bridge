@@ -6,6 +6,7 @@ import { People, PEOPLE_CSS, usePeople } from './People.jsx'
 import { SlackApp, SLACK_APP_CSS } from './SlackApp.jsx'
 import { Channels, CHANNELS_CSS, useChannels } from './Channels.jsx'
 import { Approvals, APPROVALS_CSS, useApprovals } from './Approvals.jsx'
+import { Skills, SKILLS_CSS, useSharedSkills } from './Skills.jsx'
 
 const BOT_KEY = 'slack-bot-token'
 const APP_KEY = 'slack-app-token'
@@ -300,6 +301,8 @@ export default function App({ token }) {
   const reloadChannels = channels.reload
   const approvals = useApprovals()
   const reloadApprovals = approvals.reload
+  const shared = useSharedSkills()
+  const reloadShared = shared.reload
 
   const load = useCallback(async () => {
     try {
@@ -313,7 +316,8 @@ export default function App({ token }) {
     reloadSchedules()
     reloadChannels()
     reloadApprovals()
-  }, [reloadPeople, reloadSchedules, reloadChannels, reloadApprovals])
+    reloadShared()
+  }, [reloadPeople, reloadSchedules, reloadChannels, reloadApprovals, reloadShared])
 
   const askForKeys = useCallback(async () => {
     setAsking(true)
@@ -389,7 +393,7 @@ export default function App({ token }) {
 
   return (
     <div className="sb-root">
-      <style>{CSS + PEOPLE_CSS + SLACK_APP_CSS + CHANNELS_CSS + APPROVALS_CSS}</style>
+      <style>{CSS + PEOPLE_CSS + SLACK_APP_CSS + CHANNELS_CSS + APPROVALS_CSS + SKILLS_CSS}</style>
       <div className="sb-wrap">
         <section className={`sb-hero tone-${view.tone}`} aria-live="polite">
           <div className={`sb-orb ${view.tone === 'busy' ? 'busy' : ''}`} aria-hidden="true" />
@@ -432,12 +436,24 @@ export default function App({ token }) {
           <p className="sb-sub" style={{ marginBottom: 8 }}>
             When someone asks in a channel, the bot first reads the thread and the last few messages
             there, plus the notes it keeps for that channel. Switch a channel on to let it <b>read
-            along</b>: every half hour at most, when there’s new talk from people who can use it, it
-            takes a look on your AI plan and offers help in a thread only when it’s clearly useful,
+            along</b>: when there’s new talk from people who can use it, it takes a look on your AI
+            plan (every half hour at most, or every five minutes at the Quick pace) and offers help
+            in a thread only when it’s clearly useful,
             at most {channels.limits.offers_per_day || 3} times a channel a day. It can only search
             the web while reading along.
           </p>
           <Channels state={channels} />
+        </section>
+
+        <section className="sb-card">
+          <h2>Skills</h2>
+          <p className="sb-sub" style={{ marginBottom: 8 }}>
+            What the bot knows before it answers. <b>Shared skills</b> are your team’s playbook: write
+            them here once and every new chat gets them. <b>Personal skills</b> are what each person
+            asked the bot to remember about working with them; they reach only chats that person
+            starts. Both are kept as markdown files in this app’s storage, under skills/.
+          </p>
+          <Skills shared={shared} channels={channels} />
         </section>
 
         <section className="sb-card">

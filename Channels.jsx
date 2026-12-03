@@ -1,12 +1,15 @@
 import React, { useCallback, useMemo, useState } from 'react'
-import { Chats, Eye, Lock, Notebook, Trash } from '@openai/apps-sdk-ui/components/Icon'
+import { Chats, Eye, Lock, Notebook, Tag, Trash } from '@openai/apps-sdk-ui/components/Icon'
 
 // The bridge job writes channels.json (the channels the bot is in, the notes it
 // keeps per conversation, and each watched channel's day); this window writes
-// only channels-owner.json, the owner's choices: which channels are watched
-// and which notes were deleted. The job reads it every minute.
+// only channels-owner.json, the owner's choices: which channels are watched,
+// each watched channel's pace and which notes were deleted. The job reads it
+// every minute.
 const CHANNELS = 'channels.json'
 const OWNER = 'channels-owner.json'
+// Release posts: the job writes each watched site's live commit and last post.
+const RELEASES = 'releases.json'
 // Which chats a note reaches: those at its writer's level or below.
 const NOTE_LEVEL = {
   full: 'given to every chat here',
@@ -41,6 +44,16 @@ export const CHANNELS_CSS = `
     color: var(--muted); cursor: pointer; display: grid; place-items: center; }
   .sbc-del:hover { color: var(--danger-text); background: color-mix(in srgb, var(--danger) 10%, transparent); }
   .sbc-del:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .sbc-opt { margin: 6px 0 0 44px; display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; min-height: 44px; font-size: 13px; color: var(--text); }
+  .sbc-opt-text { display: flex; flex-direction: column; min-width: 0; }
+  .sbc-opt-hint { font-size: 12px; color: var(--muted); }
+  .sbc-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 10px; padding: 2px; gap: 2px; }
+  .sbc-seg button { min-height: 32px; min-width: 64px; padding: 0 12px; border: 0; border-radius: 8px;
+    background: transparent; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; }
+  .sbc-seg button[aria-checked="true"] { background: var(--accent-fill); color: var(--accent-fg); font-weight: 600; }
+  .sbc-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .sbc-seg button:disabled { cursor: default; }
   .sbc-label { font-size: 12.5px; font-weight: 650; color: var(--muted); text-transform: uppercase;
     letter-spacing: .04em; margin: 16px 0 4px; }
 `
@@ -58,24 +71,29 @@ function plural(n, one, many) {
   return `${n} ${n === 1 ? one : many}`
 }
 
+export { ago, NOTE_LEVEL }
+
 export function useChannels() {
-  const [data, setData] = useState({ channels: [], notes: {}, watch: {}, limits: {} })
-  const [choices, setChoices] = useState({ watched: [], deleted_notes: [] })
+  const [data, setData] = useState({ channels: [], notes: {}, people: {}, watch: {}, limits: {}, releases: [] })
+  const [choices, setChoices] = useState({ watched: [], settings: {}, deleted_notes: [] })
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
   const reload = useCallback(async () => {
     try {
-      const [saved, owner] = await Promise.all([
+      const [saved, owner, releases] = await Promise.all([
         window.mobius.storage.get(CHANNELS), window.mobius.storage.get(OWNER),
+        window.mobius.storage.get(RELEASES).catch(() => null),
       ])
       setData({
         channels: Array.isArray(saved?.channels) ? saved.channels : [],
-        notes: saved?.notes || {}, watch: saved?.watch || {}, limits: saved?.limits || {},
+        notes: saved?.notes || {}, people: saved?.people || {}, watch: saved?.watch || {}, limits: saved?.limits || {},
+        releases: Array.isArray(releases?.watches) ? releases.watches : [],
         updated: !!saved,
       })
       setChoices({
         watched: Array.isArray(owner?.watched) ? owner.watched : [],
+        settings: owner?.settings && typeof owner.settings === 'object' ? owner.settings : {},
         deleted_notes: Array.isArray(owner?.deleted_notes) ? owner.deleted_notes : [],
       })
     } catch {
@@ -102,12 +120,18 @@ export function useChannels() {
     watched: on ? [...choices.watched.filter((x) => x !== id), id] : choices.watched.filter((x) => x !== id),
   }), [choices, save])
 
+  // A watched channel's read-along pace: 'relaxed' or 'quick'.
+  const setPace = useCallback((id, pace) => save({
+    ...choices,
+    settings: { ...choices.settings, [id]: { ...(choices.settings[id] || {}), pace } },
+  }), [choices, save])
+
   // Only the newest few hundred deletions matter: the job drops a note once.
   const deleteNote = useCallback((id) => save({
     ...choices, deleted_notes: [...choices.deleted_notes, id].slice(-300),
   }), [choices, save])
 
-  return { ...data, choices, error, busy, reload, setWatched, deleteNote }
+  return { ...data, choices, error, busy, reload, setWatched, setPace, deleteNote }
 }
 
 function Notes({ notes, onDelete, busy }) {
@@ -160,8 +184,38 @@ function watchLine(w, limits) {
   )
 }
 
+function releaseLine(r) {
+  if (r.problem) return <span className="failed">{r.problem}</span>
+  if (!r.sha) return <>Starts watching within a few minutes.</>
+  const live = `Live on ${r.sha.slice(0, 7)}`
+  if (r.last?.sha) return <>{live} · posted {ago(r.posted_at)}</>
+  return <>{live} · posts when the next release goes live</>
+}
+
+function Releases({ releases }) {
+  if (!releases.length) return null
+  return (
+    <>
+      <p className="sbc-label">Release posts</p>
+      <div className="sbc-list">
+        {releases.map((r) => (
+          <div className="sbc-item on" key={r.id}>
+            <div className="sbc-head">
+              <span className="sbc-icon" aria-hidden="true"><Tag width={18} height={18} /></span>
+              <div className="sbc-main">
+                <div className="sbc-name">{r.name} → {r.where || r.channel}</div>
+                <div className="sbc-meta">{releaseLine(r)}</div>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </>
+  )
+}
+
 export function Channels({ state }) {
-  const { channels, notes, watch, limits, choices, error, busy, setWatched, deleteNote, updated } = state
+  const { channels, notes, watch, limits, releases, choices, error, busy, setWatched, setPace, deleteNote, updated } = state
   const deleted = useMemo(() => new Set(choices.deleted_notes), [choices.deleted_notes])
   const notesFor = (id) => (notes[id]?.notes || []).filter((n) => !deleted.has(n.id))
   const listed = new Set(channels.map((c) => c.id))
@@ -178,6 +232,7 @@ export function Channels({ state }) {
       <div className="sbc-list">
         {channels.map((c) => {
           const on = choices.watched.includes(c.id)
+          const pace = choices.settings[c.id]?.pace === 'quick' ? 'quick' : 'relaxed'
           const list = notesFor(c.id)
           const label = `Read along in #${c.name}`
           return (
@@ -199,11 +254,31 @@ export function Channels({ state }) {
                   <span className="track"><span className="knob" /></span>
                 </button>
               </div>
+              {on && (
+                <div className="sbc-opt">
+                  <span className="sbc-opt-text">
+                    <span id={`sbc-pace-${c.id}`}>Read-along pace</span>
+                    <span className="sbc-opt-hint">
+                      {pace === 'quick' ? 'After 2 quiet minutes, every 5 min at most'
+                        : 'After 10 quiet minutes, every 30 min at most'}
+                    </span>
+                  </span>
+                  <span className="sbc-seg" role="radiogroup" aria-labelledby={`sbc-pace-${c.id}`}>
+                    {[['relaxed', 'Relaxed'], ['quick', 'Quick']].map(([value, label]) => (
+                      <button key={value} type="button" role="radio" aria-checked={pace === value}
+                        disabled={busy} onClick={() => pace !== value && setPace(c.id, value)}>
+                        {label}
+                      </button>
+                    ))}
+                  </span>
+                </div>
+              )}
               <Notes notes={list} onDelete={deleteNote} busy={busy} />
             </div>
           )
         })}
       </div>
+      <Releases releases={releases} />
       {others.length > 0 && (
         <>
           <p className="sbc-label">Other conversations</p>
