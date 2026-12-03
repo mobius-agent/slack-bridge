@@ -1449,27 +1449,37 @@ class Bridge:
     source = await self.ticket_source(item)
     chosen, skipped = await self.choose_files(source, item.get("where") or "") if source.files else ([], [])
     content = core.approved_ticket(item, by)
-    if chosen:
+
+    def keep(chat_id: str) -> dict:
+      item["chat_id"] = chat_id
+      thread = self.state.threads[key] = {
+        "chat_id": chat_id, "channel": item["channel"], "thread_ts": item["thread_ts"], "posted": [],
+        "level": core.FULL, "where": item.get("where"), "asker": {"id": uid, "name": by}, "since": since,
+        "pending": [], "no_personal": True,
+      }
+      self.state.save()
+      return thread
+
+    thread = self.state.threads.get(key)
+    if chosen or thread:
       # Like a message with files: the chat is created empty, then its first
       # turn is sent carrying the source message's files, so the card can
-      # have them too.
-      chat_id = await self.create_chat(body, core.start_access(core.FULL, self.api.slug).get("agent_access"))
-      attachments, failed = await self.attach(chat_id, chosen, source, item.get("where") or "")
+      # have them too. The chat is kept as soon as it exists, so a press
+      # again after a failed or lost send reuses it, and the same cid lets
+      # Möbius keep one message: the ticket is never created twice.
+      if thread is None:
+        thread = keep(await self.create_chat(body, core.start_access(core.FULL, self.api.slug).get("agent_access")))
+      attachments, failed = await self.attach(thread["chat_id"], chosen, source, item.get("where") or "")
       payload = {"content": content + core.file_note(skipped + failed), "cid": cid}
       if attachments:
         payload["attachments"] = attachments
-      await asyncio.to_thread(self.api.json, "POST", f"/api/chats/{chat_id}/messages", payload)
+      await asyncio.to_thread(self.api.json, "POST", f"/api/chats/{thread['chat_id']}/messages", payload)
     else:
       started = await self.start_chat({**body, "content": content + core.file_note(skipped), "cid": cid}, core.FULL)
-      chat_id = started.get("chat_id")
-      if not chat_id:
+      if not started.get("chat_id"):
         raise RuntimeError(f"no chat started: {started}")
-    item["chat_id"] = chat_id
-    self.state.threads[key] = {
-      "chat_id": chat_id, "channel": item["channel"], "thread_ts": item["thread_ts"], "posted": [],
-      "level": core.FULL, "where": item.get("where"), "asker": {"id": uid, "name": by}, "since": since,
-      "watching": True, "watch_started": time.time(), "pending": [], "no_personal": True,
-    }
+      thread = keep(started["chat_id"])
+    thread.update(watching=True, watch_started=time.time())
     self.state.save()
     self.watch(key)
 

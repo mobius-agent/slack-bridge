@@ -439,7 +439,8 @@ def test_approving_a_read_along_ticket_starts_one_full_chat_that_creates_it(tmp_
   assert item["status"] == "approved"
 
 
-def test_an_approved_ticket_brings_the_source_message_files_to_its_chat(tmp_path):
+def source_with_a_file():
+  """Slack serves the ticket's source message with one image."""
   from test_images import ImageApi, image
 
   class SourceApi(ImageApi):
@@ -450,8 +451,11 @@ def test_an_approved_ticket_brings_the_source_message_files_to_its_chat(tmp_path
           {"ts": "94.0", "user": "UADA", "text": "root"},
           {"ts": "95.0", "user": "UBEN", "text": "login is flaky", "files": [image(name="blur.png")]}]}
       return super().slack(method, params, **kw)
+  return SourceApi()
 
-  api, b = read_along_ticket(tmp_path, SourceApi())
+
+def test_an_approved_ticket_brings_the_source_message_files_to_its_chat(tmp_path):
+  api, b = read_along_ticket(tmp_path, source_with_a_file())
   [card] = cards(api)
   asyncio.run(b.on_click(click(card)))
   [(method, params)] = [c for c in api.calls if c[0] == "conversations.replies"]
@@ -465,6 +469,22 @@ def test_an_approved_ticket_brings_the_source_message_files_to_its_chat(tmp_path
   assert [a["name"] for a in body["attachments"]] == ["blur.png"]
   [item] = b.state.data["suggestions"].values()
   assert item["chat_id"] == chat_id and item["status"] == "approved"
+
+
+def test_a_ticket_with_files_pressed_again_after_a_lost_send_reuses_its_chat(tmp_path):
+  api, b = read_along_ticket(tmp_path, source_with_a_file())
+  [card] = cards(api)
+  lose_first_answer(api)
+  asyncio.run(b.on_click(click(card)))
+  assert "press again" in calls(api, "chat.postEphemeral")[0]["text"]
+  [item] = b.state.data["suggestions"].values()
+  assert item["status"] == "pending" and item["chat_id"]
+  asyncio.run(b.on_click(click(card)))
+  assert len([1 for m, p, _ in api.mobius if p == "/api/app-chats"]) == 1
+  sends = [(p, body) for p, body in api.sent() if p.endswith("/messages")]
+  assert len(sends) == 2 and sends[0][0] == sends[1][0] == f"/api/chats/{item['chat_id']}/messages"
+  assert sends[0][1]["cid"] == sends[1][1]["cid"]   # Möbius keeps one, so one card is made
+  assert item["status"] == "approved" and b.state.threads[item["scope"]]["watching"]
 
 
 def test_a_ticket_whose_message_cant_be_read_still_goes_ahead_without_files(tmp_path):
