@@ -20,7 +20,8 @@ export const SKILLS_CSS = `
   .sbk-add { min-height: 36px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--border);
     background: transparent; color: var(--accent-text); font: inherit; font-size: 13.5px; font-weight: 600;
     display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
-  .sbk-add:hover { background: var(--surface-2); }
+  .sbk-add:hover:not(:disabled) { background: var(--surface-2); }
+  .sbk-add:disabled { cursor: default; opacity: .5; }
   .sbk-add:focus-visible, .sbk-icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .sbk-skill { padding: 12px 0; border-top: 1px solid var(--border); display: flex; gap: 8px; align-items: flex-start; }
   .sbk-skill:first-of-type { border-top: 0; }
@@ -118,6 +119,12 @@ export function useSharedSkills() {
   }, [store])
 
   const save = useCallback(async (draft) => {
+    // A new skill's file name must not match one that exists, which only the
+    // loaded list can tell; the buttons that make one wait for it too.
+    if (!draft.name && !loaded) {
+      setError('The shared skills are still loading. Try again in a moment.')
+      return false
+    }
     setBusy(true)
     const name = draft.name || slugFor(draft.title, new Set(skills.map((s) => s.name)))
     try {
@@ -132,7 +139,7 @@ export function useSharedSkills() {
       setBusy(false)
       return false
     }
-  }, [skills, store])
+  }, [loaded, skills, store])
 
   const remove = useCallback(async (name) => {
     setBusy(true)
@@ -225,7 +232,7 @@ export function Skills({ shared, channels }) {
       <div className="sbk-head">
         <p className="sbc-label">Shared skills</p>
         {!editing && (
-          <button type="button" className="sbk-add" onClick={() => setEditing({})}>
+          <button type="button" className="sbk-add" onClick={() => setEditing({})} disabled={!shared.loaded}>
             <Plus width={16} height={16} aria-hidden="true" />New skill
           </button>
         )}
@@ -293,7 +300,7 @@ export function Skills({ shared, channels }) {
                   {s.text}
                   <span className="sbc-note-by">{NOTE_LEVEL[s.level] || NOTE_LEVEL.watching}{s.dm_only ? ' · direct messages only' : ''} · {ago(s.at)}</span>
                 </span>
-                <button type="button" className="sbk-icon-btn" disabled={channels.busy || shared.busy || !!editing}
+                <button type="button" className="sbk-icon-btn" disabled={channels.busy || shared.busy || !shared.loaded || !!editing}
                   onClick={() => shareSkill(p, s)} aria-label={`Share with everyone: ${s.text}`} title="Share with everyone">
                   <Share width={16} height={16} />
                 </button>

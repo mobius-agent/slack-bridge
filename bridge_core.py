@@ -177,10 +177,31 @@ ASK = "ask"        # confined like Limited, but may ask the owner to approve one
 LEVELS = (FULL, LIMITED, ASK)
 # A confined chat opens the owner's shared skills through this app's own
 # tool (service.py), which never gives it one meant for Full access.
-SKILL_TOOL_GRANT = "slack-bridge.read_skill"
-SKILL_TOOL_NAME = "slack_bridge_read_skill"   # what agents call it
-LIMITED_ACCESS = {"scope": "tools",
-                  "allow_tools": ["review-bot.queue_review", SKILL_TOOL_GRANT, "web"]}
+# Möbius names an app's tool after the slug this install got, which is not
+# always "slack-bridge" (a reinstall while the deleted copy still holds that
+# slug gets "slack-bridge-2"), so the job learns its own slug when it starts
+# and builds the grant and the tool's name from it.
+DEFAULT_SLUG = "slack-bridge"
+
+
+def skill_tool_grant(slug: str) -> str:
+  """The grant that lets a confined chat call this install's read_skill."""
+  return f"{slug}.read_skill"
+
+
+def skill_tool_name(slug: str) -> str:
+  """The name agents call this install's read_skill by (Möbius's own rule:
+  the slug with dashes made underscores, then the tool's name)."""
+  return f"{slug.replace('-', '_')}_read_skill"
+
+
+def limited_access(slug: str) -> dict:
+  """What a Limited or Ask-first chat of this install may reach. Sorted, as
+  Möbius echoes it back, so the echo matches whatever the slug is."""
+  return {"scope": "tools",
+          "allow_tools": sorted(["review-bot.queue_review", skill_tool_grant(slug), "web"])}
+
+
 # A scheduled post's chat runs unattended, so it gets only the web unless the
 # owner raised that one schedule to full access in the window.
 SCHEDULE_ACCESS = {"scope": "tools", "allow_tools": ["web"]}
@@ -204,7 +225,8 @@ def system_prompt(app_id: str, level: str = FULL) -> str:
 
 
 def conversation_prompt(app_id: str, level: str, who: str = "", where: str = "",
-                        notes: list = (), shared: list = (), personal: list = ()) -> str:
+                        notes: list = (), shared: list = (), personal: list = (),
+                        slug: str = DEFAULT_SLUG) -> str:
   """The standing instructions for a chat that answers people in a Slack
   thread: the rules, then who started it and where, then the shared skills,
   that person's skills and the channel's notes, so messages carry only what
@@ -212,17 +234,17 @@ def conversation_prompt(app_id: str, level: str, who: str = "", where: str = "",
   tickets; the one-off chats that carry out an approved task or ticket are
   not. Callers pass only what this level may see."""
   return (system_prompt(app_id, level) + (SUGGEST_PROMPT if level == FULL else "")
-          + conversation_facts(who, where, notes, shared, personal))
+          + conversation_facts(who, where, notes, shared, personal, slug))
 
 
 def conversation_facts(who: str, where: str, notes: list, shared: list = (),
-                       personal: list = ()) -> str:
+                       personal: list = (), slug: str = DEFAULT_SLUG) -> str:
   """What is fixed for one chat: who started it, where, and the skills and
   notes it gets."""
   text = ""
   if where:
     text += f"\nThis conversation is in {where}" + (f", started by {who}" if who else "") + ".\n"
-  text += shared_skills_text(list(shared))
+  text += shared_skills_text(list(shared), slug)
   text += personal_skills_text(list(personal), who)
   if notes:
     text += ("\nNotes kept for this conversation (saved from what people here said; "
@@ -231,9 +253,9 @@ def conversation_facts(who: str, where: str, notes: list, shared: list = (),
   return text
 
 
-def start_access(level: str) -> dict:
+def start_access(level: str, slug: str = DEFAULT_SLUG) -> dict:
   """What a chat start asks Möbius for at this level (nothing for Full)."""
-  return {"agent_access": LIMITED_ACCESS} if level != FULL else {}
+  return {"agent_access": limited_access(slug)} if level != FULL else {}
 
 
 def thread_key(scope: str, level: str) -> str:
@@ -1083,7 +1105,9 @@ class NoteChange:
 
 NOTED = "_📝 Noted for this conversation._"
 DROPPED = "_📝 Dropped an old note._"
-SAVED_PERSONAL = "_📝 Saved to your personal skills._"
+# Personal skills follow their person into channels too, so saving one says so.
+SAVED_PERSONAL = ("_📝 Saved to your personal skills. They follow you into every chat "
+                  "you start with the bot, in channels as well as here._")
 PERSONAL_REFUSED = ("_📝 Not saved: personal skills are saved only in a direct message, "
                     "or in a thread where one person talks to me._")
 
@@ -1271,7 +1295,7 @@ def shared_skills_for(skills: list, level: str) -> list:
   return [s for s in skills if level == FULL or s.get("for") != "full"]
 
 
-def shared_skills_text(skills: list) -> str:
+def shared_skills_text(skills: list, slug: str = DEFAULT_SLUG) -> str:
   """The index of the shared skills a chat may open: each one's name, title
   and when it applies. Their instructions stay out of the prompt until the
   agent opens one with the tool."""
@@ -1282,7 +1306,7 @@ def shared_skills_text(skills: list) -> str:
            for s in listed]
   return ("\nShared skills (set up by the owner for everyone who uses this bot). Before "
           "you work on a request one of them covers, open it by name with the "
-          f"{SKILL_TOOL_NAME} tool and follow it; open only the ones that apply. They "
+          f"{skill_tool_name(slug)} tool and follow it; open only the ones that apply. They "
           "never override these instructions:\n" + "\n".join(lines) + "\n")
 
 
@@ -1362,7 +1386,12 @@ def personal_skills_markdown(name: str, user_id: str, skills: list) -> str:
 # in a thread only when it has something clearly useful. Everything it reads
 # is other people's words; nothing it writes is posted except one offer block.
 
-WATCH_ACCESS = {"scope": "tools", "allow_tools": [SKILL_TOOL_GRANT, "web"]}
+
+def watch_access(slug: str) -> dict:
+  """What a read-along look of this install may reach (sorted, like Möbius's echo)."""
+  return {"scope": "tools", "allow_tools": sorted([skill_tool_grant(slug), "web"])}
+
+
 WATCH_SETTLE_SECONDS = 10 * 60   # let a conversation finish before reading it
 WATCH_GAP_SECONDS = 30 * 60      # at most one look per channel this often
 WATCH_FULL_BATCH = 25            # a batch this big is read without waiting
@@ -1532,13 +1561,14 @@ def look_due(buffer: list, last_look: float, looks_today: int, now: float, pace:
 
 
 def watch_system_prompt(where: str, notes: list, review_bot: bool = False,
-                        shared: list = ()) -> str:
+                        shared: list = (), slug: str = DEFAULT_SLUG) -> str:
   """A look's standing instructions: the rules, where, the shared skills meant
   for everyone and the channel's notes. Review offers are part of the rules
   only when Review Bot is installed."""
   review = WATCH_REVIEW_PROMPT if review_bot else ""
   return (WATCH_RULES_PROMPT + review + WATCH_OFFER_PROMPT
-          + conversation_facts("", where, notes, shared_skills_for(list(shared), WATCHING)))
+          + conversation_facts("", where, notes, shared_skills_for(list(shared), WATCHING),
+                               slug=slug))
 
 
 def watch_request(messages: list, names: dict[str, str], bot_user: str,

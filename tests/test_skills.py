@@ -99,7 +99,7 @@ def test_a_chat_gets_an_index_of_every_shared_skill_but_none_of_their_instructio
              "body": f"secret-{i} " + "x" * 9000} for i in range(40)]
   text = core.shared_skills_text(skills)
   assert all(f"- s{i}: Skill {i:02} (use when: case {i})" in text for i in range(40))
-  assert "secret-" not in text and core.SKILL_TOOL_NAME in text
+  assert "secret-" not in text and "slack_bridge_read_skill" in text
   assert core.shared_skills_text([]) == ""
 
 
@@ -154,9 +154,9 @@ def test_the_service_decides_full_access_from_the_caller_not_the_request(tmp_pat
 
 
 def test_confined_chats_and_looks_may_call_the_skill_tool():
-  assert core.SKILL_TOOL_GRANT in core.LIMITED_ACCESS["allow_tools"]
-  assert core.SKILL_TOOL_GRANT in core.WATCH_ACCESS["allow_tools"]
-  for access in (core.LIMITED_ACCESS, core.WATCH_ACCESS):
+  assert "slack-bridge.read_skill" in core.limited_access("slack-bridge")["allow_tools"]
+  assert "slack-bridge.read_skill" in core.watch_access("slack-bridge")["allow_tools"]
+  for access in (core.limited_access("slack-bridge"), core.watch_access("slack-bridge")):
     assert access["allow_tools"] == sorted(access["allow_tools"])  # Möbius echoes them sorted
 
 
@@ -241,6 +241,7 @@ def test_a_personal_skill_follows_its_person_into_other_channels_and_no_one_else
   asyncio.run(flow())
   [reply] = [p for m, p in api.calls if m == "chat.postMessage" and p.get("thread_ts") == "10.0"]
   assert "Saved to your personal skills" in json.dumps(reply) and "mobius-channel-note" not in json.dumps(reply)
+  assert "in channels as well" in json.dumps(reply)
   assert b.state.data["notes"].get("DANA") is None  # nothing kept as a DM note
   _, ana_channel, ben_channel = starts(api)
   assert "Ask Ana before any Kanban change." in ana_channel["system_prompt"]
@@ -399,3 +400,143 @@ def test_in_a_thread_from_before_starters_were_kept_a_personal_item_is_refused_n
   text = asyncio.run(b.apply_memory_blocks(thread, note(TABLES)))
   assert text == core.PERSONAL_REFUSED
   assert b.notes("CDEV") == [] and b.personal("UANA") == []
+
+
+# The install's own slug ------------------------------------------------------------
+# Möbius names an app's tool after the slug this install got. A reinstall while
+# the deleted copy keeps "slack-bridge" is "slack-bridge-2", and its confined
+# chats must be granted, and every chat told, that install's tool.
+
+def test_an_install_with_another_slug_grants_and_names_its_own_skill_tool(tmp_path):
+  api, b = skills_bridge(tmp_path, shared={"kanban.md": KANBAN},
+                         access=[{"id": "UANA", "name": "Ana", "level": "full"},
+                                 {"id": "UBEN", "name": "Ben", "level": "limited"}])
+  api.slug = "slack-bridge-2"
+  api.users["UBEN"] = {"id": "UBEN", "team_id": "T1", "profile": {"display_name": "ben"}}
+
+  async def flow():
+    await b.on_event(ev(type="app_mention", user="UANA", text=f"<@{BOT}> hi", ts="1.0", channel="CDEV"))
+    api.answer("chat-1", "Hi.")
+    await settle(b)
+    await b.on_event(ev(type="app_mention", user="UBEN", text=f"<@{BOT}> hi", ts="2.0", channel="CDEV"))
+    api.answer("chat-2", "Hi.")
+    await settle(b)
+
+  asyncio.run(flow())
+  full, limited = starts(api)
+  assert limited["agent_access"]["allow_tools"] == [
+    "review-bot.queue_review", "slack-bridge-2.read_skill", "web"]
+  for start in (full, limited):
+    assert "slack_bridge_2_read_skill tool" in start["system_prompt"]
+    assert "slack_bridge_read_skill" not in start["system_prompt"]
+
+
+def test_a_look_on_another_slug_may_call_that_installs_skill_tool(tmp_path):
+  from test_channels import look
+  api, b = look(tmp_path, core.NOTHING, before=lambda b: setattr(b.api, "slug", "slack-bridge-2"))
+  [start] = starts(api)
+  assert start["agent_access"] == {"scope": "tools",
+                                   "allow_tools": ["slack-bridge-2.read_skill", "web"]}
+
+
+def test_a_ticket_chat_on_another_slug_is_told_that_installs_skill_tool(tmp_path):
+  from test_buttons import cards, click, read_along_ticket
+  api, b = read_along_ticket(tmp_path)
+  api.slug = "slack-bridge-2"
+
+  async def skills():
+    return [core.parse_shared_skill("kanban.md", KANBAN)]
+  b.shared_skills = skills
+  [card] = cards(api)
+
+  async def flow():
+    await b.on_click(click(card))
+    api.answer("chat-1", "Created.")
+    await settle(b)
+  asyncio.run(flow())
+  [start] = starts(api)
+  assert "- kanban: Kanban tickets" in start["system_prompt"]
+  assert "slack_bridge_2_read_skill tool" in start["system_prompt"]
+
+
+class SlugApi:
+  def __init__(self, answer):
+    self.app_id, self.slug, self.answer = "12", core.DEFAULT_SLUG, answer
+
+  def json(self, method, path, body=None):
+    assert (method, path) == ("GET", "/api/apps/12")
+    if isinstance(self.answer, Exception):
+      raise self.answer
+    return self.answer
+
+
+def test_the_job_learns_its_slug_and_keeps_the_last_one_when_it_cant_ask(tmp_path):
+  state = bridge.State(tmp_path / "s.json")
+  api = SlugApi({"id": 12, "slug": "slack-bridge-2"})
+  bridge.learn_slug(api, state)
+  assert api.slug == "slack-bridge-2"
+
+  later = SlugApi(RuntimeError("GET /api/apps/12 -> 503"))
+  bridge.learn_slug(later, bridge.State(tmp_path / "s.json"))
+  assert later.slug == "slack-bridge-2"
+
+  first = SlugApi(RuntimeError("GET /api/apps/12 -> 503"))
+  bridge.learn_slug(first, bridge.State(tmp_path / "new.json"))
+  assert first.slug == core.DEFAULT_SLUG
+
+
+def test_the_grants_stay_sorted_like_moebius_echoes_them_whatever_the_slug():
+  for slug in ("slack-bridge", "slack-bridge-2", "a-bridge", "zz-bridge"):
+    for access in (core.limited_access(slug), core.watch_access(slug)):
+      assert access["allow_tools"] == sorted(access["allow_tools"])
+      assert core.skill_tool_grant(slug) in access["allow_tools"]
+
+
+def test_the_tool_name_follows_moebius_naming_rule():
+  assert core.skill_tool_name("slack-bridge") == "slack_bridge_read_skill"
+  assert core.skill_tool_name("slack-bridge-2") == "slack_bridge_2_read_skill"
+  assert core.skill_tool_grant("slack-bridge-2") == "slack-bridge-2.read_skill"
+
+
+# Review follow-ups ------------------------------------------------------------------
+
+def test_a_personal_skill_saved_while_deletions_are_written_does_not_break_the_tick(tmp_path):
+  api, b = skills_bridge(tmp_path)
+  b.state.data["personal"]["UANA"] = {"name": "Ana", "skills": [
+    {"id": "s1", "text": "one", "at": 0, "level": "full"}, {"id": "s2", "text": "two", "at": 0, "level": "full"}]}
+
+  async def owner_choices():
+    return {"deleted_notes": ["s1"]}
+  b.owner_channel_choices = owner_choices
+  write = b.write_personal_file
+
+  async def write_while_someone_saves(uid):
+    # Someone's first personal skill lands while the file is being written.
+    b.state.data["personal"].setdefault("UBEN", {"name": "Ben", "skills": []})
+    await write(uid)
+  b.write_personal_file = write_while_someone_saves
+  asyncio.run(b.tick_watch())
+  assert [s["id"] for s in b.personal("UANA")] == ["s2"] and "UBEN" in b.state.data["personal"]
+
+
+def test_a_failed_shared_skills_read_is_not_retried_by_every_new_chat(tmp_path, monkeypatch):
+  api, b = skills_bridge(tmp_path)
+  request = api.request
+  monkeypatch.setattr(bridge.time, "time", lambda: 1000.0)
+
+  def failing(method, path, body=None, **kw):
+    if "/apps-list/" in path:
+      api.mobius.append((method, path, body))
+      return 503, {}, b"{}"
+    return request(method, path, body, **kw)
+  api.request = failing
+
+  async def flow():
+    for _ in range(3):
+      assert await b.shared_skills() == []
+  asyncio.run(flow())
+  assert len([p for m, p, _ in api.mobius if "/apps-list/" in p]) == 1
+
+  monkeypatch.setattr(bridge.time, "time", lambda: 1000.0 + bridge.SHARED_SKILLS_RETRY_SECONDS)
+  asyncio.run(b.shared_skills())
+  assert len([p for m, p, _ in api.mobius if "/apps-list/" in p]) == 2

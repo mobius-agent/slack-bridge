@@ -67,6 +67,7 @@ RELEASES_FILE = "releases.json"               # each release watch's last commit
 RELEASES_OWNER_FILE = "releases-owner.json"   # {"watches": [{id, name, url, channel}]}, the owner's choice
 RELEASE_USER_AGENT = "mobius-slack-bridge (release posts)"  # some sites refuse Python's default
 SHARED_SKILLS_SECONDS = 60        # how long the shared skills read are reused
+SHARED_SKILLS_RETRY_SECONDS = 15  # after a failed read, the last ones are kept this long
 CONFINE_RETRY_SECONDS = 6 * 3600   # after Möbius couldn't confine a chat, ask again this much later
 
 
@@ -97,10 +98,11 @@ class ScheduleHeld(Exception):
 class Mobius:
   """This Möbius's API with the job's app token."""
 
-  def __init__(self, base: str, token: str, app_id: str):
+  def __init__(self, base: str, token: str, app_id: str, slug: str = core.DEFAULT_SLUG):
     self.base = base.rstrip("/")
     self.token = token
     self.app_id = app_id
+    self.slug = slug  # this install's slug, which names its tools (learn_slug)
     self._readers: dict[str, tuple[float, str]] = {}  # chat_id -> (expiry, session)
 
   def request(self, method: str, path: str, body=None, raw: bytes | None = None,
@@ -320,6 +322,7 @@ class Bridge:
     self._listed_at = 0.0
     self._shared: list = []          # the owner's shared skills, as last read
     self._shared_at = 0.0
+    self._shared_failed_at = 0.0
 
   # Slack helpers --------------------------------------------------------------
 
@@ -623,7 +626,7 @@ class Bridge:
   async def start_chat(self, body: dict, level: str, access: dict | None = None) -> dict:
     """Start a scoped chat and its first turn at this level, or with exactly
     ``access`` when given (a watched channel's web-only looks)."""
-    wanted = access or core.start_access(level).get("agent_access")
+    wanted = access or core.start_access(level, self.api.slug).get("agent_access")
     if wanted:
       await self.create_chat(body, wanted)
       body = {**body, "agent_access": wanted}
@@ -770,7 +773,8 @@ class Bridge:
             self.api.app_id, level, who=core.sender(user, msg.user), where=where,
             notes=[] if msg.is_dm else core.notes_for(self.notes(msg.channel), level),
             shared=core.shared_skills_for(await self.shared_skills(), level),
-            personal=core.personal_for(self.personal(msg.user), level, msg.is_dm)),
+            personal=core.personal_for(self.personal(msg.user), level, msg.is_dm),
+            slug=self.api.slug),
           "owner_visible": True,
         }
         if chosen:
@@ -779,7 +783,8 @@ class Bridge:
           # thread is kept from here, so a retry reuses the chat. Creating
           # it also settles confinement, so nothing is downloaded for a
           # turn that can't run.
-          chat_id = await self.create_chat(body, core.start_access(level).get("agent_access"))
+          chat_id = await self.create_chat(
+            body, core.start_access(level, self.api.slug).get("agent_access"))
         else:
           started = await self.start_chat({**body, "content": compose(skipped), "cid": cid}, level)
           chat_id = started.get("chat_id")
@@ -1383,7 +1388,7 @@ class Bridge:
       "scope": key, "scope_label": f"{item.get('where') or 'Slack'} · approved for {person.get('name') or 'someone'}"[:120],
       "title": f"Approved: {' '.join(item['task'].split())}"[:80],
       "system_prompt": (core.system_prompt(self.api.app_id, core.FULL) + core.APPROVED_PROMPT
-                        + core.shared_skills_text(await self.shared_skills())),
+                        + core.shared_skills_text(await self.shared_skills(), self.api.slug)),
       "owner_visible": True, "content": core.approved_request(item), "cid": str(uuid.uuid4()),
     }, core.FULL)
     chat_id = started.get("chat_id")
@@ -1410,7 +1415,7 @@ class Bridge:
       "scope": key, "scope_label": f"{item.get('where') or 'Slack'} · ticket approved by {by}"[:120],
       "title": f"Ticket: {' '.join(item['action'].split())}"[:80],
       "system_prompt": (core.system_prompt(self.api.app_id, core.FULL) + core.TICKET_PROMPT
-                        + core.shared_skills_text(await self.shared_skills())),
+                        + core.shared_skills_text(await self.shared_skills(), self.api.slug)),
       "owner_visible": True, "content": core.approved_ticket(item, by), "cid": cid,
     }, core.FULL)
     chat_id = started.get("chat_id")
@@ -1770,7 +1775,9 @@ class Bridge:
   async def shared_skills(self) -> list:
     """The owner's shared skills, read again at most once a minute. When they
     can't be read, the last ones read are kept."""
-    if time.time() - self._shared_at < SHARED_SKILLS_SECONDS:
+    now = time.time()
+    if (now - self._shared_at < SHARED_SKILLS_SECONDS
+        or now - self._shared_failed_at < SHARED_SKILLS_RETRY_SECONDS):
       return self._shared
     def read() -> list | None:
       base = f"/api/storage/apps/{self.api.app_id}"
@@ -1794,7 +1801,9 @@ class Bridge:
       found = await asyncio.to_thread(read)
     except (OSError, ValueError):
       found = None
-    if found is not None:
+    if found is None:
+      self._shared_failed_at = time.time()
+    else:
       self._shared = found
       self._shared_at = time.time()
     return self._shared
@@ -2069,7 +2078,9 @@ class Bridge:
       if len(kept) != len(items):
         self.state.data["notes"][cid] = kept
         changed = True
-    for uid, person in self.state.data["personal"].items():
+    # Writing a file awaits, and a first personal skill saved meanwhile would
+    # change the dict mid-loop, so loop over a copy.
+    for uid, person in list(self.state.data["personal"].items()):
       skills = person.get("skills") or []
       kept = [n for n in skills if n["id"] not in deleted]
       if len(kept) != len(skills):
@@ -2138,7 +2149,7 @@ class Bridge:
           "scope": f"watch:{channel}:{since}", "scope_label": f"{where} · watching",
           "title": f"Watching {where}"[:80], "system_prompt": core.watch_system_prompt(
             where, core.notes_for(self.notes(channel), core.WATCHING), review_bot,
-            await self.shared_skills()),
+            await self.shared_skills(), self.api.slug),
           "owner_visible": False, "cid": str(uuid.uuid4()),
           "content": core.watch_request(
             batch, names, self.bot_user, core.MAX_OFFERS_PER_DAY - w.get("offers", 0),
@@ -2146,7 +2157,7 @@ class Bridge:
             review_offers_left=(core.MAX_REVIEW_OFFERS_PER_DAY - w.get("review_offers", 0)
                                 if review_bot else None),
             offered_prs=list(self.offered_prs(channel))),
-        }, core.LIMITED, access=core.WATCH_ACCESS)
+        }, core.LIMITED, access=core.watch_access(self.api.slug))
         if not started.get("chat_id"):
           raise ScheduleProblem("Möbius couldn't start the look.")
         w["pending"] = {"chat_id": started["chat_id"], "since": since, "started": time.time(),
@@ -2461,7 +2472,23 @@ def main() -> int:
     origin = api.json("GET", f"/api/apps/{app_id}/job-context").get("public_origin", "")
   except Exception:  # noqa: BLE001 - links back are optional
     origin = ""
+  learn_slug(api, state)
   return asyncio.run(run(api, state, origin))
+
+
+def learn_slug(api: Mobius, state: State) -> None:
+  """Set the slug Möbius gave this install, which names its tools. A slug
+  never changes while the app lives, so the last one learned is kept for a
+  run that can't ask."""
+  try:
+    slug = api.json("GET", f"/api/apps/{api.app_id}").get("slug") or ""
+  except Exception as exc:  # noqa: BLE001 - fall back to the last one learned
+    state.log(outcome="error", detail=f"reading this app's slug: {str(exc)[:200]}")
+    slug = ""
+  if slug:
+    state.data["slug"] = slug
+    state.save()
+  api.slug = slug or state.data.get("slug") or core.DEFAULT_SLUG
 
 
 if __name__ == "__main__":

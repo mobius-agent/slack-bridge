@@ -200,4 +200,4 @@ def test_a_limited_chat_is_created_and_confirmed_before_its_turn(tmp_path):
   paths = [p for _, p, _ in api.mobius if p.startswith("/api/app-chats")]
   assert paths == ["/api/app-chats", "/api/app-chats/start"]
   [create] = [body for _, p, body in api.mobius if p == "/api/app-chats"]
-  assert create["agent_access"] == core.LIMITED_ACCESS and "content" not in create
+  assert create["agent_access"] == core.limited_access("slack-bridge") and "content" not in create

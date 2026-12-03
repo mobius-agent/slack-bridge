@@ -56,8 +56,12 @@ their locked-down environment that chat's outbox as its only writable folder.
   name in lower case with anything but letters, digits and dashes turned into
   dashes (`deploy_notes.md` is `deploy-notes`). The bridge reads them
   again at most once a minute and gives them to every new chat, ticket and
-  approved task. **Personal skills** are what one person asked the bot to
-  remember about working with them ("always…", "remember that I…"): the
+  approved task, as an index the agent opens a skill from with the app's
+  `read_skill` tool. Möbius names that tool after the install
+  (`slack_bridge_read_skill`, or `slack_bridge_2_read_skill` for an install
+  it named `slack-bridge-2`), so the bridge asks for its own name when it
+  starts and grants and names the tool from it. **Personal skills** are what
+  one person asked the bot to remember about working with them ("always…", "remember that I…"): the
   agent saves them itself, they follow that person into every chat they
   start, in any channel or DM, and nobody else's chats get them. One is saved
   only in a DM, or in a thread where nobody but the person who started the

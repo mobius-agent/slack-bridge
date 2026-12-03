@@ -53,7 +53,7 @@ def test_a_colleague_gets_a_limited_chat_without_asking(tmp_path):
 
   asyncio.run(flow())
   [start] = starts(api)
-  assert start["agent_access"] == core.LIMITED_ACCESS and start["scope"].endswith(":limited")
+  assert start["agent_access"] == core.limited_access("slack-bridge") and start["scope"].endswith(":limited")
   assert api.pushes() == []                      # no access request to answer
   [member] = published(api)["members"]
   assert member["id"] == "UCOL" and member["count"] == 1 and member["where"] == "#dev"

@@ -30,7 +30,7 @@ def counter():
 # The level ---------------------------------------------------------------------
 
 def test_ask_first_is_confined_like_limited_in_its_own_chat():
-  assert core.start_access(core.ASK) == {"agent_access": core.LIMITED_ACCESS}
+  assert core.start_access(core.ASK) == {"agent_access": core.limited_access("slack-bridge")}
   assert core.thread_key("slack:T1:C:1.0", core.ASK) == "slack:T1:C:1.0:ask"
   assert core.thread_key("slack:T1:C:1.0", core.LIMITED) == "slack:T1:C:1.0:limited"
   assert core.level_of({"allowed": [ANA]}, "UANA") == core.ASK
@@ -104,7 +104,7 @@ def test_an_ask_first_request_waits_for_the_owner_and_runs_nothing_more(tmp_path
   api, b = bridge_with(tmp_path, {})
   ask(api, b)
   [start] = starts(api)
-  assert start["agent_access"] == core.LIMITED_ACCESS and start["scope"].endswith(":ask")
+  assert start["agent_access"] == core.limited_access("slack-bridge") and start["scope"].endswith(":ask")
   *_, note, card = thread_posts(api)
   assert "asked the Möbius owner" in note and "mobius_approve" in card
   [push] = [p for p in api.pushes() if "needs your OK" in p["title"]]
