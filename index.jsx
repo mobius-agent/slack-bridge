@@ -437,7 +437,7 @@ export default function App({ token }) {
             Before answering, the bot reads the thread, recent messages and its notes for the channel.
             Switch a channel on to let it <b>read along</b>: it checks new talk at most every 30 minutes
             (5 at Quick pace) on your AI plan, using only the web, and offers help at most
-            {' '}{channels.limits.offers_per_day || 3} times a day.
+            {' '}{channels.limits.offers_per_day || 3} times a channel a day.
           </p>
           <Channels state={channels} />
         </section>
