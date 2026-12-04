@@ -552,3 +552,20 @@ def test_a_channel_slack_cannot_describe_counts_as_shared(tmp_path):
   assert asyncio.run(b.internal("CXXX0001")) is False
 
 
+def test_a_lost_answer_while_noting_a_chat_never_fails_the_chat(tmp_path):
+  import urllib.error
+  api = LearningApi()
+  b = learner(tmp_path, api)
+  real = api.request
+
+  def flaky(method, path, body=None, raw=None, **kw):
+    if path.endswith(kb.CHATS_FILE):
+      raise urllib.error.URLError("timed out")
+    return real(method, path, body, raw, **kw)
+  api.request = flaky
+  started = asyncio.run(b.start_chat({"scope": "s", "title": "t", "content": "hi", "cid": "c"},
+                                     core.LIMITED, channel="CDEV0001", internal=True))
+  assert started["chat_id"]
+  assert list(b.state.data["chat_channels"].values()) == [noted("CDEV0001")]  # written again with the next
+
+

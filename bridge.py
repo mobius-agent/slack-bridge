@@ -707,10 +707,13 @@ class Bridge:
     if not kb.remember_chat(chats, chat_id, channel, internal):
       return
     self.state.save()
-    status, _, payload = await asyncio.to_thread(
-      self.api.request, "PUT", f"/api/storage/apps/{self.api.app_id}/{kb.CHATS_FILE}",
-      {"chats": chats, "updated_at": int(time.time())})
-    if status >= 400:  # never blocks a request: an unnoted chat sees public pages only
+    try:
+      status, _, _ = await asyncio.to_thread(
+        self.api.request, "PUT", f"/api/storage/apps/{self.api.app_id}/{kb.CHATS_FILE}",
+        {"chats": chats, "updated_at": int(time.time())})
+    except OSError as exc:  # Möbius unreachable or too slow: the same as a refusal
+      status = f"{type(exc).__name__}"
+    if not isinstance(status, int) or status >= 400:
       self.state.log(outcome="error", detail=f"saving which channel a chat is in -> {status}")
 
   def _not_passed_on(self, msg: core.Incoming, where: str, name: str, why: str,
