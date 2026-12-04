@@ -185,7 +185,7 @@ function SkillForm({ initial, busy, onSave, onCancel }) {
       <div className="sbk-row">
         <div className="sbc-opt-text">
           <span id="sbk-aud" className="sbk-field" style={{ display: 'block' }}>Who gets it</span>
-          <span className="sbc-opt-hint">Full access only keeps it from Limited, Ask first and reading along.</span>
+          <span className="sbc-opt-hint">Full access only keeps it from Limited and reading along.</span>
         </div>
         <span className="sbc-seg" role="radiogroup" aria-labelledby="sbk-aud">
           {AUDIENCE.map(([value, label]) => (

@@ -222,7 +222,6 @@ def test_a_note_reaches_only_chats_at_its_writers_level_or_below():
            {"id": "n4", "text": "from before levels"}]
   assert [n["id"] for n in core.notes_for(notes, core.FULL)] == ["n1"]
   assert [n["id"] for n in core.notes_for(notes, core.LIMITED)] == ["n1", "n2"]
-  assert [n["id"] for n in core.notes_for(notes, core.ASK)] == ["n1", "n2"]
   assert [n["id"] for n in core.notes_for(notes, core.WATCHING)] == ["n1", "n2", "n3", "n4"]
 
 

@@ -1,8 +1,8 @@
 import React, { useCallback, useState } from 'react'
 import { Chat, Check, MinusCircle } from '@openai/apps-sdk-ui/components/Icon'
 
-// Ask-first people's requests for the owner. The bridge job writes
-// approvals.json (each request and what happened); this window writes only
+// Limited people's requests for the owner: one task each, run once with full
+// access if approved. The bridge job writes approvals.json (each request and what happened); this window writes only
 // approvals-owner.json, the owner's answers. The job reads it every 15 seconds,
 // runs an approved task once with full access and answers in its Slack thread.
 const APPROVALS = 'approvals.json'
@@ -99,7 +99,7 @@ export function Approvals({ state }) {
         {pending.length ? `Waiting for your OK (${pending.length})` : 'Requests for your OK'}
       </h2>
       {pending.length === 0 && (
-        <p className="sb-empty">Nothing waiting. Ask-first people’s requests appear here.</p>
+        <p className="sb-empty">Nothing waiting. When someone at Limited asks for more, their request appears here.</p>
       )}
       {pending.map((a) => {
         const answer = decisions[a.id]

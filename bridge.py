@@ -57,7 +57,7 @@ SEEN_KEEP = 500
 SCHEDULE_OWNER_FILE = "schedule-owner.json"  # {"paused", "deleted", "full": [ids]}, written only by the window
 SCHEDULE_TICK_SECONDS = 30
 SCHEDULE_AGENT_SECONDS = 60 * 60   # how long a scheduled run may take to write its post
-APPROVALS_FILE = "approvals.json"              # ask-first requests and their outcome, written only by this job
+APPROVALS_FILE = "approvals.json"              # Limited people's requests for the owner and their outcome, written only by this job
 APPROVALS_OWNER_FILE = "approvals-owner.json"  # {"decisions": {id: "approve" | "decline"}}, written only by the window
 CHANNELS_FILE = "channels.json"              # channels, notes and watch status, written only by this job
 CHANNEL_OWNER_FILE = "channels-owner.json"   # {"watched": [ids], "deleted_notes": [ids]}, written only by the window
@@ -274,7 +274,7 @@ class State:
     self.data.setdefault("note_where", {})      # conversation id -> "#dev", for the window
     self.data.setdefault("personal", {})        # Slack user id -> {name, skills: [{id, text, by, at, level}]}
     self.data.setdefault("watch", {})           # channel id -> buffer, counts, pending look
-    self.data.setdefault("approvals", {})       # id -> an ask-first request for the owner
+    self.data.setdefault("approvals", {})       # id -> a Limited person's request for the owner
     self.data.setdefault("suggestions", {})     # id -> an action a full chat suggested, for the owner's buttons
     self.data.setdefault("offered", {})         # thread scope -> when the bot offered help there
     self.data.setdefault("offered_prs", {})     # channel id -> {owner/repo#n: when a review was offered}
@@ -345,16 +345,19 @@ class Bridge:
     return data
 
   async def where(self, msg: core.Incoming) -> str:
-    if msg.is_dm:
+    return await self.where_channel(msg.channel, msg.is_dm)
+
+  async def where_channel(self, channel: str, is_dm: bool) -> str:
+    if is_dm:
       return "a direct message to the Möbius bot"
-    hit = self._channels.get(msg.channel)
+    hit = self._channels.get(channel)
     if not hit or time.time() - hit[0] > CACHE_SECONDS:
       try:
-        name = (await self.slack("conversations.info", {"channel": msg.channel}))["channel"]["name"]
+        name = (await self.slack("conversations.info", {"channel": channel}))["channel"]["name"]
       except (SlackError, KeyError):
-        name = msg.channel
+        name = channel
       hit = (time.time(), name)
-      self._channels[msg.channel] = hit
+      self._channels[channel] = hit
     return f"#{hit[1]}"
 
   async def access(self) -> dict | None:
@@ -408,18 +411,43 @@ class Bridge:
         "tag": f"slack-access.{who['id']}",
       })
 
-  async def record_member(self, user: dict, where: str) -> None:
+  async def record_member(self, user: dict, where: str, via: str = "message", at: int = 0) -> None:
     """Note a workspace member who used the bot through workspace access, so
     the owner can see them and raise them to Full or block them. Quiet: no
-    notification, since every member is let in at Limited."""
+    notification, since every member is let in at Limited. ``via`` is
+    "button" when all they did was press an Approve or Decline button they
+    may not press: the owner still sees them, so they can give them Full."""
     members = self.state.data.setdefault("members", {})
     who = core.person(user)
-    now = int(time.time())
+    now = at or int(time.time())
     entry = members.get(who["id"]) or {"first_at": now, "count": 0}
-    entry.update(who, last_at=now, where=where, count=entry["count"] + 1)
+    entry.update(who, last_at=now, where=where, via=via, count=entry["count"] + 1)
     members[who["id"]] = entry
     self.state.save()
     await self.publish_requests()
+
+  async def adopt_refused_pressers(self) -> None:
+    """Once: list workspace members whose button press was refused before
+    refused presses were recorded, so the owner can raise them to Full."""
+    if self.state.data.get("refused_pressers_adopted"):
+      return
+    access = await self.access()
+    if access is None:
+      return  # try again next run
+    members = self.state.data.get("members") or {}
+    pressed = {}
+    for entry in self.state.data.get("activity") or []:
+      if entry.get("outcome") == "button refused" and entry.get("user") not in members:
+        pressed.setdefault(entry["user"], entry)   # activity is newest first
+    for uid, entry in pressed.items():
+      try:
+        user = await self.user(uid)
+      except Exception:  # noqa: BLE001 - someone Slack can't find stays off the list
+        continue
+      if core.decide_access(user, access, requested=False, team=self.team_id).member:
+        await self.record_member(user, entry.get("where") or "", via="button", at=entry.get("at") or 0)
+    self.state.data["refused_pressers_adopted"] = True
+    self.state.save()
 
   async def publish_requests(self) -> None:
     requests = self.state.data.get("requests") or {}
@@ -696,7 +724,7 @@ class Bridge:
     if self.state.seen(f"{msg.channel}:{msg.ts}"):
       return  # Slack retried, or delivered the same message twice
     known = (any(core.thread_key(msg.scope, level) in self.state.threads
-                 for level in core.LEVELS) or msg.scope in self.state.data["offered"])
+                 for level in (*core.LEVELS, core.OLD_ASK)) or msg.scope in self.state.data["offered"])
     if not core.wants_turn(msg, known):
       if not msg.is_dm and msg.thread_ts != msg.ts and msg.channel in self.watched():
         await self.collect(msg)  # a thread reply: history reading only sees top-level messages
@@ -721,14 +749,14 @@ class Bridge:
       if access.reason == CHECK_FAILED:  # a fault, not a decision: say so
         await self.post(msg.channel, msg.thread_ts, CHECK_FAILED)
       return
-    key = core.thread_key(msg.scope, access.level)
+    key = core.known_thread_key(self.state.threads, msg.scope, access.level)
     lock = self.locks.setdefault(key, asyncio.Lock())
     async with lock:
       await self.forward(msg, user, access.level, decisions)
 
   async def forward(self, msg: core.Incoming, user: dict, level: str,
                     decisions: dict | None = None) -> None:
-    key = core.thread_key(msg.scope, level)
+    key = core.known_thread_key(self.state.threads, msg.scope, level)
     names = {}
     for uid in {m for m in core._MENTION.findall(msg.text) if m != self.bot_user}:
       try:
@@ -971,7 +999,7 @@ class Bridge:
     origin = core.ScheduleOrigin(
       channel=thread["channel"], where=where,
       user=asker.get("id") or "", user_name=asker.get("name") or "someone in Slack",
-      level=core.ASK if thread.get("approval") else thread.get("level") or core.FULL)
+      level=core.LIMITED if thread.get("approval") else thread.get("level") or core.FULL)
     targets = {raw: await self.schedule_target(raw, origin.user)
                for raw in core.requested_channels(text)}
     text, schedules, changes = core.apply_schedule_blocks(
@@ -1266,7 +1294,7 @@ class Bridge:
     raise ScheduleProblem("Möbius took too long to write the post.")
 
 
-  # Ask-first approvals -------------------------------------------------------------
+  # Requests for the owner's OK ----------------------------------------------------------
 
   def new_approval_id(self) -> str:
     # Random, never a counter: the owner's decisions live in app storage, so a
@@ -1274,7 +1302,7 @@ class Bridge:
     return "a" + uuid.uuid4().hex[:12]
 
   async def apply_ask_blocks(self, thread: dict, text: str) -> tuple[str, list]:
-    """Turn an ask-first chat's request for the owner into a pending approval."""
+    """Turn a Limited chat's request for the owner into a pending approval."""
     if "mobius-ask-owner" not in (text or ""):
       return text, []
     asker = thread.get("asker") or {}
@@ -1411,32 +1439,77 @@ class Bridge:
     and follow its answer, from ``since`` (its first try), into the thread
     the ticket came from."""
     key = item["scope"]
-    started = await self.start_chat({
+    body = {
       "scope": key, "scope_label": f"{item.get('where') or 'Slack'} · ticket approved by {by}"[:120],
       "title": f"Ticket: {' '.join(item['action'].split())}"[:80],
       "system_prompt": (core.system_prompt(self.api.app_id, core.FULL) + core.TICKET_PROMPT
                         + core.shared_skills_text(await self.shared_skills(), self.api.slug)),
-      "owner_visible": True, "content": core.approved_ticket(item, by), "cid": cid,
-    }, core.FULL)
-    chat_id = started.get("chat_id")
-    if not chat_id:
-      raise RuntimeError(f"no chat started: {started}")
-    item["chat_id"] = chat_id
-    self.state.threads[key] = {
-      "chat_id": chat_id, "channel": item["channel"], "thread_ts": item["thread_ts"], "posted": [],
-      "level": core.FULL, "where": item.get("where"), "asker": {"id": uid, "name": by}, "since": since,
-      "watching": True, "watch_started": time.time(), "pending": [], "no_personal": True,
+      "owner_visible": True,
     }
+    source = await self.ticket_source(item)
+    chosen, skipped = await self.choose_files(source, item.get("where") or "") if source.files else ([], [])
+    content = core.approved_ticket(item, by)
+
+    def keep(chat_id: str) -> dict:
+      item["chat_id"] = chat_id
+      thread = self.state.threads[key] = {
+        "chat_id": chat_id, "channel": item["channel"], "thread_ts": item["thread_ts"], "posted": [],
+        "level": core.FULL, "where": item.get("where"), "asker": {"id": uid, "name": by}, "since": since,
+        "pending": [], "no_personal": True,
+      }
+      self.state.save()
+      return thread
+
+    thread = self.state.threads.get(key)
+    if chosen or thread:
+      # Like a message with files: the chat is created empty, then its first
+      # turn is sent carrying the source message's files, so the card can
+      # have them too. The chat is kept as soon as it exists, so a press
+      # again after a failed or lost send reuses it, and the same cid lets
+      # Möbius keep one message: the ticket is never created twice.
+      if thread is None:
+        thread = keep(await self.create_chat(body, core.start_access(core.FULL, self.api.slug).get("agent_access")))
+      attachments, failed = await self.attach(thread["chat_id"], chosen, source, item.get("where") or "")
+      payload = {"content": content + core.file_note(skipped + failed), "cid": cid}
+      if attachments:
+        payload["attachments"] = attachments
+      await asyncio.to_thread(self.api.json, "POST", f"/api/chats/{thread['chat_id']}/messages", payload)
+    else:
+      started = await self.start_chat({**body, "content": content + core.file_note(skipped), "cid": cid}, core.FULL)
+      if not started.get("chat_id"):
+        raise RuntimeError(f"no chat started: {started}")
+      thread = keep(started["chat_id"])
+    thread.update(watching=True, watch_started=time.time())
     self.state.save()
     self.watch(key)
+
+  async def ticket_source(self, item: dict) -> core.Incoming:
+    """The message a read-along ticket came from, with the files Slack says
+    it carries now. Looks keep only text, so the files are read at approval;
+    a message that can't be read leaves the ticket to go ahead without them."""
+    ts = item.get("message_ts") or ""
+    files = ()
+    if ts:
+      try:
+        got = await self.slack("conversations.replies", {
+          "channel": item["channel"], "ts": item["thread_ts"], "oldest": ts, "latest": ts,
+          "inclusive": "true", "limit": 2})
+        found = next((m for m in got.get("messages") or [] if m.get("ts") == ts), {})
+        files = core.attached_files(found)
+      except SlackError as exc:
+        self.state.log(where=item.get("where") or "", outcome="ticket files not read",
+                       detail=str(exc)[:200])
+    return core.Incoming(team="", channel=item["channel"], channel_type="channel",
+                         user=item.get("message_user") or "", text="", ts=ts,
+                         thread_ts=item["thread_ts"], mentioned=False, files=files)
 
   # Approve and Decline buttons for people with Full access --------------------------------------------
 
   def apply_suggest_blocks(self, scope: str, thread: dict, text: str) -> tuple[str, list]:
     """Turn a full-access chat's suggested actions into pending suggestions."""
-    if "mobius-suggest" not in (text or ""):
+    if "mobius-suggest" not in (text or "") and "mobius-choice" not in (text or ""):
       return text, []
-    level = core.ASK if thread.get("approval") else thread.get("level") or core.FULL
+    level = core.LIMITED if thread.get("approval") else thread.get("level") or core.FULL
     cleaned, made = core.apply_suggest_blocks(text, level, lambda: "s" + uuid.uuid4().hex[:12],
                                               int(time.time()))
     suggestions = self.state.data["suggestions"]
@@ -1514,8 +1587,12 @@ class Bridge:
       return
     by = core.display_name(user)
     if not core.can_decide(user, access, self.team_id):
-      self.state.log(user=click.user, name=by, outcome="button refused", detail="no full access")
+      where = await self.where_channel(click.channel, click.channel.startswith("D"))
+      self.state.log(user=click.user, name=by, where=where, outcome="button refused",
+                     detail="no full access")
       self.state.save()
+      if core.decide_access(user, access, requested=False, team=self.team_id).member:
+        await self.record_member(user, where, via="button")
       await self.tell(click, core.NOT_FULL)
       return
     lock = self.locks.setdefault(f"card:{click.id}", asyncio.Lock())
@@ -1541,6 +1618,9 @@ class Bridge:
     if item.get("status") != "pending":
       await self.tell(click, f"This suggestion was already {item.get('status')}.")
       return
+    if not core.verdict_fits(item, click.verdict):
+      await self.tell(click, "That button doesn't belong to this suggestion, so nothing was done.")
+      return
     # The first hand-off is kept with the suggestion: its choice, its message
     # id and when it was sent. If its answer was lost, it may still have
     # reached the chat, so a press again can only repeat that choice; it
@@ -1550,12 +1630,14 @@ class Bridge:
     first = item.setdefault("handoff", {"verdict": click.verdict, "cid": uuid.uuid4().hex,
                                         "since": int(time.time() * 1000) - 1000})
     if first["verdict"] != click.verdict:
-      tried = "Approve" if first["verdict"] == "approve" else "Decline"
+      tried = core.verdict_button(item, first["verdict"])
       await self.tell(click, f"{tried} was pressed first and may already have reached Möbius, "
                              f"so it can't be changed. Press {tried} again to finish passing it on.")
       return
-    item.update(status="approved" if click.verdict == "approve" else "declined",
+    item.update(status="declined" if click.verdict == "decline" else "approved",
                 decided_at=int(time.time()), decided_by=by)
+    if click.verdict.startswith("choose:"):
+      item["chosen"] = int(click.verdict.split(":", 1)[1])
     self.state.save()  # decided once, even if what follows fails
     try:
       if not item.get("fresh"):
@@ -1564,7 +1646,7 @@ class Bridge:
       elif click.verdict == "approve":
         await self.run_ticket(item, by, uid, first["cid"], first["since"])
     except Exception as exc:  # noqa: BLE001 - undo, so the owner can press again
-      item.update(status="pending", decided_at=None, decided_by=None)
+      item.update(status="pending", decided_at=None, decided_by=None, chosen=None)
       self.state.save()
       self.state.log(where=item.get("where"), outcome="suggestion failed", detail=str(exc)[:200])
       await self.tell(click, "Möbius couldn't pass that on right now. Please press again shortly.")
@@ -1585,6 +1667,9 @@ class Bridge:
     if core.approval_expired(item, time.time()):
       await self.tell(click, "This request expired without an answer, so it can't be decided now.")
       await self.settle_approvals()  # marks it expired and closes the card
+      return
+    if click.verdict not in ("approve", "decline"):
+      await self.tell(click, "That button doesn't belong to this request, so nothing was done.")
       return
     item.update(slack_decision=click.verdict, decided_by=by)
     self.state.save()
@@ -1705,7 +1790,7 @@ class Bridge:
     channel = thread["channel"]
     where = thread.get("where") or ""
     uid, by, personal_ok = self.memory_owner(thread)
-    level = core.ASK if thread.get("approval") else thread.get("level") or core.FULL
+    level = core.LIMITED if thread.get("approval") else thread.get("level") or core.FULL
     dm = thread.get("dm", channel.startswith("D"))
     outcome = core.apply_memory_blocks(
       text, None if dm else self.notes(channel), self.personal(uid) if uid else [],
@@ -2248,7 +2333,8 @@ class Bridge:
               "action": core.ticket_action(t, where, author, m.get("text") or ""),
               "why": "Looks like an action item.", "status": "pending",
               "asked_at": int(time.time()), "fresh": True, "where": where,
-              "channel": channel, "thread_ts": m.get("thread_ts") or t["reply_to"]}
+              "channel": channel, "thread_ts": m.get("thread_ts") or t["reply_to"],
+              "message_ts": t["reply_to"], "message_user": m.get("user") or ""}
       item["scope"] = f"ticket:{item['id']}"
       thread = {"channel": channel, "thread_ts": item["thread_ts"], "where": where}
       await self.post_cards(thread, [(core.SUGGESTION, item)])
@@ -2437,6 +2523,10 @@ async def run(api: Mobius, state: State, origin: str) -> int:
     await bridge.move_dm_notes_to_personal()
   except Exception as exc:  # noqa: BLE001 - notes stay where they are until the next run
     state.log(outcome="error", detail=f"moving notes to skills: {str(exc)[:200]}")
+  try:
+    await bridge.adopt_refused_pressers()
+  except Exception as exc:  # noqa: BLE001 - tried again next run
+    state.log(outcome="error", detail=f"listing refused button presses: {str(exc)[:200]}")
   beat = asyncio.create_task(heartbeat(bridge))
   decisions = asyncio.create_task(watch_decisions(bridge))
   scheduled = asyncio.create_task(run_schedules(bridge))

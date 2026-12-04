@@ -6,12 +6,13 @@ import { Check, MinusCircle, UserLock } from '@openai/apps-sdk-ui/components/Ico
 // decisions), so the two never overwrite each other. The job reads
 // access.json for every message, so a decision applies to the very next one.
 // Each allowed person has a level: "limited" (Möbius confines their chats to
-// web and Review Bot), "ask" (confined the same way, but may ask the owner to
-// approve one task at a time with full access) or "full" (runs as the owner). New people start
-// Limited; people allowed before levels existed have no level and keep Full.
+// web and Review Bot, and they may ask the owner to approve one task at a time, which then runs once with full access) or "full" (runs as the
+// owner). New people start Limited; people allowed before levels existed have
+// no level and keep Full. Until 0.11.0 asking was a level of its own, "ask";
+// it reads as Limited now.
 // Every member of the bot's own workspace may use it at Limited without
-// asking; the job lists who did under "members" so the owner can raise them
-// to Full or block them.
+// asking; the job lists who did under "members", and they appear in the same
+// People list as everyone else, at Limited, so the owner can raise or block them.
 const ACCESS = 'access.json'
 const REQUESTS = 'requests.json'
 
@@ -45,8 +46,6 @@ export const PEOPLE_CSS = `
   .sbp-seg button { min-height: 40px; padding: 0 12px; border: 0; border-radius: 8px; background: transparent;
     color: var(--muted); font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer; }
   .sbp-seg button[aria-pressed="true"] { background: var(--surface-2); color: var(--text); }
-  .sbp-seg button.ask[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 16%, transparent);
-    color: var(--accent-text); }
   .sbp-seg button.full[aria-pressed="true"] { background: color-mix(in srgb, var(--warning) 18%, transparent);
     color: var(--warning-text); }
   .sbp-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -63,7 +62,6 @@ export const PEOPLE_CSS = `
   .sbp-toggle[aria-checked="true"] .knob { transform: translateX(18px); background: var(--accent-fg); opacity: 1; }
   .sbp-toggle:focus-visible .track { outline: 2px solid var(--accent); outline-offset: 2px; }
   .sbp-toggle:disabled { cursor: default; opacity: .6; }
-  .sbp-member .sbp-avatar { background: var(--surface-2); color: var(--text); }
   @media (prefers-reduced-motion: reduce) { .sbp-toggle .track, .sbp-toggle .knob { transition: none; } }
   .sbp-error { color: var(--danger-text); font-size: 13px; margin-top: 8px; }
   @media (max-width: 520px) { .sbp-person { flex-wrap: wrap; }
@@ -95,21 +93,31 @@ function normalize(saved) {
 }
 
 export const LEVEL_TEXT = {
-  limited: 'Default · web and PR reviews',
-  ask: 'Ask first · more only with your OK',
+  limited: 'Limited · web, PR reviews, more with your OK',
   full: 'Full access · runs as you',
 }
-// The default (web and PR reviews) isn't a choice here: tapping the raised level
-// someone has again puts them back to the default.
-const LEVELS = [['ask', 'Ask first'], ['full', 'Full']]
+// Every person in the list has the same switch, with their current level pressed.
+const LEVELS = [['limited', 'Limited'], ['full', 'Full']]
 
 // Allowed before levels existed means full access, as it was then.
 export function levelOf(p) {
-  return p.level === 'limited' || p.level === 'ask' ? p.level : 'full'
+  return p.level === 'limited' || p.level === 'ask' ? 'limited' : 'full'
 }
 
 function entry(p, level) {
   return { id: p.id, name: p.name || p.id, handle: p.handle || '', level }
+}
+
+// One list of everyone who can use the bot: people saved by name, plus workspace
+// members who used it at Limited without being saved. Sorted by name so a
+// person keeps their place when their level changes.
+export function roster(allowed, members, blocked = []) {
+  const saved = new Set([...allowed, ...blocked].map((p) => p.id))
+  const byId = new Map(members.map((m) => [m.id, m]))
+  return [
+    ...allowed.map((p) => ({ ...p, level: levelOf(p), saved: true, seen: byId.get(p.id) })),
+    ...members.filter((m) => !saved.has(m.id)).map((m) => ({ ...m, level: 'limited', saved: false, seen: m })),
+  ].sort((a, b) => (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' }))
 }
 
 export function usePeople() {
@@ -152,7 +160,7 @@ export function usePeople() {
   const others = useCallback((list, person) => list.filter((p) => p.id !== person.id), [])
 
   // Allowing someone starts them Limited; the owner raises them on purpose.
-  // verdict is 'allow' (Limited), 'ask' or 'full' (raising a workspace member), or 'block'.
+  // verdict is 'allow' (Limited), 'full' (raising a workspace member), or 'block'.
   const decide = useCallback((person, verdict) => save({
     ...access,
     allowed: verdict === 'block'
@@ -173,11 +181,17 @@ export function usePeople() {
   const pending = useMemo(
     () => requests.filter((r) => !decided.has(r.id)).sort((a, b) => (b.last_at || 0) - (a.last_at || 0)),
     [requests, decided])
-  const using = useMemo(
-    () => members.filter((m) => !decided.has(m.id)).sort((a, b) => (b.last_at || 0) - (a.last_at || 0)),
-    [members, decided])
+  const people = useMemo(() => roster(access.allowed, members, access.blocked), [access, members])
 
-  return { ...access, pending, using, decide, setLevel, busy, reload, error }
+  // A workspace member nobody saved yet is at Limited; raising them saves
+  // them by name. Picking the level they already have changes nothing.
+  const choose = useCallback((person, level) => {
+    if (person.level === level) return
+    if (person.saved) setLevel(person, level)
+    else decide(person, level === 'limited' ? 'allow' : level)
+  }, [decide, setLevel])
+
+  return { ...access, pending, people, decide, choose, busy, reload, error }
 }
 
 function Row({ person, kind, children, meta }) {
@@ -193,8 +207,17 @@ function Row({ person, kind, children, meta }) {
   )
 }
 
+function seenText(p) {
+  if (!p.seen) return ''
+  const when = ago(p.seen.last_at)
+  const where = p.seen.where || 'Slack'
+  return p.seen.via === 'button'
+    ? ` · pressed a button they can’t use ${when} in ${where}`
+    : ` · last wrote ${when} in ${where}`
+}
+
 export function People({ state }) {
-  const { allowed, blocked, pending, using, decide, setLevel, busy, error } = state
+  const { blocked, pending, people, decide, choose, busy, error } = state
   const handle = (p) => (p.handle ? `@${p.handle}` : p.id)
 
   const allowBtn = (p) => (
@@ -210,24 +233,11 @@ export function People({ state }) {
     </button>
   )
 
-  const fullBtn = (p) => (
-    <>
-      <button type="button" className="sbp-btn text" disabled={busy} onClick={() => decide(p, 'ask')}
-        aria-label={`Give ${p.name} ask-first access`}>
-        <span>Ask first</span>
-      </button>
-      <button type="button" className="sbp-btn text" disabled={busy} onClick={() => decide(p, 'full')}
-        aria-label={`Give ${p.name} full access`}>
-        <span>Full</span>
-      </button>
-    </>
-  )
-
   return (
     <>
       {pending.length > 0 && (
         <div className="sbp-group" aria-label="Access requests">
-          <p className="sbp-label">Requests <span className="sbp-count">{pending.length}</span></p>
+          <p className="sbp-label">Requests from outside your workspace <span className="sbp-count">{pending.length}</span></p>
           {pending.map((r) => (
             <Row key={r.id} person={r} kind="request"
               meta={`${handle(r)} · tried ${r.count > 1 ? `${r.count} times, last ` : ''}${ago(r.last_at)} in ${r.where || 'Slack'}`}>
@@ -237,33 +247,19 @@ export function People({ state }) {
         </div>
       )}
 
-      {using.length > 0 && (
-        <div className="sbp-group" aria-label="Using it through workspace access">
-          <p className="sbp-label">Using it as workspace members</p>
-          {using.map((m) => (
-            <Row key={m.id} person={m} kind="member"
-              meta={`${handle(m)} · default · last ${ago(m.last_at)} in ${m.where || 'Slack'}`}>
-              {fullBtn(m)}{blockBtn(m)}
-            </Row>
-          ))}
-        </div>
-      )}
-
-      <div className="sbp-group" aria-label="Allowed people">
-        <p className="sbp-label">People by name</p>
-        {allowed.length === 0 ? (
+      <div className="sbp-group" aria-label="People">
+        <p className="sbp-label">People</p>
+        {people.length === 0 ? (
           <div className="sbp-empty">
             <UserLock width={20} height={20} aria-hidden="true" />
-            <span>Everyone in your workspace can use the bot at the default level. Give someone Ask first or Full here once they’ve written to it.</span>
+            <span>Everyone in your workspace can use the bot at Limited. People show up here once they’ve used it, so you can give them Full or block them.</span>
           </div>
-        ) : allowed.map((p) => (
-          <Row key={p.id} person={p} kind="allowed" meta={`${handle(p)} · ${LEVEL_TEXT[levelOf(p)]}`}>
+        ) : people.map((p) => (
+          <Row key={p.id} person={p} kind="allowed" meta={`${handle(p)} · ${LEVEL_TEXT[p.level]}${seenText(p)}`}>
             <div className="sbp-seg" role="group" aria-label={`What ${p.name} can do`}>
               {LEVELS.map(([level, label]) => (
                 <button key={level} type="button" className={level} disabled={busy}
-                  aria-pressed={levelOf(p) === level}
-                  title={levelOf(p) === level ? 'Tap again to go back to the default' : undefined}
-                  onClick={() => setLevel(p, levelOf(p) === level ? 'limited' : level)}>
+                  aria-pressed={p.level === level} onClick={() => choose(p, level)}>
                   {label}
                 </button>
               ))}

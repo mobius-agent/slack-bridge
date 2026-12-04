@@ -411,7 +411,7 @@ export default function App({ token }) {
             <h2><ExclamationMarkCircle width={18} height={18} aria-hidden="true" />Update Möbius to use the limited levels</h2>
             <p className="sb-sub">
               This Möbius can’t keep a chat to web access yet. Until it’s updated, the bot turns away
-              people at the default level and Ask first, reading along doesn’t look, and only
+              Limited people, reading along doesn’t look, and only
               schedules you gave full access post. Full people work as usual.
             </p>
           </section>
@@ -434,13 +434,10 @@ export default function App({ token }) {
         <section className="sb-card">
           <h2>Channels</h2>
           <p className="sb-sub" style={{ marginBottom: 8 }}>
-            When someone asks in a channel, the bot first reads the thread and the last few messages
-            there, plus the notes it keeps for that channel. Switch a channel on to let it <b>read
-            along</b>: when there’s new talk from people who can use it, it takes a look on your AI
-            plan (every half hour at most, or every five minutes at the Quick pace) and offers help
-            in a thread only when it’s clearly useful,
-            at most {channels.limits.offers_per_day || 3} times a channel a day. It can only search
-            the web while reading along.
+            Before answering, the bot reads the thread, recent messages and its notes for the channel.
+            Switch a channel on to let it <b>read along</b>: it checks new talk at most every 30 minutes
+            (5 at Quick pace) on your AI plan, using only the web, and offers help at most
+            {' '}{channels.limits.offers_per_day || 3} times a channel a day.
           </p>
           <Channels state={channels} />
         </section>
@@ -459,12 +456,12 @@ export default function App({ token }) {
         <section className="sb-card">
           <h2>Who can use it</h2>
           <p className="sb-sub" style={{ marginBottom: 12 }}>
-            <b>By default</b>, every member of your Slack workspace can use the bot and gets web research and pull-request
-            reviews through Review Bot, and nothing else: Möbius keeps their chats away from your
-            files, apps, chats, keys and settings. Raise people below: <b>Ask first</b> lets them ask
-            you to approve a specific task, which then runs once with full access. <b>Full</b> runs
-            as you, with full access to this Möbius. Tap a raised level again to put someone back
-            to the default. Guests are always ignored. Someone from another organisation who
+            Every member of your Slack workspace can use the bot at <b>Limited</b>: web research and pull-request
+            reviews through Review Bot. Möbius keeps their chats away from your files, apps, chats,
+            keys and settings. When someone needs more, the bot asks you to approve that one task
+            under <b>Waiting for your OK</b>; if you approve, it runs once with full access. Everyone
+            who has used it is listed below with their level highlighted. <b>Full</b> runs as you, with full access
+            to this Möbius, and is the only level that can approve tickets and suggestions in Slack. Guests are always ignored. Someone from another organisation who
             tries the bot shows up here as a request; their message just shows ⏳ until you decide.
           </p>
           <People state={people} />

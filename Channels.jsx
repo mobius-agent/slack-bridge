@@ -17,7 +17,7 @@ const RELEASES_OWNER = 'releases-owner.json'
 const NOTE_LEVEL = {
   full: 'given to every chat here',
   limited: 'not given to Full chats',
-  ask: 'not given to Full chats',
+  ask: 'not given to Full chats',   // saved before 0.11.0 by an Ask first chat
   watching: 'only for reading along',
 }
 
