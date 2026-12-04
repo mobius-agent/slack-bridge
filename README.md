@@ -322,10 +322,13 @@ setup are under Settings.
 
 **Usage** counts what the bridge logs, by UTC day: requests people sent the
 bot (with who sent them and where), scheduled posts, offers made while reading
-along, learning runs, people turned away and problems. The job keeps these
+along, learning runs, requests turned away and problems. The job keeps these
 daily counts in its state for good (the activity on Logs keeps only the latest
 few) and publishes them in `status.json`; the first run after an update seeds
-them from that activity and the page says since when it has counted.
+them from that activity and the page says since when it has counted. Who sent
+requests and where is kept per day for the last 91 days; older days' people
+and places are folded into one running total that **All time** adds back, so
+the state doesn't grow with every person of every day.
 
 ## Requirements
 

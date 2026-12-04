@@ -786,3 +786,22 @@ def test_usage_seeds_from_the_activity_log_once_and_keeps_every_day(tmp_path):
   again.data["usage"]["days"].update({f"2020-01-{i:02d}": {"requests": 1} for i in range(1, 32)})
   again.log(user="U1", outcome="sent")
   assert "2020-01-01" in again.data["usage"]["days"]  # usage is kept indefinitely
+
+
+def test_usage_folds_who_and_where_of_days_past_the_longest_range(tmp_path):
+  state = bridge.State(tmp_path / "s.json")
+  old = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 120 * 86400))
+  older = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 200 * 86400))
+  shown = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 89 * 86400))
+  days = state.data["usage"]["days"]
+  days[older] = {"requests": 2, "people": {"U1": {"n": 2, "name": "Ana"}}, "places": {"#dev": 2}}
+  days[old] = {"requests": 3, "people": {"U1": {"n": 1, "name": "Ana B"}, "U2": {"n": 2}},
+               "places": {"#dev": 1, "#ops": 2}}
+  days[shown] = {"requests": 1, "people": {"U3": {"n": 1}}, "places": {"#dev": 1}}
+  state.log(user="U1", name="Ana", where="#dev", outcome="sent")  # a new day folds the old ones
+  # The counts stay for the chart; who and where move into one running total.
+  assert days[older] == {"requests": 2} and days[old] == {"requests": 3}
+  assert state.data["usage"]["earlier"] == {
+    "people": {"U1": {"n": 3, "name": "Ana B"}, "U2": {"n": 2}}, "places": {"#dev": 3, "#ops": 2}}
+  # A day the 90-day range still shows keeps its own.
+  assert days[shown]["people"] == {"U3": {"n": 1}}

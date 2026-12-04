@@ -1,17 +1,19 @@
 import React, { useMemo, useState } from 'react'
 
 // The Usage page: how much the bot is used, from the daily counts the bridge
-// job keeps in status.json (`usage`: {since, days: {YYYY-MM-DD (UTC): counts}}).
-// The job keeps every day for good; the activity log on Logs keeps only the
-// latest few. "All time" runs from the first counted day.
+// job keeps in status.json (`usage`: {since, days: {YYYY-MM-DD (UTC): counts},
+// earlier: {people, places}}). The job keeps every day's counts for good (the
+// activity log on Logs keeps only the latest few); each day's people and
+// places it folds into `earlier` once the day is past the 90-day range, so
+// "All time" adds those back in. "All time" runs from the first counted day.
 const RANGES = [7, 30, 90, 'all']
 const TILES = [
   { id: 'requests', label: 'Requests', hint: 'messages people sent the bot' },
   { id: 'people', label: 'People', hint: 'who sent at least one' },
   { id: 'scheduled', label: 'Scheduled posts', hint: 'posted on a schedule' },
   { id: 'offers', label: 'Offers', hint: 'help, reviews or tickets offered while reading along' },
-  { id: 'learning', label: 'Learning runs', hint: 'that added or updated Knowledge' },
-  { id: 'refused', label: 'Turned away', hint: 'people without access' },
+  { id: 'learning', label: 'Learning runs', hint: 'that added knowledge pages or skills' },
+  { id: 'refused', label: 'Turned away', hint: 'requests from people without access' },
 ]
 const DM = 'a direct message to the Möbius bot'
 
@@ -139,8 +141,8 @@ export function Usage({ usage }) {
     const totals = { requests: 0, scheduled: 0, offers: 0, learning: 0, refused: 0, problems: 0 }
     const people = {}
     const places = {}
-    for (const k of keys) {
-      const d = days[k]
+    const folded = range === 'all' && usage?.earlier ? [usage.earlier] : []
+    for (const d of [...folded, ...keys.map((k) => days[k])]) {
       if (!d) continue
       for (const t of Object.keys(totals)) totals[t] += d[t] || 0
       for (const [uid, p] of Object.entries(d.people || {})) {
@@ -159,7 +161,7 @@ export function Usage({ usage }) {
       people: Object.values(people).sort(byN),
       places: Object.values(places).sort(byN),
     }
-  }, [days, keys])
+  }, [days, keys, range, usage])
 
   const counts = buckets.map((b) => b.days.reduce((n, k) => n + (days[k]?.requests || 0), 0))
   const max = niceMax(Math.max(0, ...counts))

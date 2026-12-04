@@ -54,6 +54,9 @@ DECISION_POLL_SECONDS = 15
 CHECK_FAILED = "Möbius can't check access right now. Please try again shortly."  # how soon an Allow reaches the person waiting
 READ_FAILURES_BEFORE_GIVING_UP = 15     # about a minute of refused reads
 ACTIVITY_KEEP = 30
+# Days the Usage page keeps each day's people and places for (its longest
+# range is 90 days, plus one so a day is never folded while still shown).
+USAGE_DETAIL_DAYS = 91
 SEEN_KEEP = 500
 SCHEDULE_OWNER_FILE = "schedule-owner.json"  # {"paused", "deleted", "full": [ids]}, written only by the window
 SCHEDULE_TICK_SECONDS = 30
@@ -316,13 +319,15 @@ class State:
   def tally(self, entry: dict) -> None:
     """Count one logged event into its UTC day for the Usage page. The
     activity log keeps only the latest few entries; these counts are kept
-    for good (one small entry a day); the first run seeds them from that log
-    and says since when."""
+    for good (one small entry a day, see fold_usage); the first run seeds
+    them from that log and says since when."""
     kind = usage_kind(entry.get("outcome") or "")
     if kind is None:
       return
     days = self.data["usage"]["days"]
     day = time.strftime("%Y-%m-%d", time.gmtime(entry.get("at") or time.time()))
+    if day not in days:
+      self.fold_usage()
     bucket = days.setdefault(day, {})
     bucket[kind] = bucket.get(kind, 0) + 1
     if kind == "requests":
@@ -333,6 +338,25 @@ class State:
       places = bucket.setdefault("places", {})
       where = entry.get("where") or "?"
       places[where] = places.get(where, 0) + 1
+
+  def fold_usage(self) -> None:
+    """Fold the people and places of days past the Usage page's longest
+    range into one ``earlier`` total, so state.json and status.json stop
+    growing with every person and place of every day. The day's counts stay
+    for the chart; "All time" adds ``earlier`` back for its lists."""
+    usage = self.data["usage"]
+    cutoff = time.strftime("%Y-%m-%d", time.gmtime(time.time() - USAGE_DETAIL_DAYS * 86400))
+    for day, bucket in usage["days"].items():
+      if day >= cutoff or not ("people" in bucket or "places" in bucket):
+        continue
+      earlier = usage.setdefault("earlier", {"people": {}, "places": {}})
+      for uid, person in bucket.pop("people", {}).items():
+        kept = earlier["people"].setdefault(uid, {"n": 0})
+        kept["n"] += person.get("n", 0)
+        if person.get("name"):
+          kept["name"] = person["name"]
+      for where, n in bucket.pop("places", {}).items():
+        earlier["places"][where] = earlier["places"].get(where, 0) + n
 
 
 def usage_kind(outcome: str) -> str | None:
