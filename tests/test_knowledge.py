@@ -239,6 +239,7 @@ class LearningApi(FakeApi):
     self.owner_channels = {}
     self.owner_drafts = None
     self.shared = set()       # channels shared with another organisation
+    self.history_page = None  # messages per conversations.history page (None: all at once)
 
   def slack(self, method, params=None, **kw):
     if method == "auth.test":
@@ -250,8 +251,13 @@ class LearningApi(FakeApi):
     if method == "conversations.history":
       self.calls.append((method, params or {}))
       low, high = float(params["oldest"]), float(params.get("latest") or 1e12)
-      got = [m for m in self.history if low < float(m["ts"]) < high]
-      return {"ok": True, "messages": list(reversed(got)), "has_more": False}
+      got = sorted((m for m in self.history if low < float(m["ts"]) < high), key=lambda m: -float(m["ts"]))
+      if self.history_page is None:
+        return {"ok": True, "messages": got, "has_more": False}
+      at = int(params.get("cursor") or 0)
+      more = at + self.history_page < len(got)
+      return {"ok": True, "messages": got[at:at + self.history_page], "has_more": more,
+              "response_metadata": {"next_cursor": str(at + self.history_page) if more else ""}}
     if method == "conversations.replies":
       self.calls.append((method, params or {}))
       return {"ok": True, "messages": self.replies.get(params["ts"], [])}
@@ -587,5 +593,19 @@ def test_this_mornings_messages_wait_for_the_next_run(tmp_path):
   assert not [p for m, p, _ in api.mobius if p == "/api/app-chats/start"]
   history = [p for m, p in api.calls if m == "conversations.history"]
   assert all(float(h["latest"]) <= kb.read_until(time.time()) + 1 for h in history)
+
+
+def test_a_stretch_too_busy_to_fetch_whole_is_halved_so_the_oldest_are_read_first(tmp_path, monkeypatch):
+  monkeypatch.setattr(kb, "FETCH_PAGES", 1)
+  api = LearningApi(history=[{"ts": recent(d * 86400), "user": "UANA", "text": f"said {d} days ago"}
+                             for d in (9.5, 9.0, 8.5)])
+  api.history_page = 2
+  b = learner(tmp_path, api)
+  b.state.data["learn"]["CDEV0001"] = {"read_from": recent(10 * 86400)}
+  answer_learning(api, b, "NOTHING")
+  [start] = [body for m, p, body in api.mobius if p == "/api/app-chats/start"]
+  assert "said 9.5 days ago" in start["content"]
+  entry = b.state.data["learn"]["CDEV0001"]
+  assert entry["more"] is True and float(entry["read_from"]) < float(recent(9 * 86400))  # the rest comes next
 
 

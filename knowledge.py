@@ -40,6 +40,7 @@ NEXT_CHUNK_SECONDS = 2 * 60        # a channel with more to read goes on this so
 RETRY_SECONDS = 3600               # after a failed run
 WINDOW_SECONDS = 7 * 86400         # one run reads at most this stretch of time
 SETTLE_SECONDS = 86400             # a run reads up to a day ago, so a thread has a day to finish
+MIN_WINDOW_SECONDS = 3600          # a stretch too busy to fetch whole is halved down to this
 FETCH_PAGES = 10                   # of 200 messages, within one window
 CHUNK_CHARS = 60_000               # the messages one run reads
 MAX_THREADS = 40                   # threads whose replies one run reads

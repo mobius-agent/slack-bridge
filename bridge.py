@@ -2619,17 +2619,12 @@ class Bridge:
     taken, more_here = [], False
     while not taken and end < until - 60:  # a quiet stretch is passed over in the same run
       start, end = end, float(kb.window(f"{end:.6f}", now))
-      messages, cursor = [], ""
-      for _ in range(kb.FETCH_PAGES):
-        params = {"channel": channel, "oldest": f"{start:.6f}", "latest": f"{end:.6f}",
-                  "inclusive": "false", "limit": 200}
-        if cursor:
-          params["cursor"] = cursor
-        got = await self.slack("conversations.history", params)
-        messages += got.get("messages") or []
-        cursor = (got.get("response_metadata") or {}).get("next_cursor") or ""
-        if not got.get("has_more") or not cursor:
-          break
+      messages, whole = await self.channel_history(channel, start, end)
+      while not whole and end - start > kb.MIN_WINDOW_SECONDS:
+        # Slack returns the newest first: a stretch too busy to fetch whole is
+        # halved until it fits, so the oldest messages are never skipped.
+        end = start + max((end - start) / 2, kb.MIN_WINDOW_SECONDS)
+        messages, whole = await self.channel_history(channel, start, end)
       usable = await self.readable(kb.learnable(messages, self.bot_user), decisions)
       taken, more_here = kb.chunk(usable)
     upto = taken[-1]["ts"] if more_here else f"{end:.6f}"
@@ -2672,6 +2667,22 @@ class Bridge:
       raise ScheduleProblem("Möbius couldn't start the learning chat.")
     return {"chat_id": started["chat_id"], "since": since, "started": time.time(),
             "upto": upto, "more": more, "messages": len(taken)}
+
+  async def channel_history(self, channel: str, start: float, end: float) -> tuple[list, bool]:
+    """A channel's messages between two moments, and whether that is all of
+    them (False when there were more than the pages one run fetches)."""
+    messages, cursor = [], ""
+    for _ in range(kb.FETCH_PAGES):
+      params = {"channel": channel, "oldest": f"{start:.6f}", "latest": f"{end:.6f}",
+                "inclusive": "false", "limit": 200}
+      if cursor:
+        params["cursor"] = cursor
+      got = await self.slack("conversations.history", params)
+      messages += got.get("messages") or []
+      cursor = (got.get("response_metadata") or {}).get("next_cursor") or ""
+      if not got.get("has_more") or not cursor:
+        return messages, True
+    return messages, False
 
   async def suggest_skills(self, channel: str, where: str, drafts: list) -> int:
     """Keep each drafted skill for the window and post it in the channel
