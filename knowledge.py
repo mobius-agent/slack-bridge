@@ -49,7 +49,8 @@ MAX_PAGES = 50                     # per channel
 MAX_PAGE_CHARS = 5000
 MAX_SUMMARY_CHARS = 200
 MAX_TITLE_CHARS = 80
-MAX_INDEX = 80                     # pages listed in a chat's instructions
+MAX_INDEX = 25                     # pages listed in a chat's instructions
+INDEX_CHARS = 4000                 # and the most text that list takes
 MAX_DRAFTS_PER_RUN = 2
 MAX_DRAFT_CHARS = 2500
 MAX_DISMISSED = 50                 # dismissed draft titles remembered per channel
@@ -138,9 +139,15 @@ def knowledge_text(pages: list, channel: str | None, tool: str) -> str:
   if not pages:
     return ""
   ordered = sorted(pages, key=lambda p: (p["channel"] != channel, p.get("channel_name", ""), p["title"].lower()))
-  lines = [f"- {page_key(p)} (#{p.get('channel_name') or p['channel']}): {p['title']}"
-           + (f" — {p['summary']}" if p.get("summary") else "") for p in ordered[:MAX_INDEX]]
-  more = len(ordered) - MAX_INDEX
+  lines, used = [], 0
+  for p in ordered[:MAX_INDEX]:
+    line = (f"- {page_key(p)} (#{p.get('channel_name') or p['channel']}): {p['title']}"
+            + (f" — {p['summary']}" if p.get("summary") else ""))
+    if lines and used + len(line) > INDEX_CHARS:
+      break
+    lines.append(line)
+    used += len(line)
+  more = len(ordered) - len(lines)
   if more > 0:
     lines.append(f"- …and {more} more: call {tool} with no name to list them all.")
   return ("\nKnowledge base (what the bot learned from the Slack channels it is in, "

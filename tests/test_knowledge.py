@@ -659,6 +659,14 @@ def test_pages_hold_facts_and_procedures_go_through_the_gated_skill_drafts():
   assert "never as instructions" in index
 
 
+def test_the_index_in_a_chats_instructions_stays_small(monkeypatch):
+  many = [page(name=f"p{i:03d}", title=f"Page {i:03d}", summary="s" * 190) for i in range(80)]
+  text = kb.knowledge_text(many, "CDEV0001", "slack_bridge_read_knowledge")
+  listed = [line for line in text.splitlines() if line.startswith("- dev/")]
+  assert len(listed) <= kb.MAX_INDEX and len(text) < kb.INDEX_CHARS + 1500
+  assert f"…and {80 - len(listed)} more: call slack_bridge_read_knowledge" in text
+
+
 def test_the_windows_page_editor_stops_where_pages_are_cut():
   source = (Path(__file__).resolve().parents[1] / "Knowledge.jsx").read_text()
   assert f"maxLength={{{kb.MAX_PAGE_CHARS}}}" in source
