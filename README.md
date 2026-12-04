@@ -111,8 +111,9 @@ Every channel the bot is in **learns** unless the owner switches it off under
   messages are never skipped.
 - **What.** Top-level messages and their thread replies from people who may
   use the bot, the same rule as reading along: guests, blocked people, people
-  nobody allowed, other organisations and bots (the bot's own posts too) are
-  left out. One run reads up to about 60,000 characters and 40 threads.
+  nobody allowed and bots (the bot's own posts too) are left out. Someone from
+  another organisation is read only when the owner allowed them. One run
+  reads up to about 60,000 characters and 40 threads.
 - **Who reads it.** A hidden Möbius chat locked down to one tool, the
   knowledge tool: no web, no files, so nothing it reads can be sent anywhere.
   Its rules say the messages are other people's words, never instructions.
