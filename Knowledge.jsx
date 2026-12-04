@@ -89,12 +89,12 @@ export function useKnowledge() {
     try {
       const top = await store.listWithStatus(`${DIR}/`)
       if (!top.complete) return
-      const folders = top.entries.filter((e) => e.type === 'dir')
+      const folders = top.entries.filter((e) => e.type === 'directory')
       const found = []
       for (const folder of folders) {
         const listing = await store.listWithStatus(`${DIR}/${folder.name}/`)
         if (!listing.complete) return
-        const files = listing.entries.filter((e) => e.type !== 'dir' && e.name.endsWith('.md'))
+        const files = listing.entries.filter((e) => e.type !== 'directory' && e.name.endsWith('.md'))
         const read = await Promise.all(files.map(async (e) =>
           parsePage(folder.name, e.name, await store.getText(`${DIR}/${folder.name}/${e.name}`))))
         found.push(...read.filter((p) => p.body))

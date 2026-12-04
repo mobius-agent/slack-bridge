@@ -54,6 +54,9 @@ DECISION_POLL_SECONDS = 15
 CHECK_FAILED = "Möbius can't check access right now. Please try again shortly."  # how soon an Allow reaches the person waiting
 READ_FAILURES_BEFORE_GIVING_UP = 15     # about a minute of refused reads
 ACTIVITY_KEEP = 30
+# Days the Usage page keeps each day's people and places for (its longest
+# range is 90 days, plus one so a day is never folded while still shown).
+USAGE_DETAIL_DAYS = 91
 SEEN_KEEP = 500
 SCHEDULE_OWNER_FILE = "schedule-owner.json"  # {"paused", "deleted", "full": [ids]}, written only by the window
 SCHEDULE_TICK_SECONDS = 30
@@ -287,6 +290,11 @@ class State:
     self.data.setdefault("learn", {})           # channel id -> {read_from, last_run, more, failed, pending, last}
     self.data.setdefault("drafts", {})          # id -> a skill a learning run drafted, and its outcome
     self.data.setdefault("chat_channels", {})   # chat id -> {channel ("" for a DM), internal}, for read_knowledge
+    if "usage" not in self.data:                # {since, days: {YYYY-MM-DD: counts}}, for the Usage page
+      seed = [e for e in reversed(self.data["activity"]) if e.get("at")]
+      self.data["usage"] = {"since": min((e["at"] for e in seed), default=int(time.time())), "days": {}}
+      for entry in seed:
+        self.tally(entry)
 
   def save(self) -> None:
     tmp = self.path.with_suffix(".tmp")
@@ -306,6 +314,66 @@ class State:
   def log(self, **entry) -> None:
     entry["at"] = int(time.time())
     self.data["activity"] = ([entry] + self.data["activity"])[:ACTIVITY_KEEP]
+    self.tally(entry)
+
+  def tally(self, entry: dict) -> None:
+    """Count one logged event into its UTC day for the Usage page. The
+    activity log keeps only the latest few entries; these counts are kept
+    for good (one small entry a day, see fold_usage); the first run seeds
+    them from that log and says since when."""
+    kind = usage_kind(entry.get("outcome") or "")
+    if kind is None:
+      return
+    days = self.data["usage"]["days"]
+    day = time.strftime("%Y-%m-%d", time.gmtime(entry.get("at") or time.time()))
+    if day not in days:
+      self.fold_usage()
+    bucket = days.setdefault(day, {})
+    bucket[kind] = bucket.get(kind, 0) + 1
+    if kind == "requests":
+      person = bucket.setdefault("people", {}).setdefault(entry.get("user") or "?", {"n": 0})
+      person["n"] += 1
+      if entry.get("name"):
+        person["name"] = entry["name"]
+      places = bucket.setdefault("places", {})
+      where = entry.get("where") or "?"
+      places[where] = places.get(where, 0) + 1
+
+  def fold_usage(self) -> None:
+    """Fold the people and places of days past the Usage page's longest
+    range into one ``earlier`` total, so state.json and status.json stop
+    growing with every person and place of every day. The day's counts stay
+    for the chart; "All time" adds ``earlier`` back for its lists."""
+    usage = self.data["usage"]
+    cutoff = time.strftime("%Y-%m-%d", time.gmtime(time.time() - USAGE_DETAIL_DAYS * 86400))
+    for day, bucket in usage["days"].items():
+      if day >= cutoff or not ("people" in bucket or "places" in bucket):
+        continue
+      earlier = usage.setdefault("earlier", {"people": {}, "places": {}})
+      for uid, person in bucket.pop("people", {}).items():
+        kept = earlier["people"].setdefault(uid, {"n": 0})
+        kept["n"] += person.get("n", 0)
+        if person.get("name"):
+          kept["name"] = person["name"]
+      for where, n in bucket.pop("places", {}).items():
+        earlier["places"][where] = earlier["places"].get(where, 0) + n
+
+
+def usage_kind(outcome: str) -> str | None:
+  """Which Usage count a logged outcome adds to, if any."""
+  if outcome == "sent":
+    return "requests"
+  if outcome == "refused":
+    return "refused"
+  if outcome == "scheduled post posted":
+    return "scheduled"
+  if outcome in ("watching: offered help", "watching: offered a review", "watching: suggested tickets"):
+    return "offers"
+  if outcome == "learning: learned":
+    return "learning"
+  if outcome in ("failed", "error") or outcome.endswith(" failed") or outcome.endswith(": failed"):
+    return "problems"
+  return None
 
 
 class Bridge:
@@ -1489,7 +1557,8 @@ class Bridge:
       "scope": key, "scope_label": f"{item.get('where') or 'Slack'} · approved for {person.get('name') or 'someone'}"[:120],
       "title": f"Approved: {' '.join(item['task'].split())}"[:80],
       "system_prompt": (core.system_prompt(self.api.app_id, core.FULL) + core.APPROVED_PROMPT
-                        + core.shared_skills_text(await self.shared_skills(), self.api.slug)),
+                        + core.shared_skills_text(core.shared_skills_for(await self.shared_skills(), core.FULL),
+                                                  self.api.slug)),
       "owner_visible": True, "content": core.approved_request(item), "cid": str(uuid.uuid4()),
     }, core.FULL)
     chat_id = started.get("chat_id")
@@ -1516,7 +1585,8 @@ class Bridge:
       "scope": key, "scope_label": f"{item.get('where') or 'Slack'} · ticket approved by {by}"[:120],
       "title": f"Ticket: {' '.join(item['action'].split())}"[:80],
       "system_prompt": (core.system_prompt(self.api.app_id, core.FULL) + core.TICKET_PROMPT
-                        + core.shared_skills_text(await self.shared_skills(), self.api.slug)),
+                        + core.shared_skills_text(core.shared_skills_for(await self.shared_skills(), core.FULL),
+                                                  self.api.slug)),
       "owner_visible": True,
     }
     source = await self.ticket_source(item)
@@ -2585,15 +2655,15 @@ class Bridge:
       taken |= {d["title"] for d in self.state.data["drafts"].values() if d.get("status") in ("pending", "added")}
       taken |= set(kb.dismissed_titles(self.state.data["drafts"], channel))
       drafts = kb.parse_drafts(text, taken)
-      posted = await self.suggest_skills(channel, where, drafts) if drafts else 0
+      added = await self.add_learned_skills(channel, where, drafts) if drafts else 0
       entry.update(read_from=pending["upto"], more=pending["more"], failed=False, last_run=time.time())
       parts = []
       if writes:
         parts.append(f"{len(writes)} page{'s' if len(writes) > 1 else ''} written")
       if removes:
         parts.append(f"{len(removes)} removed")
-      if posted:
-        parts.append(f"{posted} skill{'s' if posted > 1 else ''} suggested")
+      if added:
+        parts.append(f"{added} skill{'s' if added > 1 else ''} added")
       record.update(outcome="learned" if parts else "nothing new", detail=", ".join(parts))
     except _Done:
       pass
@@ -2663,7 +2733,7 @@ class Bridge:
       lines.append(core.message_line(m, names, self.bot_user, with_ts=True))
       lines += ["    ↳ " + core.message_line(r, names, self.bot_user, with_ts=True) for r in m.pop("_replies")]
     own = [p for p in await self.knowledge_pages(fresh=True) if p["channel"] == channel]
-    waiting = [d["title"] for d in self.state.data["drafts"].values() if d.get("status") == "pending"]
+    waiting = [d["title"] for d in self.state.data["drafts"].values() if d.get("status") in ("pending", "added")]
     since = int(time.time() * 1000) - 1000
     started = await self.start_chat({
       "scope": f"learn:{channel}:{since}", "scope_label": f"{where} · learning",
@@ -2696,29 +2766,30 @@ class Bridge:
         return messages, True
     return messages, False
 
-  async def suggest_skills(self, channel: str, where: str, drafts: list) -> int:
-    """Keep each drafted skill for the window and post it in the channel
-    with Add skill and Dismiss buttons for people with Full access."""
-    suggestions = self.state.data["suggestions"]
+  async def add_learned_skills(self, channel: str, where: str, drafts: list) -> int:
+    """Add each drafted skill straight away as a learned shared skill, with
+    no card, like an AI coworker writing its own skills. Until the owner keeps
+    it in the window only confined chats get it (core.shared_skills_for), and
+    its title stays remembered so learning is told not to draft one the owner
+    deleted again. One that can't be saved is left out, to be drafted again
+    by a later run."""
     now = int(time.time())
+    added = 0
     for d in drafts:
       did = "d" + uuid.uuid4().hex[:12]
-      item = {"id": "s" + uuid.uuid4().hex[:12], "action": kb.draft_action(d, where),
-              "why": "Learned from how the team works in this channel. Nothing changes until it's added.",
-              "labels": {"approve": "Add skill", "decline": "Dismiss"}, "status": "pending",
-              "asked_at": now, "fresh": True, "where": where, "channel": channel, "skill_draft": did}
-      item["scope"] = f"skill:{did}"
-      await self.post_cards({"channel": channel, "where": where}, [(core.SUGGESTION, item)])
-      if item.get("card"):
-        suggestions[item["id"]] = item
-      self.state.data["drafts"][did] = {**d, "id": did, "channel": channel, "where": where,
-                                        "status": "pending", "asked_at": now,
-                                        "suggestion": item["id"] if item.get("card") else ""}
-      self.state.log(where=where, outcome="skill suggested", detail=d["title"][:200])
-    self.prune_suggestions()
+      draft = {**d, "id": did, "channel": channel, "where": where, "asked_at": now}
+      try:
+        draft["skill"] = await self.add_shared_skill(draft, auto=True)
+      except Exception as exc:  # noqa: BLE001 - drafted again by a later run
+        self.state.log(where=where, outcome="skill not added", detail=f"{d['title'][:120]}: {str(exc)[:150]}")
+        continue
+      draft.update(status="added", auto=True, decided_at=now, decided_by="")
+      self.state.data["drafts"][did] = draft
+      self.state.log(where=where, outcome="skill added automatically", detail=d["title"][:200])
+      added += 1
     self.state.save()
     await self.publish_drafts()
-    return len(drafts)
+    return added
 
   async def settle_draft(self, did: str, add: bool, by: str = "") -> None:
     """Add a drafted skill to the shared skills, or dismiss it. ``by`` is who
@@ -2734,12 +2805,12 @@ class Bridge:
     self.state.save()
     await self.publish_drafts()
 
-  async def add_shared_skill(self, draft: dict) -> str:
+  async def add_shared_skill(self, draft: dict, auto: bool = False) -> str:
     """Write the draft as a new shared skill file, never over one that exists.
     A file with exactly this text is this draft, written by an earlier try
     whose answer was lost: it is used, not copied under another name."""
     self._shared_at = 0.0
-    text = kb.learned_skill_markdown(draft).encode()
+    text = kb.learned_skill_markdown(draft, auto).encode()
     listed = {s["name"] for s in await self.shared_skills()}
     for name in kb.skill_file_names(draft["title"]):
       path = f"/api/storage/apps/{self.api.app_id}/{core.SHARED_SKILLS_DIR}/{name}.md"
@@ -2821,7 +2892,7 @@ class Bridge:
     await asyncio.to_thread(
       self.api.request, "PUT", f"/api/storage/apps/{self.api.app_id}/{kb.DRAFTS_FILE}",
       {"drafts": [{k: d.get(k) for k in ("id", "title", "when", "body", "where", "channel", "status",
-                                         "asked_at", "decided_at", "decided_by", "skill")} for d in shown],
+                                         "asked_at", "decided_at", "decided_by", "skill", "auto")} for d in shown],
        "updated_at": int(time.time())})
 
 
@@ -2855,6 +2926,7 @@ def write_status(api: Mobius, bridge: Bridge | None, **status) -> None:
     if bridge.state.data.get("confine_unavailable_at"):
       status["confinement"] = "unavailable"
     status["activity"] = bridge.state.data["activity"][:ACTIVITY_KEEP]
+    status["usage"] = bridge.state.data["usage"]
   try:
     api.request("PUT", f"/api/storage/apps/{api.app_id}/status.json", status)
   except Exception:  # noqa: BLE001 - the window is informational
