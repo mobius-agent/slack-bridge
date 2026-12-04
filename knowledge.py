@@ -533,3 +533,22 @@ def skill_file_names(title: str, tries: int = 20) -> list[str]:
   """The names an added draft may take, in order: its title, then -2, -3…"""
   base = page_name(title)[:48].strip("-") or "skill"
   return [base] + [f"{base}-{n}" for n in range(2, tries + 1)]
+
+
+def dismissed_titles(drafts: dict, channel: str) -> list[str]:
+  """The titles dismissed in a channel, oldest first, from the drafts
+  themselves, so switching learning off and on again forgets none."""
+  gone = sorted((d for d in drafts.values() if d.get("channel") == channel and d.get("status") == "dismissed"),
+                key=lambda d: d.get("decided_at") or 0)
+  return [d["title"] for d in gone][-MAX_DISMISSED:]
+
+
+def drafts_to_keep_short(drafts: dict) -> set[str]:
+  """Decided drafts kept past the window's list only so they aren't
+  suggested again: each channel's newest dismissed ones."""
+  keep = set()
+  for channel in {d.get("channel") for d in drafts.values()}:
+    gone = sorted((d for d in drafts.values() if d.get("channel") == channel and d.get("status") == "dismissed"),
+                  key=lambda d: d.get("decided_at") or 0)
+    keep |= {d["id"] for d in gone[-MAX_DISMISSED:]}
+  return keep

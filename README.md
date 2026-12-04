@@ -153,8 +153,9 @@ Every channel the bot is in **learns** unless the owner switches it off under
   press, and listed under **Skills → Suggested from your channels** for the
   owner. Whichever is used first decides it. Added, it becomes an ordinary
   shared skill for everyone (`skills/shared/<name>.md`, never over an
-  existing file); dismissed, its title is given to later runs so it isn't
-  suggested again. Unanswered, it expires after 7 days.
+  existing file, and never twice when an answer was lost); dismissed, its
+  title is given to later runs so it isn't suggested again, even after
+  learning is switched off and on. Unanswered, it expires after 7 days.
 
 Learning runs on the owner's AI plan: one run per channel a day when there is
 something new, plus a few to read back the first 30 days.

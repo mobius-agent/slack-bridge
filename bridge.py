@@ -284,7 +284,7 @@ class State:
     self.data.setdefault("offered", {})         # thread scope -> when the bot offered help there
     self.data.setdefault("offered_prs", {})     # channel id -> {owner/repo#n: when a review was offered}
     self.data.setdefault("releases", {})        # watch id -> {sha, checked_at, posted_at, last, problem}
-    self.data.setdefault("learn", {})           # channel id -> {read_from, last_run, more, failed, pending, last, dismissed}
+    self.data.setdefault("learn", {})           # channel id -> {read_from, last_run, more, failed, pending, last}
     self.data.setdefault("drafts", {})          # id -> a skill a learning run drafted, and its outcome
     self.data.setdefault("chat_channels", {})   # chat id -> {channel ("" for a DM), internal}, for read_knowledge
 
@@ -2571,7 +2571,7 @@ class Bridge:
         self._pages_at = 0.0
       taken = {s["title"] for s in await self.shared_skills()} | {s["name"] for s in await self.shared_skills()}
       taken |= {d["title"] for d in self.state.data["drafts"].values() if d.get("status") in ("pending", "added")}
-      taken |= set(entry.get("dismissed") or [])
+      taken |= set(kb.dismissed_titles(self.state.data["drafts"], channel))
       drafts = kb.parse_drafts(text, taken)
       posted = await self.suggest_skills(channel, where, drafts) if drafts else 0
       entry.update(read_from=pending["upto"], more=pending["more"], failed=False, last_run=time.time())
@@ -2658,7 +2658,7 @@ class Bridge:
       "title": f"Learning from {where}"[:80],
       "system_prompt": kb.learn_system_prompt(
         where, private, own, core.knowledge_tool_name(self.api.slug), await self.shared_skills(),
-        waiting, entry.get("dismissed") or []),
+        waiting, kb.dismissed_titles(self.state.data["drafts"], channel)),
       "owner_visible": False, "cid": str(uuid.uuid4()),
       "content": kb.learn_request(lines, start, float(taken[-1]["ts"]) if more_here else end, more),
     }, core.LIMITED, access=kb.learn_access(self.api.slug), channel=channel,
@@ -2716,9 +2716,6 @@ class Bridge:
       return
     if add:
       draft["skill"] = await self.add_shared_skill(draft)
-    else:
-      entry = self.learn_entry(draft["channel"])
-      entry["dismissed"] = ((entry.get("dismissed") or []) + [draft["title"]])[-kb.MAX_DISMISSED:]
     draft.update(status="added" if add else "dismissed", decided_at=int(time.time()), decided_by=by)
     self.state.log(where=draft.get("where"), outcome=f"skill {draft['status']}" + (f" by {by}" if by else ""),
                    detail=draft["title"][:200])
@@ -2802,8 +2799,12 @@ class Bridge:
     drafts = self.state.data["drafts"]
     decided = sorted((d for d in drafts.values() if d.get("status") != "pending"),
                      key=lambda d: d.get("decided_at") or d.get("asked_at") or 0, reverse=True)
+    dismissed = kb.drafts_to_keep_short(drafts)
     for old in decided[50:]:
-      drafts.pop(old["id"], None)
+      if old["id"] in dismissed:
+        old.pop("body", None)  # kept by title only, so it isn't suggested again
+      else:
+        drafts.pop(old["id"], None)
     shown = [d for d in drafts.values() if d.get("status") == "pending"] + decided[:20]
     await asyncio.to_thread(
       self.api.request, "PUT", f"/api/storage/apps/{self.api.app_id}/{kb.DRAFTS_FILE}",

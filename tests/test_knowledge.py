@@ -457,7 +457,26 @@ def test_a_full_person_adds_it_in_slack_and_a_dismissed_one_is_not_suggested_aga
   item = b.state.data["suggestions"][other["suggestion"]]
   asyncio.run(b.on_click(press(item, core.DECLINE_ACTION)))
   assert other["status"] == "dismissed"
-  assert b.state.data["learn"]["CDEV0001"]["dismissed"] == ["Asking for reviews"]
+  assert kb.dismissed_titles(b.state.data["drafts"], "CDEV0001") == ["Asking for reviews"]
+
+  # Switching learning off and on again forgets the bookmark, not the dismissal.
+  api.owner_channels = {"learning_off": ["CDEV0001"]}
+  asyncio.run(b.tick_learning(now=time.time()))
+  api.owner_channels = {}
+  api.history.append({"ts": recent(1.1 * 86400), "user": "UANA", "text": "reviews again"})
+  answer_learning(api, b, LEARNED.replace("Deploying to staging", "Asking for reviews") % ("1.0", "1.0"))
+  starts = [body for m, p, body in api.mobius if p == "/api/app-chats/start"]
+  assert "dismissed here: Asking for reviews" in starts[-1]["system_prompt"]
+  assert [d["title"] for d in b.state.data["drafts"].values()].count("Asking for reviews") == 1
+
+
+def test_a_dismissed_draft_outlives_the_windows_list_by_title():
+  drafts = {f"d{i}": {"id": f"d{i}", "title": f"T{i}", "channel": "CDEV0001", "status": "added",
+                      "decided_at": i, "body": "x"} for i in range(60)}
+  drafts["old"] = {"id": "old", "title": "Old one", "channel": "CDEV0001", "status": "dismissed",
+                   "decided_at": -1, "body": "x"}
+  assert kb.drafts_to_keep_short(drafts) == {"old"}
+  assert kb.dismissed_titles(drafts, "CDEV0001") == ["Old one"] and kb.dismissed_titles(drafts, "COPS0001") == []
 
 
 def test_a_chat_in_a_channel_gets_the_knowledge_index_and_is_noted_there(tmp_path):
