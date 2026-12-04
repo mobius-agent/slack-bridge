@@ -529,9 +529,7 @@ def learned_skill_markdown(draft: dict) -> str:
   return "\n".join(lines)
 
 
-def skill_file_name(title: str, taken: set[str]) -> str:
+def skill_file_names(title: str, tries: int = 20) -> list[str]:
+  """The names an added draft may take, in order: its title, then -2, -3…"""
   base = page_name(title)[:48].strip("-") or "skill"
-  name, n = base, 2
-  while name in taken:
-    name, n = f"{base}-{n}", n + 1
-  return name
+  return [base] + [f"{base}-{n}" for n in range(2, tries + 1)]

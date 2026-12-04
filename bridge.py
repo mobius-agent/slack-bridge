@@ -2726,22 +2726,27 @@ class Bridge:
     await self.publish_drafts()
 
   async def add_shared_skill(self, draft: dict) -> str:
-    """Write the draft as a new shared skill file, never over one that exists."""
+    """Write the draft as a new shared skill file, never over one that exists.
+    A file with exactly this text is this draft, written by an earlier try
+    whose answer was lost: it is used, not copied under another name."""
     self._shared_at = 0.0
-    taken = {s["name"] for s in await self.shared_skills()}
-    for _ in range(5):
-      name = kb.skill_file_name(draft["title"], taken)
-      status, _, payload = await asyncio.to_thread(
-        self.api.request, "PUT", f"/api/storage/apps/{self.api.app_id}/{core.SHARED_SKILLS_DIR}/{name}.md",
-        raw=kb.learned_skill_markdown(draft).encode(), content_type="text/markdown; charset=utf-8",
-        headers={"If-None-Match": "*"})
-      if status == 412:
-        taken.add(name)
-        continue
-      if status >= 400:
-        raise RuntimeError(f"saving the skill -> {status}: {payload[:150]!r}")
-      self._shared_at = 0.0
-      return name
+    text = kb.learned_skill_markdown(draft).encode()
+    listed = {s["name"] for s in await self.shared_skills()}
+    for name in kb.skill_file_names(draft["title"]):
+      path = f"/api/storage/apps/{self.api.app_id}/{core.SHARED_SKILLS_DIR}/{name}.md"
+      if name not in listed:
+        status, _, payload = await asyncio.to_thread(
+          self.api.request, "PUT", path, raw=text, content_type="text/markdown; charset=utf-8",
+          headers={"If-None-Match": "*"})
+        if status < 400:
+          self._shared_at = 0.0
+          return name
+        if status != 412:
+          raise RuntimeError(f"saving the skill -> {status}: {payload[:150]!r}")
+      status, _, existing = await asyncio.to_thread(self.api.request, "GET", path)
+      if status == 200 and existing == text:
+        self._shared_at = 0.0
+        return name
     raise RuntimeError("couldn't find a free name for the skill")
 
   async def owner_draft_choices(self) -> dict | None:

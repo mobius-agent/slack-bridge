@@ -193,7 +193,7 @@ def test_an_added_draft_becomes_a_shared_skill_for_everyone():
   md = kb.learned_skill_markdown({"title": "Deploying", "when": "deploy asked", "body": "Run it.", "where": "#dev"})
   skill = core.parse_shared_skill("deploying.md", md)
   assert skill["title"] == "Deploying" and skill["for"] == "everyone" and skill["body"] == "Run it."
-  assert kb.skill_file_name("Deploying!", {"deploying"}) == "deploying-2"
+  assert kb.skill_file_names("Deploying!", tries=3) == ["deploying", "deploying-2", "deploying-3"]
 
 
 # When to learn ----------------------------------------------------------------------
@@ -573,6 +573,29 @@ def test_a_lost_answer_while_noting_a_chat_never_fails_the_chat(tmp_path):
                                      core.LIMITED, channel="CDEV0001", internal=True))
   assert started["chat_id"]
   assert list(b.state.data["chat_channels"].values()) == [noted("CDEV0001")]  # written again with the next
+
+
+def test_a_skill_added_again_after_a_lost_answer_is_not_copied(tmp_path):
+  api = LearningApi()
+  b = learner(tmp_path, api)
+  draft = {"title": "Deploying", "when": "deploy", "body": "Run it.", "where": "#dev"}
+  real = api.request
+  lost = []
+
+  def lose_once(method, path, body=None, raw=None, **kw):
+    got = real(method, path, body, raw, **kw)
+    if method == "PUT" and path.endswith("/deploying.md") and not lost:
+      lost.append(path)
+      raise TimeoutError("the answer never came")
+    return got
+  api.request = lose_once
+  try:
+    asyncio.run(b.add_shared_skill(draft))
+  except TimeoutError:
+    pass
+  b._shared_failed_at = 0.0
+  assert asyncio.run(b.add_shared_skill(draft)) == "deploying"
+  assert sorted(f for f in api.files if f.startswith("skills/shared/")) == ["skills/shared/deploying.md"]
 
 
 def test_a_run_reads_only_up_to_a_day_ago_so_threads_can_finish():
