@@ -8,10 +8,12 @@ own chat) may open every skill; a confined run (Limited, a
 read-along look) only the skills meant for everyone.
 
 read_knowledge opens a page of what the bot learned from its channels. A
-public channel's pages are open to every chat; a private channel's only to
-chats in that channel, which the call's chat id tells (the job keeps which
-channel each chat it started is in). Only the owner's own chats outside Slack
-see every page. The service has no other routes.
+public channel's pages are open to every chat inside the workspace; a private
+channel's only to chats in that channel. A chat someone from another
+organisation started, or one in a channel shared with another organisation,
+sees only its own channel's pages. The call's chat id tells which (the job
+notes where each chat it starts is, and for whom). Only the owner's own chats
+outside Slack see every page. The service has no other routes.
 """
 
 from __future__ import annotations
@@ -59,13 +61,17 @@ def dispatch(request: dict) -> dict:
 
 
 def read_knowledge(storage: str, name: str, chat_id: str, full: bool) -> tuple[bool, str]:
-  """A chat the bridge started sees the pages for where it is, whatever its
-  access; any other chat only public channels' pages, unless it is the
-  owner's own."""
+  """A chat the bridge started sees the pages for where it is and for whom
+  (kb.pages_for), whatever its access. Any other chat sees every page when it
+  is the owner's own, and none when it is confined: a confined chat the
+  bridge hasn't noted may have been started by someone from another
+  organisation."""
   chats = kb.chat_channels(storage)
-  known = chat_id in chats
-  channel = chats.get(chat_id) if known else None
-  pages = kb.pages_for(kb.knowledge_files(storage), channel, everything=full and not known)
+  if chat_id in chats:
+    channel, internal = kb.chat_audience(chats[chat_id])
+    pages = kb.pages_for(kb.knowledge_files(storage), channel, internal)
+  else:
+    channel, pages = None, kb.knowledge_files(storage) if full else []
   return kb.read_page(pages, name, channel)
 
 

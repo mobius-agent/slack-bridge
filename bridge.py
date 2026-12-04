@@ -286,7 +286,7 @@ class State:
     self.data.setdefault("releases", {})        # watch id -> {sha, checked_at, posted_at, last, problem}
     self.data.setdefault("learn", {})           # channel id -> {read_from, last_run, more, failed, pending, last, dismissed}
     self.data.setdefault("drafts", {})          # id -> a skill a learning run drafted, and its outcome
-    self.data.setdefault("chat_channels", {})   # chat id -> channel ("" for a DM), for read_knowledge
+    self.data.setdefault("chat_channels", {})   # chat id -> {channel ("" for a DM), internal}, for read_knowledge
 
   def save(self) -> None:
     tmp = self.path.with_suffix(".tmp")
@@ -323,7 +323,7 @@ class Bridge:
     self.inflight: set[asyncio.Task] = set()
     self.schedule_tasks: dict[str, asyncio.Task] = {}
     self._users: dict[str, tuple[float, dict]] = {}
-    self._channels: dict[str, tuple[float, str]] = {}
+    self._channels: dict[str, tuple[float, str, bool]] = {}  # id -> (read at, name, shared outside)
     self.channel_choices: dict = {}   # the owner's channels-owner.json, refreshed each watch tick
     self.look_tasks: dict[str, asyncio.Task] = {}
     self.review_bot: bool | None = None  # learned from Review Bot's completion check; None until then
@@ -365,15 +365,32 @@ class Bridge:
   async def where_channel(self, channel: str, is_dm: bool) -> str:
     if is_dm:
       return "a direct message to the Möbius bot"
+    return f"#{(await self.channel_facts(channel))[0]}"
+
+  async def channel_facts(self, channel: str) -> tuple[str, bool]:
+    """A channel's name, and whether it is shared with another organisation
+    (Slack Connect, or an invitation to share it waiting). A channel Slack
+    can't describe counts as shared, so no internal knowledge reaches it."""
     hit = self._channels.get(channel)
     if not hit or time.time() - hit[0] > CACHE_SECONDS:
       try:
-        name = (await self.slack("conversations.info", {"channel": channel}))["channel"]["name"]
-      except (SlackError, KeyError):
-        name = channel
-      hit = (time.time(), name)
+        info = (await self.slack("conversations.info", {"channel": channel}))["channel"]
+        name = info["name"]
+        shared = bool(info.get("is_ext_shared") or info.get("is_pending_ext_shared"))
+      except (SlackError, KeyError, TypeError):
+        name, shared = channel, True
+      hit = (time.time(), name, shared)
       self._channels[channel] = hit
-    return f"#{hit[1]}"
+    return hit[1], hit[2]
+
+  async def internal(self, channel: str, starter: dict | None = None) -> bool:
+    """Whether a chat's knowledge audience is the workspace itself: started by
+    a member of the bot's own workspace (when someone started it), in a
+    direct message ("") or a channel not shared with another organisation.
+    Anyone else could read internal pages Slack never shows them."""
+    if starter is not None and not core.own_member(starter, self.team_id):
+      return False
+    return not channel or not (await self.channel_facts(channel))[1]
 
   async def access(self) -> dict | None:
     """The owner's decisions, read fresh for every message so a change takes
@@ -667,26 +684,27 @@ class Bridge:
     return created["id"]
 
   async def start_chat(self, body: dict, level: str, access: dict | None = None,
-                       channel: str | None = None) -> dict:
+                       channel: str | None = None, internal: bool = False) -> dict:
     """Start a scoped chat and its first turn at this level, or with exactly
     ``access`` when given (a watched channel's web-only looks). ``channel``
-    ("" for a direct message) is noted for the knowledge tool before the
-    first turn can call it."""
+    ("" for a direct message) and whether its audience is ``internal`` are
+    noted for the knowledge tool before the first turn can call it."""
     wanted = access or core.start_access(level, self.api.slug).get("agent_access")
     if wanted or channel is not None:
       chat_id = await self.create_chat(body, wanted)
       if channel is not None:
-        await self.remember_chat(chat_id, channel)
+        await self.remember_chat(chat_id, channel, internal)
     if wanted:
       body = {**body, "agent_access": wanted}
     return await asyncio.to_thread(self.api.json, "POST", "/api/app-chats/start", body)
 
-  async def remember_chat(self, chat_id: str, channel: str) -> None:
-    """Note which channel a chat is in, so read_knowledge gives it a private
-    channel's pages only there. Without the note a confined chat gets public
-    pages only (the file is written again with the next chat noted)."""
+  async def remember_chat(self, chat_id: str, channel: str, internal: bool) -> None:
+    """Note which channel a chat is in and whether its audience is internal,
+    so read_knowledge gives it only the pages it may see. Never blocks a
+    request: until the note is saved (the file is written again with the
+    next chat noted), the tool opens no pages for a confined chat."""
     chats = self.state.data["chat_channels"]
-    if not kb.remember_chat(chats, chat_id, channel):
+    if not kb.remember_chat(chats, chat_id, channel, internal):
       return
     self.state.save()
     status, _, payload = await asyncio.to_thread(
@@ -828,6 +846,8 @@ class Bridge:
     try:
       chosen, skipped = await self.choose_files(msg, where) if msg.files else ([], [])
       if thread is None:
+        here = "" if msg.is_dm else msg.channel
+        internal = await self.internal(here, user)
         label = f"{where} · {core.display_name(user)}"[:120]
         title = (f"Slack: {text}" if text else core.untitled(chosen))[:80]
         body = {
@@ -838,7 +858,7 @@ class Bridge:
             shared=core.shared_skills_for(await self.shared_skills(), level),
             personal=core.personal_for(self.personal(msg.user), level, msg.is_dm),
             slug=self.api.slug,
-            knowledge=await self.knowledge_index("" if msg.is_dm else msg.channel)),
+            knowledge=await self.knowledge_index(here, internal)),
           "owner_visible": True,
         }
         if chosen:
@@ -849,10 +869,10 @@ class Bridge:
           # turn that can't run.
           chat_id = await self.create_chat(
             body, core.start_access(level, self.api.slug).get("agent_access"))
-          await self.remember_chat(chat_id, "" if msg.is_dm else msg.channel)
+          await self.remember_chat(chat_id, here, internal)
         else:
           started = await self.start_chat({**body, "content": compose(skipped), "cid": cid}, level,
-                                          channel="" if msg.is_dm else msg.channel)
+                                          channel=here, internal=internal)
           chat_id = started.get("chat_id")
           if not chat_id:
             raise RuntimeError(f"no chat started: {started}")
@@ -2282,7 +2302,8 @@ class Bridge:
           "scope": f"watch:{channel}:{since}", "scope_label": f"{where} · watching",
           "title": f"Watching {where}"[:80], "system_prompt": core.watch_system_prompt(
             where, core.notes_for(self.notes(channel), core.WATCHING), review_bot,
-            await self.shared_skills(), self.api.slug, await self.knowledge_index(channel)),
+            await self.shared_skills(), self.api.slug,
+            await self.knowledge_index(channel, await self.internal(channel))),
           "owner_visible": False, "cid": str(uuid.uuid4()),
           "content": core.watch_request(
             batch, names, self.bot_user, core.MAX_OFFERS_PER_DAY - w.get("offers", 0),
@@ -2290,7 +2311,8 @@ class Bridge:
             review_offers_left=(core.MAX_REVIEW_OFFERS_PER_DAY - w.get("review_offers", 0)
                                 if review_bot else None),
             offered_prs=list(self.offered_prs(channel))),
-        }, core.LIMITED, access=core.watch_access(self.api.slug), channel=channel)
+        }, core.LIMITED, access=core.watch_access(self.api.slug), channel=channel,
+           internal=await self.internal(channel))
         if not started.get("chat_id"):
           raise ScheduleProblem("Möbius couldn't start the look.")
         w["pending"] = {"chat_id": started["chat_id"], "since": since, "started": time.time(),
@@ -2455,9 +2477,10 @@ class Bridge:
       self._pages_at = time.time()
     return self._pages
 
-  async def knowledge_index(self, channel: str) -> str:
-    """The knowledge index for a chat in this channel ("" for a DM)."""
-    pages = kb.pages_for(await self.knowledge_pages(), channel)
+  async def knowledge_index(self, channel: str, internal: bool) -> str:
+    """The knowledge index for a chat in this channel ("" for a DM), for an
+    internal audience or not (see kb.pages_for)."""
+    pages = kb.pages_for(await self.knowledge_pages(), channel, internal)
     return kb.knowledge_text(pages, channel, core.knowledge_tool_name(self.api.slug))
 
   async def write_page(self, page: dict) -> None:
@@ -2639,7 +2662,8 @@ class Bridge:
         waiting, entry.get("dismissed") or []),
       "owner_visible": False, "cid": str(uuid.uuid4()),
       "content": kb.learn_request(lines, start, float(taken[-1]["ts"]) if more_here else end, more),
-    }, core.LIMITED, access=kb.learn_access(self.api.slug), channel=channel)
+    }, core.LIMITED, access=kb.learn_access(self.api.slug), channel=channel,
+       internal=await self.internal(channel))
     if not started.get("chat_id"):
       raise ScheduleProblem("Möbius couldn't start the learning chat.")
     return {"chat_id": started["chat_id"], "since": since, "started": time.time(),

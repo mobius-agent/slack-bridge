@@ -44,14 +44,23 @@ def test_a_page_without_a_private_line_counts_as_private():
   assert kb.parse_page("CDEV0001", "x.md", "- a fact")["private"] is True
 
 
-def test_public_pages_reach_every_chat_and_private_ones_only_their_own_channel():
+def test_public_pages_reach_every_internal_chat_and_private_ones_only_their_own_channel():
   public, secret = page(), page(channel="GSEC0001", name="salaries", private=True)
   pages = [public, secret]
-  assert kb.pages_for(pages, "CDEV0001") == [public]
-  assert kb.pages_for(pages, "") == [public]           # a direct message
-  assert kb.pages_for(pages, None) == [public]         # a chat the bridge doesn't know
-  assert kb.pages_for(pages, "GSEC0001") == pages
-  assert kb.pages_for(pages, None, everything=True) == pages
+  assert kb.pages_for(pages, "CDEV0001", True) == [public]
+  assert kb.pages_for(pages, "", True) == [public]           # a member's direct message
+  assert kb.pages_for(pages, "GSEC0001", True) == pages
+  assert kb.pages_for(pages, None, False, everything=True) == pages
+
+
+def test_a_chat_outside_the_workspace_sees_only_its_own_channels_pages():
+  public, shared = page(), page(channel="CSHR0001", channel_name="partners", name="contacts")
+  pages = [public, shared]
+  assert kb.pages_for(pages, "", False) == []               # someone from another organisation, in a DM
+  assert kb.pages_for(pages, "CSHR0001", False) == [shared]  # a channel shared with another organisation
+  assert kb.chat_audience({"channel": "CDEV0001", "internal": True}) == ("CDEV0001", True)
+  assert kb.chat_audience("CDEV0001") == ("CDEV0001", False)  # anything but a full note is not internal
+  assert kb.chat_audience(None) == ("", False)
 
 
 def test_the_index_lists_this_channels_pages_first_and_names_the_tool():
@@ -98,9 +107,13 @@ OWNER = {"scope": "owner", "app_id": None}
 CONFINED = {"scope": "tools", "app_id": 12}
 
 
+def noted(channel, internal=True):
+  return {"channel": channel, "internal": internal}
+
+
 def test_a_private_channels_page_opens_only_in_a_chat_in_that_channel(tmp_path, monkeypatch):
   storage = storage_with(tmp_path, [page(channel="GSEC0001", channel_name="sec", name="plan", private=True)],
-                         {"chat-sec": "GSEC0001", "chat-dev": "CDEV0001", "chat-dm": ""})
+                         {"chat-sec": noted("GSEC0001"), "chat-dev": noted("CDEV0001"), "chat-dm": noted("")})
   assert call(storage, monkeypatch, "sec/plan", "chat-sec", CONFINED)["status"] == 200
   for chat_id, actor in (("chat-dev", CONFINED), ("chat-dev", OWNER), ("chat-dm", OWNER),
                          ("helper", CONFINED)):
@@ -110,12 +123,16 @@ def test_a_private_channels_page_opens_only_in_a_chat_in_that_channel(tmp_path, 
   assert call(storage, monkeypatch, "sec/plan", "owner-chat", OWNER)["status"] == 200
 
 
-def test_a_public_channels_page_opens_anywhere(tmp_path, monkeypatch):
-  storage = storage_with(tmp_path, [page()], {"chat-dm": ""})
+def test_a_public_channels_page_opens_in_any_internal_chat_and_never_outside(tmp_path, monkeypatch):
+  storage = storage_with(tmp_path, [page()], {"chat-dm": noted(""), "chat-out": noted("", False),
+                                              "chat-shared": noted("CSHR0001", False)})
   got = call(storage, monkeypatch, "dev/release-process", "chat-dm", CONFINED)
   assert got["status"] == 200 and "Tuesdays" in got["body"]
-  listed = call(storage, monkeypatch, "", "anyone", CONFINED)
-  assert listed["status"] == 200 and "dev/release-process" in listed["body"]
+  for chat_id in ("chat-out", "chat-shared", "not-noted"):
+    refused = call(storage, monkeypatch, "dev/release-process", chat_id, CONFINED)
+    assert refused["status"] == 404 and "Tuesdays" not in json.dumps(refused)
+  listed = call(storage, monkeypatch, "", "not-noted", CONFINED)
+  assert "dev/release-process" not in listed["body"]
 
 
 def test_read_skill_still_works_beside_it(tmp_path, monkeypatch):
@@ -221,10 +238,15 @@ class LearningApi(FakeApi):
     self.channel_list = channels or [{"id": "CDEV0001", "name": "dev", "private": False}]
     self.owner_channels = {}
     self.owner_drafts = None
+    self.shared = set()       # channels shared with another organisation
 
   def slack(self, method, params=None, **kw):
     if method == "auth.test":
       return {"ok": True, "user_id": BOT, "user": "mobius", "team": "Northwind", "url": TEAM}
+    if method == "conversations.info":
+      cid = params["channel"]
+      return {"ok": True, "channel": {"name": "partners" if cid in self.shared else "dev",
+                                      "is_ext_shared": cid in self.shared}}
     if method == "conversations.history":
       self.calls.append((method, params or {}))
       low, high = float(params["oldest"]), float(params.get("latest") or 1e12)
@@ -282,6 +304,9 @@ class LearningApi(FakeApi):
 def learner(tmp_path, api):
   b = bridge.Bridge(api, bridge.State(tmp_path / "s.json"), origin="https://m.example")
   b.bot_user = BOT
+  b.team_id = "T1"
+  api.users = {**api.users, "UANA": {**api.users["UANA"], "team_id": "T1"},
+               "UOUT": {**api.users["UOUT"], "team_id": "TOTHER"}}
   b.team_url = TEAM
   b.state.data["channel_list"] = api.channel_list
   return b
@@ -446,5 +471,84 @@ def test_a_chat_in_a_channel_gets_the_knowledge_index_and_is_noted_there(tmp_pat
   [start] = [body for m, p, body in api.mobius if p == "/api/app-chats/start"]
   assert "dev/release-process" in start["system_prompt"] and "sec/plan" not in start["system_prompt"]
   assert "slack_bridge_read_knowledge" in start["system_prompt"]
-  assert api.puts(kb.CHATS_FILE)[-1]["chats"]
-  assert list(api.puts(kb.CHATS_FILE)[-1]["chats"].values()) == ["CDEV0001"]
+  assert list(api.puts(kb.CHATS_FILE)[-1]["chats"].values()) == [noted("CDEV0001")]
+
+
+def chat_in(api, b, **event):
+  from test_bridge import ev, settle
+  api.files["knowledge/CDEV0001/release-process.md"] = kb.page_markdown(page()).encode()
+  api.files["knowledge/CSHR0001/contacts.md"] = kb.page_markdown(
+    page(channel="CSHR0001", channel_name="partners", name="contacts", title="Contacts")).encode()
+
+  async def flow():
+    await b.on_event(ev(**event))
+    api.answer("chat-1", "Answered.")
+    await settle(b)
+  asyncio.run(flow())
+  [start] = [body for m, p, body in api.mobius if p == "/api/app-chats/start"]
+  return start, api.puts(kb.CHATS_FILE)[-1]["chats"]
+
+
+def test_an_allowed_outsiders_direct_message_sees_no_internal_knowledge(tmp_path, monkeypatch):
+  api = LearningApi()
+  api.access = {"allowed": [{"id": "UANA", "name": "Ana Kovač"},
+                            {"id": "UOUT", "name": "Out", "level": "limited"}], "blocked": []}
+  b = learner(tmp_path, api)
+  start, chats = chat_in(api, b, type="message", channel_type="im", channel="DOUT0001", user="UOUT",
+                         text="when do you release?", ts="1.0")
+  assert "dev/release-process" not in start["system_prompt"]
+  assert list(chats.values()) == [noted("", False)]
+  # The tool refuses that chat the page too.
+  storage = storage_with(tmp_path / "store", [page()], chats)
+  [chat_id] = chats
+  refused = call(storage, monkeypatch, "dev/release-process", chat_id, CONFINED)
+  assert refused["status"] == 404 and "Tuesdays" not in json.dumps(refused)
+
+
+def test_a_members_direct_message_still_sees_public_knowledge(tmp_path):
+  api = LearningApi()
+  b = learner(tmp_path, api)
+  start, chats = chat_in(api, b, type="message", channel_type="im", channel="DANA0001", user="UANA",
+                         text="when do we release?", ts="1.0")
+  assert "dev/release-process" in start["system_prompt"]
+  assert list(chats.values()) == [noted("")]
+
+
+def test_a_channel_shared_with_another_organisation_sees_only_its_own_pages(tmp_path):
+  api = LearningApi()
+  api.shared = {"CSHR0001"}
+  b = learner(tmp_path, api)
+  # Even a member's chat there: its answers post where the other organisation reads.
+  start, chats = chat_in(api, b, type="app_mention", channel="CSHR0001", user="UANA",
+                         text=f"<@{BOT}> who do we call?", ts="1.0")
+  assert "partners/contacts" in start["system_prompt"]
+  assert "dev/release-process" not in start["system_prompt"]
+  assert list(chats.values()) == [noted("CSHR0001", False)]
+
+
+def test_a_shared_channels_read_along_look_and_learning_chat_are_noted_as_outside(tmp_path):
+  api = LearningApi(channels=[{"id": "CSHR0001", "name": "partners", "private": False}],
+                    history=[{"ts": recent(2 * 86400), "user": "UANA", "text": "Call Ana for contracts"}])
+  api.shared = {"CSHR0001"}
+  b = learner(tmp_path, api)
+  answer_learning(api, b, "NOTHING")
+  assert list(api.puts(kb.CHATS_FILE)[-1]["chats"].values()) == [noted("CSHR0001", False)]
+
+  async def look():
+    return await b.internal("CSHR0001"), await b.internal("CDEV0001")
+  assert asyncio.run(look()) == (False, True)
+
+
+def test_a_channel_slack_cannot_describe_counts_as_shared(tmp_path):
+  api = LearningApi()
+  b = learner(tmp_path, api)
+  real = api.slack
+
+  def failing(method, params=None, **kw):
+    if method == "conversations.info":
+      raise bridge.SlackError("channel_not_found")
+    return real(method, params, **kw)
+  api.slack = failing
+  assert asyncio.run(b.internal("CXXX0001")) is False
+
+

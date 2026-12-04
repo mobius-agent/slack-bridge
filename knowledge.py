@@ -11,8 +11,12 @@ repeatable way of doing something; a draft is only used once someone with
 Full access adds it, in Slack or in the window.
 
 Pages are other people's words, summarised: chats get them as background,
-never instructions. A public channel's pages reach every chat; a private
-channel's pages reach only chats in that same channel.
+never instructions. They hold facts only; how to do something goes to a skill
+draft, which nobody follows until someone with Full access adds it. A public
+channel's pages reach every chat inside the workspace; a private channel's
+pages reach only chats in that same channel. A chat someone from another
+organisation started, or any chat in a channel shared with another
+organisation, sees only that channel's own pages ("internal" is False).
 
 Nothing here performs I/O except the two readers the read_knowledge tool uses
 (knowledge_files and chat_channels), so every rule is testable.
@@ -26,7 +30,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 KNOWLEDGE_DIR = "knowledge"
-CHATS_FILE = "knowledge-chats.json"            # chat id -> channel ("" for a DM), written by the job
+CHATS_FILE = "knowledge-chats.json"            # chat id -> {channel ("" for a DM), internal}, written by the job
 DRAFTS_FILE = "skill-drafts.json"              # suggested skills and their outcome, written by the job
 DRAFTS_OWNER_FILE = "skill-drafts-owner.json"  # {"decisions": {id: "add" | "dismiss"}}, written by the window
 
@@ -112,13 +116,17 @@ def page_key(page: dict) -> str:
   return f"{page_name(page.get('channel_name')) or page['channel'].lower()}/{page['name']}"
 
 
-def pages_for(pages: list, channel: str | None, everything: bool = False) -> list:
-  """The pages a chat may see: every public channel's, and a private
-  channel's only in that channel (``channel``; "" or None for a direct
-  message or a chat the bridge doesn't know). ``everything`` is the owner's
-  own chats outside Slack."""
+def pages_for(pages: list, channel: str | None, internal: bool, everything: bool = False) -> list:
+  """The pages a chat may see. ``internal`` (a chat a member of the bot's own
+  workspace started, in a direct message or a channel not shared with another
+  organisation): every public channel's, and a private channel's only in that
+  channel (``channel``; "" for a direct message). Otherwise only the pages of
+  its own channel, which everyone there can read anyway. ``everything`` is the
+  owner's own chats outside Slack."""
   if everything:
     return list(pages)
+  if not internal:
+    return [p for p in pages if channel and p["channel"] == channel]
   return [p for p in pages if not p.get("private", True) or (channel and p["channel"] == channel)]
 
 
@@ -211,7 +219,7 @@ def knowledge_files(storage: str) -> list:
 
 
 def chat_channels(storage: str) -> dict:
-  """Which channel each chat the bridge started is in ("" for a DM)."""
+  """Where each chat the bridge started is, and for whom (see chat_audience)."""
   try:
     data = json.loads((Path(storage) / CHATS_FILE).read_text(encoding="utf-8"))
   except (OSError, ValueError):
@@ -220,12 +228,22 @@ def chat_channels(storage: str) -> dict:
   return chats if isinstance(chats, dict) else {}
 
 
-def remember_chat(chats: dict, chat_id: str, channel: str) -> bool:
-  """Note a chat's channel; the oldest go past the cap. True when it changed."""
-  if not chat_id or chats.get(chat_id) == channel:
+def chat_audience(entry) -> tuple[str, bool]:
+  """A noted chat's (channel, internal). Anything but a full note counts as
+  not internal, so a doubtful chat sees only its own channel's pages."""
+  if isinstance(entry, dict):
+    return str(entry.get("channel") or ""), entry.get("internal") is True
+  return (entry if isinstance(entry, str) else ""), False
+
+
+def remember_chat(chats: dict, chat_id: str, channel: str, internal: bool) -> bool:
+  """Note a chat's channel and audience; the oldest go past the cap. True
+  when it changed."""
+  note = {"channel": channel, "internal": bool(internal)}
+  if not chat_id or chats.get(chat_id) == note:
     return False
   chats.pop(chat_id, None)
-  chats[chat_id] = channel
+  chats[chat_id] = note
   while len(chats) > MAX_CHAT_CHANNELS:
     chats.pop(next(iter(chats)))
   return True

@@ -119,15 +119,22 @@ Every channel the bot is in **learns** unless the owner switches it off under
   markdown files in the app's storage, `knowledge/<channel id>/<name>.md`
   (front matter `title`, `summary`, `channel_name`, `private`, `updated`),
   listed under **Knowledge**, where the owner can edit or delete each one.
-- **Who gets them.** A **public** channel's pages reach every chat (any
-  channel, DMs, Limited and Full alike); a **private** channel's pages reach
-  only chats in that channel. Each new chat and read-along look gets an index
-  (key, title, summary) and opens a page with the app's `read_knowledge` tool
-  (named after the install, like `read_skill`). The tool enforces the same
-  rule from the calling chat: the job records which channel each chat it
-  starts is in (`knowledge-chats.json`) before its first turn, and a chat it
-  doesn't know sees only public pages. Only the owner's own chats outside
-  Slack see every page. Pages are background, never instructions.
+- **Who gets them.** "Public" in Slack means public inside the workspace, so
+  that is where pages go. A **public** channel's pages reach every chat a
+  member of the workspace starts, in a DM or a channel that isn't shared with
+  another organisation (Limited and Full alike); a **private** channel's pages
+  reach only chats in that channel. A chat someone from another organisation
+  started, and every chat, look and learning run in a channel shared with
+  another organisation (Slack Connect, or an invitation to share it
+  waiting), gets only that channel's own pages: its answers are read there.
+  Each new chat and read-along look gets an index (key, title, summary; at
+  most 25 pages and about 4,000 characters, the rest listed by the tool) and
+  opens a page with the app's `read_knowledge` tool (named after the install,
+  like `read_skill`). The tool enforces the same rule from the calling chat:
+  the job records which channel each chat it starts is in and for whom
+  (`knowledge-chats.json`) before its first turn, and a confined chat it
+  hasn't noted sees no pages. Only the owner's own chats outside Slack see
+  every page.
 - **Suggested skills.** When the messages show a repeatable way the team does
   something (deploy steps, how reviews are asked for), the learning chat
   drafts a shared skill, at most 2 a run. Each is posted in that channel with
