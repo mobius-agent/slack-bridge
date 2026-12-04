@@ -11,7 +11,12 @@ Replies in that thread continue the same conversation.
   ever runs one copy, so the bridge comes back by itself after a restart.
 - Each Slack thread becomes one agent chat on this Möbius, visible in your chat
   list. The person, channel and message are written at the top of each turn.
-- The agent's closing answer is posted back to the thread as Slack Markdown. If
+- The agent's closing answer is posted back to the thread as Slack Markdown.
+  Each Markdown table in it is sent as Slack's own table block with every
+  column wrapping, so long cells continue on new lines instead of running off
+  the side of the thread (one table a message; a table over Slack's limits of
+  100 rows, 20 columns or 10,000 characters stays Markdown, and if Slack
+  refuses the table that message is posted as Markdown). If
   the agent needs the owner's own decision (a card), Slack gets a link to open
   it in Möbius.
 

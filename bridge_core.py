@@ -746,6 +746,177 @@ def split_markdown(text: str, limit: int = SLACK_MARKDOWN_LIMIT) -> list[str]:
   return parts
 
 
+# Tables ---------------------------------------------------------------------------
+# Slack's markdown block draws a Markdown table with every cell on one line, so
+# a wide table runs off the side of the thread. Each table in an answer is sent
+# instead as Slack's own table block with every column set to wrap, so long
+# cells continue on new lines within the thread's width. A table Slack's
+# table block can't hold stays Markdown, and if Slack refuses the blocks the
+# answer is posted as plain Markdown, as before.
+
+TABLE_MAX_ROWS = 100        # Slack's limits for one table block
+TABLE_MAX_COLUMNS = 20
+TABLE_MAX_CHARS = 10_000    # all cells of the tables in one message together
+_FENCE = re.compile(r"^\s*(```|~~~)")
+_DELIMITER_CELL = re.compile(r"^:?-+:?$")
+_INLINE = re.compile(
+  r"(?P<code>`+)(?P<code_text>.+?)(?P=code)"
+  r"|\*\*(?P<bold>.+?)\*\*|__(?P<bold2>.+?)__"
+  r"|~~(?P<strike>.+?)~~"
+  r"|\[(?P<link_text>[^\]]+)\]\((?P<link_url>https?://[^\s)]+)\)"
+  r"|<(?P<angle_url>https?://[^|>\s]+)(?:\|(?P<angle_text>[^>]+))?>"
+  r"|(?P<bare_url>https?://[^\s<>()]+[^\s<>().,;:!?'\"])"
+  r"|(?<![\w*])\*(?P<italic>[^*\s](?:[^*]*[^*\s])?)\*(?!\*)"
+  r"|(?<!\w)_(?P<italic2>[^_\s](?:[^_]*[^_\s])?)_(?!\w)")
+_ESCAPE = re.compile(r"\\([\\`*_{}\[\]()#+\-.!|$~<>])")
+
+
+def _split_row(line: str) -> list[str]:
+  """The cells of one Markdown table row: unescaped pipes outside code."""
+  line = line.strip()
+  if line.startswith("|"):
+    line = line[1:]
+  if line.endswith("|") and not line.endswith("\\|"):
+    line = line[:-1]
+  cells, cell, ticks, i = [], "", 0, 0
+  while i < len(line):
+    ch = line[i]
+    if ch == "\\" and i + 1 < len(line) and line[i + 1] == "|":
+      cell += "|"
+      i += 2
+      continue
+    if ch == "`":
+      ticks ^= 1
+    if ch == "|" and not ticks:
+      cells.append(cell.strip())
+      cell = ""
+    else:
+      cell += ch
+    i += 1
+  cells.append(cell.strip())
+  return cells
+
+
+def _delimiter(line: str) -> list[str] | None:
+  """A table's delimiter row as each column's alignment, or None."""
+  if "-" not in line or "|" not in line:
+    return None
+  cells = _split_row(line)
+  if not cells or not all(_DELIMITER_CELL.match(c.replace(" ", "")) for c in cells):
+    return None
+  aligns = []
+  for c in cells:
+    c = c.replace(" ", "")
+    aligns.append("center" if c.startswith(":") and c.endswith(":")
+                  else "right" if c.endswith(":") else "left")
+  return aligns
+
+
+def _inline(text: str, style: dict | None = None) -> list[dict]:
+  """Rich-text elements for one cell's inline Markdown."""
+  out: list[dict] = []
+
+  def plain(s: str) -> None:
+    s = _ESCAPE.sub(r"\1", s)
+    if s:
+      out.append({"type": "text", "text": s, **({"style": dict(style)} if style else {})})
+
+  pos = 0
+  for m in _INLINE.finditer(text):
+    plain(text[pos:m.start()])
+    pos = m.end()
+    g = m.groupdict()
+    if g["code_text"] is not None:
+      out.append({"type": "text", "text": g["code_text"].strip() or g["code_text"],
+                  "style": {**(style or {}), "code": True}})
+    elif g["bold"] is not None or g["bold2"] is not None:
+      out += _inline(g["bold"] if g["bold"] is not None else g["bold2"], {**(style or {}), "bold": True})
+    elif g["strike"] is not None:
+      out += _inline(g["strike"], {**(style or {}), "strike": True})
+    elif g["italic"] is not None or g["italic2"] is not None:
+      out += _inline(g["italic"] if g["italic"] is not None else g["italic2"], {**(style or {}), "italic": True})
+    else:
+      url = g["link_url"] or g["angle_url"] or g["bare_url"]
+      label = g["link_text"] or g["angle_text"]
+      link = {"type": "link", "url": url}
+      if label:
+        link["text"] = _ESCAPE.sub(r"\1", re.sub(r"\*\*|__|`", "", label))
+      if style:
+        link["style"] = dict(style)
+      out.append(link)
+  plain(text[pos:])
+  return out
+
+
+def _cell(text: str) -> dict:
+  elements = _inline(text) or [{"type": "text", "text": " "}]
+  return {"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": elements}]}
+
+
+def table_block(header: list[str], aligns: list[str], rows: list[list[str]]) -> dict | None:
+  """Slack's table block for one Markdown table, every column wrapping, or
+  None when it is past what one table block holds."""
+  width = len(header)
+  body = [(r + [""] * width)[:width] for r in rows]
+  if width > TABLE_MAX_COLUMNS or len(body) + 1 > TABLE_MAX_ROWS:
+    return None
+  if sum(len(c) for r in [header, *body] for c in r) > TABLE_MAX_CHARS:
+    return None
+  return {
+    "type": "table",
+    "column_settings": [{"is_wrapped": True, "align": a} for a in (aligns + ["left"] * width)[:width]],
+    "rows": [[_cell(c) for c in r] for r in [header, *body]],
+  }
+
+
+def message_blocks(markdown: str) -> list[tuple[list[dict], str]]:
+  """The Slack messages for one part of an answer, each as its blocks and
+  the Markdown it came from: the Markdown around each table in markdown
+  blocks, each table as a wrapping table block, at most one table a message."""
+  lines = markdown.split("\n")
+  messages: list[list[dict]] = [[]]
+  sources: list[list[str]] = [[]]
+  text: list[str] = []
+  has_table = False
+
+  def flush() -> None:
+    chunk = "\n".join(text).strip()
+    if chunk:
+      messages[-1].append({"type": "markdown", "text": chunk})
+    text.clear()
+
+  i, fenced = 0, None
+  while i < len(lines):
+    line = lines[i]
+    fence = _FENCE.match(line)
+    if fence:
+      fenced = None if fenced == fence.group(1) else (fenced or fence.group(1))
+    aligns = None
+    if not fenced and not fence and "|" in line and i + 1 < len(lines):
+      aligns = _delimiter(lines[i + 1])
+    header = _split_row(line) if aligns else []
+    if aligns and len(header) == len(aligns):
+      end = i + 2
+      while end < len(lines) and lines[end].strip() and "|" in lines[end]:
+        end += 1
+      block = table_block(header, aligns, [_split_row(r) for r in lines[i + 2:end]])
+      if block:
+        flush()
+        if has_table:
+          messages.append([])
+          sources.append([])
+        messages[-1].append(block)
+        sources[-1] += lines[i:end]
+        has_table = True
+        i = end
+        continue
+    text.append(line)
+    sources[-1].append(line)
+    i += 1
+  flush()
+  return [(m, "\n".join(src).strip()) for m, src in zip(messages, sources) if m]
+
+
 def fallback_text(markdown: str) -> str:
   """Plain notification text Slack shows where blocks are not rendered."""
   line = re.sub(r"[*_`#>\[\]]", "", markdown.strip().splitlines()[0] if markdown.strip() else "")
