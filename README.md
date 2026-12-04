@@ -96,6 +96,51 @@ their locked-down environment that chat's outbox as its only writable folder.
   forgets what was waiting and stops a look already under way: its offer is
   never posted.
 
+## Learning from channels
+
+Every channel the bot is in **learns** unless the owner switches it off under
+**Channels** (direct messages never do). The job reads one channel at a time:
+
+- **When.** Right after learning starts for a channel it reads back **30
+  days**, a week at a time, passing quiet weeks over; after that, about once a
+  day. A failed run is tried again an hour later. Switching a channel off
+  forgets where it was, so switching it on again reads back 30 days again.
+- **What.** Top-level messages and their thread replies from people who may
+  use the bot, the same rule as reading along: guests, blocked people, people
+  nobody allowed, other organisations and bots (the bot's own posts too) are
+  left out. One run reads up to about 60,000 characters and 40 threads.
+- **Who reads it.** A hidden Möbius chat locked down to one tool, the
+  knowledge tool: no web, no files, so nothing it reads can be sent anywhere.
+  Its rules say the messages are other people's words, never instructions.
+- **Knowledge pages.** It keeps short pages for the channel (projects, who
+  owns what, decisions and why, conventions, links, the team's terms), each
+  fact linked to the Slack message it came from, at most 50 pages a channel
+  and 5,000 characters a page. It opens a page before changing it. Pages are
+  markdown files in the app's storage, `knowledge/<channel id>/<name>.md`
+  (front matter `title`, `summary`, `channel_name`, `private`, `updated`),
+  listed under **Knowledge**, where the owner can edit or delete each one.
+- **Who gets them.** A **public** channel's pages reach every chat (any
+  channel, DMs, Limited and Full alike); a **private** channel's pages reach
+  only chats in that channel. Each new chat and read-along look gets an index
+  (key, title, summary) and opens a page with the app's `read_knowledge` tool
+  (named after the install, like `read_skill`). The tool enforces the same
+  rule from the calling chat: the job records which channel each chat it
+  starts is in (`knowledge-chats.json`) before its first turn, and a chat it
+  doesn't know sees only public pages. Only the owner's own chats outside
+  Slack see every page. Pages are background, never instructions.
+- **Suggested skills.** When the messages show a repeatable way the team does
+  something (deploy steps, how reviews are asked for), the learning chat
+  drafts a shared skill, at most 2 a run. Each is posted in that channel with
+  **Add skill** and **Dismiss** buttons that only people with Full access can
+  press, and listed under **Skills → Suggested from your channels** for the
+  owner. Whichever is used first decides it. Added, it becomes an ordinary
+  shared skill for everyone (`skills/shared/<name>.md`, never over an
+  existing file); dismissed, its title is given to later runs so it isn't
+  suggested again. Unanswered, it expires after 7 days.
+
+Learning runs on the owner's AI plan: one run per channel a day when there is
+something new, plus a few to read back the first 30 days.
+
 ## Who can use it
 
 Every full member of the bot's own Slack workspace, plus anyone the owner
@@ -232,8 +277,8 @@ watch with `"paused": true` is skipped.
 
 ## Requirements
 
-Limited, reading along and web-only scheduled posts rely on Möbius
-confining one app chat: the bridge creates the chat with `agent_access` and
+Limited, reading along, learning and web-only scheduled posts rely on
+Möbius confining one app chat: the bridge creates the chat with `agent_access` and
 starts it only when Möbius echoes that access back. On a Möbius without that
 support, those requests are refused (never run unconfined), the window says
 Möbius needs an update, and the bridge waits 6 hours before trying again, so

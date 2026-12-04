@@ -182,7 +182,7 @@ def test_every_new_chat_gets_the_shared_skills_its_level_may_see(tmp_path):
   assert "Release process" not in limited["system_prompt"]
   assert "deploy script" not in full["system_prompt"] + limited["system_prompt"]
   # Read once and reused for a minute, not once per chat.
-  assert len([p for m, p, _ in api.mobius if "/apps-list/" in p]) == 1
+  assert len([p for m, p, _ in api.mobius if "/apps-list/" in p and "/skills/" in p]) == 1
 
 
 # Personal skills ----------------------------------------------------------------
@@ -425,7 +425,7 @@ def test_an_install_with_another_slug_grants_and_names_its_own_skill_tool(tmp_pa
   asyncio.run(flow())
   full, limited = starts(api)
   assert limited["agent_access"]["allow_tools"] == [
-    "review-bot.queue_review", "slack-bridge-2.read_skill", "web"]
+    "review-bot.queue_review", "slack-bridge-2.read_knowledge", "slack-bridge-2.read_skill", "web"]
   for start in (full, limited):
     assert "slack_bridge_2_read_skill tool" in start["system_prompt"]
     assert "slack_bridge_read_skill" not in start["system_prompt"]
@@ -436,7 +436,8 @@ def test_a_look_on_another_slug_may_call_that_installs_skill_tool(tmp_path):
   api, b = look(tmp_path, core.NOTHING, before=lambda b: setattr(b.api, "slug", "slack-bridge-2"))
   [start] = starts(api)
   assert start["agent_access"] == {"scope": "tools",
-                                   "allow_tools": ["slack-bridge-2.read_skill", "web"]}
+                                   "allow_tools": ["slack-bridge-2.read_knowledge",
+                                                   "slack-bridge-2.read_skill", "web"]}
 
 
 def test_a_ticket_chat_on_another_slug_is_told_that_installs_skill_tool(tmp_path):
@@ -535,8 +536,8 @@ def test_a_failed_shared_skills_read_is_not_retried_by_every_new_chat(tmp_path, 
     for _ in range(3):
       assert await b.shared_skills() == []
   asyncio.run(flow())
-  assert len([p for m, p, _ in api.mobius if "/apps-list/" in p]) == 1
+  assert len([p for m, p, _ in api.mobius if "/apps-list/" in p and "/skills/" in p]) == 1
 
   monkeypatch.setattr(bridge.time, "time", lambda: 1000.0 + bridge.SHARED_SKILLS_RETRY_SECONDS)
   asyncio.run(b.shared_skills())
-  assert len([p for m, p, _ in api.mobius if "/apps-list/" in p]) == 2
+  assert len([p for m, p, _ in api.mobius if "/apps-list/" in p and "/skills/" in p]) == 2

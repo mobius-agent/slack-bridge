@@ -25,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bridge_core as core  # noqa: E402
+import knowledge as kb  # noqa: E402
 
 BOT_KEY = "slack-bot-token"
 APP_KEY = "slack-app-token"
@@ -89,6 +90,10 @@ class LimitUnavailable(Exception):
 
 LIMIT_UNAVAILABLE = ("Your access to this bot is Limited, and this Möbius can't enforce that "
                      "yet, so I didn't start. Ask the owner to update Möbius.")
+
+
+class _Done(Exception):
+  """A learning run that had nothing to read: settled, nothing failed."""
 
 
 class ScheduleHeld(Exception):
@@ -279,6 +284,9 @@ class State:
     self.data.setdefault("offered", {})         # thread scope -> when the bot offered help there
     self.data.setdefault("offered_prs", {})     # channel id -> {owner/repo#n: when a review was offered}
     self.data.setdefault("releases", {})        # watch id -> {sha, checked_at, posted_at, last, problem}
+    self.data.setdefault("learn", {})           # channel id -> {read_from, last_run, more, failed, pending, last, dismissed}
+    self.data.setdefault("drafts", {})          # id -> a skill a learning run drafted, and its outcome
+    self.data.setdefault("chat_channels", {})   # chat id -> channel ("" for a DM), for read_knowledge
 
   def save(self) -> None:
     tmp = self.path.with_suffix(".tmp")
@@ -323,6 +331,12 @@ class Bridge:
     self._shared: list = []          # the owner's shared skills, as last read
     self._shared_at = 0.0
     self._shared_failed_at = 0.0
+    self.team_url = ""
+    self.learn_task: asyncio.Task | None = None
+    self.learning = ""               # the channel learn_task is for
+    self._pages: list = []           # the knowledge pages, as last read
+    self._pages_at = 0.0
+    self._page_cache: dict = {}      # storage path -> (modified_at, page)
 
   # Slack helpers --------------------------------------------------------------
 
@@ -335,6 +349,7 @@ class Bridge:
     self.bot_name = info.get("user", "")
     self.team_name = info.get("team", "")
     self.team_id = info.get("team_id", "")
+    self.team_url = info.get("url", "")
 
   async def user(self, uid: str) -> dict:
     hit = self._users.get(uid)
@@ -651,14 +666,34 @@ class Bridge:
       self.state.data.pop("confine_unavailable_at", None)
     return created["id"]
 
-  async def start_chat(self, body: dict, level: str, access: dict | None = None) -> dict:
+  async def start_chat(self, body: dict, level: str, access: dict | None = None,
+                       channel: str | None = None) -> dict:
     """Start a scoped chat and its first turn at this level, or with exactly
-    ``access`` when given (a watched channel's web-only looks)."""
+    ``access`` when given (a watched channel's web-only looks). ``channel``
+    ("" for a direct message) is noted for the knowledge tool before the
+    first turn can call it."""
     wanted = access or core.start_access(level, self.api.slug).get("agent_access")
+    if wanted or channel is not None:
+      chat_id = await self.create_chat(body, wanted)
+      if channel is not None:
+        await self.remember_chat(chat_id, channel)
     if wanted:
-      await self.create_chat(body, wanted)
       body = {**body, "agent_access": wanted}
     return await asyncio.to_thread(self.api.json, "POST", "/api/app-chats/start", body)
+
+  async def remember_chat(self, chat_id: str, channel: str) -> None:
+    """Note which channel a chat is in, so read_knowledge gives it a private
+    channel's pages only there. Without the note a confined chat gets public
+    pages only (the file is written again with the next chat noted)."""
+    chats = self.state.data["chat_channels"]
+    if not kb.remember_chat(chats, chat_id, channel):
+      return
+    self.state.save()
+    status, _, payload = await asyncio.to_thread(
+      self.api.request, "PUT", f"/api/storage/apps/{self.api.app_id}/{kb.CHATS_FILE}",
+      {"chats": chats, "updated_at": int(time.time())})
+    if status >= 400:  # never blocks a request: an unnoted chat sees public pages only
+      self.state.log(outcome="error", detail=f"saving which channel a chat is in -> {status}")
 
   def _not_passed_on(self, msg: core.Incoming, where: str, name: str, why: str,
                      exc: Exception) -> str:
@@ -802,7 +837,8 @@ class Bridge:
             notes=[] if msg.is_dm else core.notes_for(self.notes(msg.channel), level),
             shared=core.shared_skills_for(await self.shared_skills(), level),
             personal=core.personal_for(self.personal(msg.user), level, msg.is_dm),
-            slug=self.api.slug),
+            slug=self.api.slug,
+            knowledge=await self.knowledge_index("" if msg.is_dm else msg.channel)),
           "owner_visible": True,
         }
         if chosen:
@@ -813,8 +849,10 @@ class Bridge:
           # turn that can't run.
           chat_id = await self.create_chat(
             body, core.start_access(level, self.api.slug).get("agent_access"))
+          await self.remember_chat(chat_id, "" if msg.is_dm else msg.channel)
         else:
-          started = await self.start_chat({**body, "content": compose(skipped), "cid": cid}, level)
+          started = await self.start_chat({**body, "content": compose(skipped), "cid": cid}, level,
+                                          channel="" if msg.is_dm else msg.channel)
           chat_id = started.get("chat_id")
           if not chat_id:
             raise RuntimeError(f"no chat started: {started}")
@@ -1640,7 +1678,9 @@ class Bridge:
       item["chosen"] = int(click.verdict.split(":", 1)[1])
     self.state.save()  # decided once, even if what follows fails
     try:
-      if not item.get("fresh"):
+      if item.get("skill_draft"):
+        await self.settle_draft(item["skill_draft"], click.verdict == "approve", by)
+      elif not item.get("fresh"):
         await self.continue_thread(item["scope"], core.suggestion_verdict(item, click.verdict, by),
                                    first["cid"], first["since"])
       elif click.verdict == "approve":
@@ -2057,10 +2097,18 @@ class Bridge:
              for cid, items in self.state.data["notes"].items() if items}
     people = {uid: {"name": p.get("name") or uid, "skills": p["skills"]}
               for uid, p in self.state.data["personal"].items() if p.get("skills")}
+    running = bool(self.learn_task and not self.learn_task.done())
+    learn = {cid: {"read_from": e.get("read_from"), "last_run": e.get("last_run", 0),
+                   "more": bool(e.get("more")), "failed": bool(e.get("failed")),
+                   "learning": bool(e.get("pending")) or (running and self.learning == cid),
+                   "last": e.get("last") or {}}
+             for cid, e in self.state.data["learn"].items()}
     await asyncio.to_thread(
       self.api.request, "PUT", f"/api/storage/apps/{self.api.app_id}/{CHANNELS_FILE}",
       {"channels": self.state.data.get("channel_list") or [], "notes": notes, "watch": watch,
-       "people": people,
+       "people": people, "learn": learn,
+       "learn_limits": {"backfill_days": kb.BACKFILL_SECONDS // 86400,
+                        "every_hours": kb.EVERY_SECONDS // 3600},
        "limits": {"offers_per_day": core.MAX_OFFERS_PER_DAY,
                   "review_offers_per_day": core.MAX_REVIEW_OFFERS_PER_DAY},
        "updated_at": int(time.time())})
@@ -2234,7 +2282,7 @@ class Bridge:
           "scope": f"watch:{channel}:{since}", "scope_label": f"{where} · watching",
           "title": f"Watching {where}"[:80], "system_prompt": core.watch_system_prompt(
             where, core.notes_for(self.notes(channel), core.WATCHING), review_bot,
-            await self.shared_skills(), self.api.slug),
+            await self.shared_skills(), self.api.slug, await self.knowledge_index(channel)),
           "owner_visible": False, "cid": str(uuid.uuid4()),
           "content": core.watch_request(
             batch, names, self.bot_user, core.MAX_OFFERS_PER_DAY - w.get("offers", 0),
@@ -2242,7 +2290,7 @@ class Bridge:
             review_offers_left=(core.MAX_REVIEW_OFFERS_PER_DAY - w.get("review_offers", 0)
                                 if review_bot else None),
             offered_prs=list(self.offered_prs(channel))),
-        }, core.LIMITED, access=core.watch_access(self.api.slug))
+        }, core.LIMITED, access=core.watch_access(self.api.slug), channel=channel)
         if not started.get("chat_id"):
           raise ScheduleProblem("Möbius couldn't start the look.")
         w["pending"] = {"chat_id": started["chat_id"], "since": since, "started": time.time(),
@@ -2347,6 +2395,377 @@ class Bridge:
       self.prune_suggestions()
       self.state.save()
     return posted
+
+  # Learning from channels ----------------------------------------------------------
+  # Every channel the bot is in learns unless the owner switches it off: a
+  # locked-down chat with no web reads what people who may use the bot wrote
+  # and keeps knowledge pages (knowledge/<channel>/<name>.md), and may draft
+  # a shared skill, which is used only once someone with Full access adds it.
+
+  async def knowledge_pages(self, fresh: bool = False) -> list:
+    """Every knowledge page, read again at most once a minute (only files
+    that changed are fetched). The last ones read are kept when storage
+    can't be read."""
+    if not fresh and time.time() - self._pages_at < SHARED_SKILLS_SECONDS:
+      return self._pages
+    app = self.api.app_id
+
+    def listing(prefix: str) -> list | None:
+      status, _, payload = self.api.request("GET", f"/api/storage/apps-list/{app}/{prefix}?limit=200")
+      if status != 200:
+        return None
+      return json.loads(payload).get("entries") or []
+
+    def read():
+      folders = listing(f"{kb.KNOWLEDGE_DIR}/")
+      if folders is None:
+        return None
+      pages, cache = [], {}
+      for folder in folders:
+        cid = folder.get("name") or ""
+        if folder.get("type") != "dir":
+          continue
+        files = listing(f"{kb.KNOWLEDGE_DIR}/{cid}/")
+        if files is None:
+          return None
+        for f in files:
+          name = f.get("name") or ""
+          if f.get("type") != "file" or not name.endswith(".md"):
+            continue
+          path = f"{kb.KNOWLEDGE_DIR}/{cid}/{name}"
+          hit = self._page_cache.get(path)
+          if hit and hit[0] == f.get("modified_at"):
+            page = hit[1]
+          else:
+            status, _, body = self.api.request("GET", f"/api/storage/apps/{app}/{path}")
+            if status != 200:
+              continue
+            page = kb.parse_page(cid, name, body.decode("utf-8", "replace"))
+          cache[path] = (f.get("modified_at"), page)
+          if page:
+            pages.append(page)
+      return pages, cache
+
+    try:
+      got = await asyncio.to_thread(read)
+    except (OSError, ValueError):
+      got = None
+    if got is not None:
+      self._pages, self._page_cache = got
+      self._pages_at = time.time()
+    return self._pages
+
+  async def knowledge_index(self, channel: str) -> str:
+    """The knowledge index for a chat in this channel ("" for a DM)."""
+    pages = kb.pages_for(await self.knowledge_pages(), channel)
+    return kb.knowledge_text(pages, channel, core.knowledge_tool_name(self.api.slug))
+
+  async def write_page(self, page: dict) -> None:
+    path = f"/api/storage/apps/{self.api.app_id}/{kb.KNOWLEDGE_DIR}/{page['channel']}/{page['name']}.md"
+    status, _, payload = await asyncio.to_thread(
+      self.api.request, "PUT", path, raw=kb.page_markdown(page).encode(),
+      content_type="text/markdown; charset=utf-8")
+    if status >= 400:
+      raise RuntimeError(f"saving a knowledge page -> {status}: {payload[:150]!r}")
+
+  async def delete_page(self, channel: str, name: str) -> None:
+    path = f"/api/storage/apps/{self.api.app_id}/{kb.KNOWLEDGE_DIR}/{channel}/{name}.md"
+    status, _, payload = await asyncio.to_thread(self.api.request, "DELETE", path)
+    if status >= 400 and status != 404:
+      raise RuntimeError(f"removing a knowledge page -> {status}: {payload[:150]!r}")
+
+  def learn_entry(self, channel: str) -> dict:
+    return self.state.data["learn"].setdefault(channel, {})
+
+  async def tick_learning(self, now: float | None = None) -> None:
+    """Apply the owner's learning switches and skill-draft decisions, then
+    start the next channel that is due, one at a time."""
+    now = time.time() if now is None else now
+    choices = await self.owner_channel_choices()
+    if choices is None:
+      return  # can't tell which channels the owner switched off: learn nothing this round
+    off = kb.learning_off(choices)
+    listed = [c["id"] for c in self.state.data.get("channel_list") or []]
+    changed = False
+    for cid in list(self.state.data["learn"]):
+      if cid in off or cid not in listed:
+        if self.learning == cid and self.learn_task and not self.learn_task.done():
+          self.learn_task.cancel()  # switched off: what it was reading is never saved
+        self.state.data["learn"].pop(cid)  # switched on again, it reads back 30 days
+        changed = True
+    changed = await self.settle_drafts(now) or changed
+    channels = [cid for cid in listed if cid not in off]
+    for cid in channels:
+      entry = self.learn_entry(cid)
+      if not entry.get("read_from"):
+        entry["read_from"] = f"{now - kb.BACKFILL_SECONDS:.6f}"
+        changed = True
+    if not (self.learn_task and not self.learn_task.done()):
+      pick = kb.next_due(self.state.data["learn"], channels, now)
+      if pick:
+        self.learning = pick
+        self.learn_task = asyncio.create_task(self.run_learning(pick))
+        changed = True
+    if changed:
+      self.state.save()
+      await self.publish_channels()
+
+  def channel_info(self, channel: str) -> dict:
+    return next((c for c in self.state.data.get("channel_list") or [] if c["id"] == channel),
+                {"id": channel, "name": channel, "private": True})
+
+  async def run_learning(self, channel: str) -> None:
+    """Read one stretch of a channel and keep what is worth knowing."""
+    entry = self.learn_entry(channel)
+    info = self.channel_info(channel)
+    where = f"#{info.get('name') or channel}"
+    record: dict = {}
+    try:
+      if not entry.get("pending"):
+        pending = await self.start_learning(channel, where, bool(info.get("private", True)), entry)
+        if not pending.get("chat_id"):
+          entry.update(read_from=pending["upto"], more=pending["more"], failed=False, last_run=time.time())
+          record["outcome"] = "nothing new"
+          raise _Done()
+        entry["pending"] = pending
+        self.state.save()
+        await self.publish_channels()
+      pending = entry["pending"]
+      record["chat_id"] = pending["chat_id"]
+      text = await self.scheduled_text(pending)
+      own = {p["name"]: p for p in await self.knowledge_pages(fresh=True) if p["channel"] == channel}
+      writes, removes = kb.apply_learning(
+        text, channel, info.get("name") or channel, bool(info.get("private", True)), own,
+        time.strftime("%Y-%m-%d", time.gmtime()), self.team_url)
+      for page in writes:
+        await self.write_page(page)
+      for name in removes:
+        await self.delete_page(channel, name)
+      if writes or removes:
+        self._pages_at = 0.0
+      taken = {s["title"] for s in await self.shared_skills()} | {s["name"] for s in await self.shared_skills()}
+      taken |= {d["title"] for d in self.state.data["drafts"].values() if d.get("status") in ("pending", "added")}
+      taken |= set(entry.get("dismissed") or [])
+      drafts = kb.parse_drafts(text, taken)
+      posted = await self.suggest_skills(channel, where, drafts) if drafts else 0
+      entry.update(read_from=pending["upto"], more=pending["more"], failed=False, last_run=time.time())
+      parts = []
+      if writes:
+        parts.append(f"{len(writes)} page{'s' if len(writes) > 1 else ''} written")
+      if removes:
+        parts.append(f"{len(removes)} removed")
+      if posted:
+        parts.append(f"{posted} skill{'s' if posted > 1 else ''} suggested")
+      record.update(outcome="learned" if parts else "nothing new", detail=", ".join(parts))
+    except _Done:
+      pass
+    except asyncio.CancelledError:
+      raise  # handing over, or switched off: the next run settles it
+    except LimitUnavailable:
+      entry.update(failed=True, last_run=time.time())
+      record.update(outcome="failed", detail="this Möbius can't confine a learning chat yet")
+    except ScheduleProblem as exc:
+      entry.update(failed=True, last_run=time.time())
+      record.update(outcome="failed", detail=str(exc).replace("write the post", "finish learning")
+                    .replace("writing the post", "finishing"))
+    except Exception as exc:  # noqa: BLE001 - recorded for the owner, never fatal
+      entry.update(failed=True, last_run=time.time())
+      record.update(outcome="failed", detail=f"{type(exc).__name__}: {str(exc)[:150]}")
+    record["at"] = int(time.time())
+    entry.pop("pending", None)
+    entry["last"] = record
+    self.learning = ""
+    if record["outcome"] != "nothing new" or record.get("chat_id"):
+      self.state.log(where=where, chat_id=record.get("chat_id"), outcome=f"learning: {record['outcome']}",
+                     detail=record.get("detail", ""))
+    self.state.save()
+    await self.publish_channels()
+
+  async def start_learning(self, channel: str, where: str, private: bool, entry: dict) -> dict:
+    """Read the next stretch since the bookmark and start a learning chat
+    for it. Without anything to read, only where the bookmark moves to."""
+    decisions = await self.access()
+    if decisions is None:
+      raise ScheduleProblem("Möbius couldn't read who may use the bot.")
+    now = time.time()
+    end = float(entry.get("read_from") or now - kb.BACKFILL_SECONDS)
+    taken, more_here = [], False
+    while not taken and end < now - 60:  # a quiet stretch is passed over in the same run
+      start, end = end, float(kb.window(f"{end:.6f}", now))
+      messages, cursor = [], ""
+      for _ in range(kb.FETCH_PAGES):
+        params = {"channel": channel, "oldest": f"{start:.6f}", "latest": f"{end:.6f}",
+                  "inclusive": "false", "limit": 200}
+        if cursor:
+          params["cursor"] = cursor
+        got = await self.slack("conversations.history", params)
+        messages += got.get("messages") or []
+        cursor = (got.get("response_metadata") or {}).get("next_cursor") or ""
+        if not got.get("has_more") or not cursor:
+          break
+      usable = await self.readable(kb.learnable(messages, self.bot_user), decisions)
+      taken, more_here = kb.chunk(usable)
+    upto = taken[-1]["ts"] if more_here else f"{end:.6f}"
+    more = more_here or end < now - 60
+    if not taken:
+      return {"upto": upto, "more": more}
+    lines, threads, used = [], 0, 0
+    for m in taken:
+      replies = []
+      if m.get("reply_count") and threads < kb.MAX_THREADS and used < kb.CHUNK_CHARS * 1.5:
+        threads += 1
+        try:
+          got = await self.slack("conversations.replies", {"channel": channel, "ts": m["ts"],
+                                                            "limit": kb.MAX_REPLIES})
+          replies = [r for r in kb.learnable(got.get("messages") or [], self.bot_user)
+                     if r.get("ts") != m["ts"]]
+          replies = await self.readable(replies, decisions)
+        except SlackError:
+          replies = []
+      m["_replies"] = replies
+      used += len(m.get("text") or "") + sum(len(r.get("text") or "") for r in replies)
+    names = await self.names_for(taken + [r for m in taken for r in m["_replies"]])
+    for m in taken:
+      lines.append(core.message_line(m, names, self.bot_user, with_ts=True))
+      lines += ["    ↳ " + core.message_line(r, names, self.bot_user, with_ts=True) for r in m.pop("_replies")]
+    own = [p for p in await self.knowledge_pages(fresh=True) if p["channel"] == channel]
+    waiting = [d["title"] for d in self.state.data["drafts"].values() if d.get("status") == "pending"]
+    since = int(time.time() * 1000) - 1000
+    started = await self.start_chat({
+      "scope": f"learn:{channel}:{since}", "scope_label": f"{where} · learning",
+      "title": f"Learning from {where}"[:80],
+      "system_prompt": kb.learn_system_prompt(
+        where, private, own, core.knowledge_tool_name(self.api.slug), await self.shared_skills(),
+        waiting, entry.get("dismissed") or []),
+      "owner_visible": False, "cid": str(uuid.uuid4()),
+      "content": kb.learn_request(lines, start, float(taken[-1]["ts"]) if more_here else end, more),
+    }, core.LIMITED, access=kb.learn_access(self.api.slug), channel=channel)
+    if not started.get("chat_id"):
+      raise ScheduleProblem("Möbius couldn't start the learning chat.")
+    return {"chat_id": started["chat_id"], "since": since, "started": time.time(),
+            "upto": upto, "more": more, "messages": len(taken)}
+
+  async def suggest_skills(self, channel: str, where: str, drafts: list) -> int:
+    """Keep each drafted skill for the window and post it in the channel
+    with Add skill and Dismiss buttons for people with Full access."""
+    suggestions = self.state.data["suggestions"]
+    now = int(time.time())
+    for d in drafts:
+      did = "d" + uuid.uuid4().hex[:12]
+      item = {"id": "s" + uuid.uuid4().hex[:12], "action": kb.draft_action(d, where),
+              "why": "Learned from how the team works in this channel. Nothing changes until it's added.",
+              "labels": {"approve": "Add skill", "decline": "Dismiss"}, "status": "pending",
+              "asked_at": now, "fresh": True, "where": where, "channel": channel, "skill_draft": did}
+      item["scope"] = f"skill:{did}"
+      await self.post_cards({"channel": channel, "where": where}, [(core.SUGGESTION, item)])
+      if item.get("card"):
+        suggestions[item["id"]] = item
+      self.state.data["drafts"][did] = {**d, "id": did, "channel": channel, "where": where,
+                                        "status": "pending", "asked_at": now,
+                                        "suggestion": item["id"] if item.get("card") else ""}
+      self.state.log(where=where, outcome="skill suggested", detail=d["title"][:200])
+    self.prune_suggestions()
+    self.state.save()
+    await self.publish_drafts()
+    return len(drafts)
+
+  async def settle_draft(self, did: str, add: bool, by: str = "") -> None:
+    """Add a drafted skill to the shared skills, or dismiss it. ``by`` is who
+    pressed in Slack; empty when the owner decided in the window."""
+    draft = self.state.data["drafts"].get(did)
+    if not draft or draft.get("status") != "pending":
+      return
+    if add:
+      draft["skill"] = await self.add_shared_skill(draft)
+    else:
+      entry = self.learn_entry(draft["channel"])
+      entry["dismissed"] = ((entry.get("dismissed") or []) + [draft["title"]])[-kb.MAX_DISMISSED:]
+    draft.update(status="added" if add else "dismissed", decided_at=int(time.time()), decided_by=by)
+    self.state.log(where=draft.get("where"), outcome=f"skill {draft['status']}" + (f" by {by}" if by else ""),
+                   detail=draft["title"][:200])
+    self.state.save()
+    await self.publish_drafts()
+
+  async def add_shared_skill(self, draft: dict) -> str:
+    """Write the draft as a new shared skill file, never over one that exists."""
+    self._shared_at = 0.0
+    taken = {s["name"] for s in await self.shared_skills()}
+    for _ in range(5):
+      name = kb.skill_file_name(draft["title"], taken)
+      status, _, payload = await asyncio.to_thread(
+        self.api.request, "PUT", f"/api/storage/apps/{self.api.app_id}/{core.SHARED_SKILLS_DIR}/{name}.md",
+        raw=kb.learned_skill_markdown(draft).encode(), content_type="text/markdown; charset=utf-8",
+        headers={"If-None-Match": "*"})
+      if status == 412:
+        taken.add(name)
+        continue
+      if status >= 400:
+        raise RuntimeError(f"saving the skill -> {status}: {payload[:150]!r}")
+      self._shared_at = 0.0
+      return name
+    raise RuntimeError("couldn't find a free name for the skill")
+
+  async def owner_draft_choices(self) -> dict | None:
+    def read() -> dict | None:
+      status, _, payload = self.api.request(
+        "GET", f"/api/storage/apps/{self.api.app_id}/{kb.DRAFTS_OWNER_FILE}")
+      if status == 404:
+        return {}
+      if status != 200:
+        return None
+      try:
+        data = json.loads(payload)
+      except ValueError:
+        return None
+      return data if isinstance(data, dict) else None
+    return await asyncio.to_thread(read)
+
+  async def settle_drafts(self, now: float) -> bool:
+    """Carry out the owner's Add and Dismiss from the window, and let drafts
+    nobody answered expire with their cards."""
+    pending = {did: d for did, d in self.state.data["drafts"].items() if d.get("status") == "pending"}
+    if not pending:
+      return False
+    choices = await self.owner_draft_choices()
+    decisions = (choices or {}).get("decisions") or {}
+    changed = False
+    for did, draft in pending.items():
+      item = self.state.data["suggestions"].get(draft.get("suggestion") or "")
+      verdict = decisions.get(did)
+      if verdict in ("add", "dismiss"):
+        try:
+          await self.settle_draft(did, verdict == "add")
+        except Exception as exc:  # noqa: BLE001 - tried again next round
+          self.state.log(where=draft.get("where"), outcome="skill not added", detail=str(exc)[:200])
+          continue
+        if item and item.get("status") == "pending":
+          item.update(status="approved" if verdict == "add" else "declined", decided_at=int(now))
+          await self.close_card(core.SUGGESTION, item)
+        changed = True
+      elif now - float(draft.get("asked_at") or 0) > core.SUGGESTION_EXPIRE_SECONDS:
+        draft["status"] = "expired"
+        if item and item.get("status") == "pending":
+          item["status"] = "expired"
+          await self.close_card(core.SUGGESTION, item)
+        changed = True
+    if changed:
+      self.state.save()
+      await self.publish_drafts()
+    return changed
+
+  async def publish_drafts(self) -> None:
+    """The window's copy: every draft waiting, and the newest decided."""
+    drafts = self.state.data["drafts"]
+    decided = sorted((d for d in drafts.values() if d.get("status") != "pending"),
+                     key=lambda d: d.get("decided_at") or d.get("asked_at") or 0, reverse=True)
+    for old in decided[50:]:
+      drafts.pop(old["id"], None)
+    shown = [d for d in drafts.values() if d.get("status") == "pending"] + decided[:20]
+    await asyncio.to_thread(
+      self.api.request, "PUT", f"/api/storage/apps/{self.api.app_id}/{kb.DRAFTS_FILE}",
+      {"drafts": [{k: d.get(k) for k in ("id", "title", "when", "body", "where", "channel", "status",
+                                         "asked_at", "decided_at", "decided_by", "skill")} for d in shown],
+       "updated_at": int(time.time())})
 
 
 # Status shown in the app's window --------------------------------------------
@@ -2475,6 +2894,17 @@ async def watch_channels(bridge: Bridge) -> None:
     await asyncio.sleep(WATCH_TICK_SECONDS)
 
 
+async def learn_channels(bridge: Bridge) -> None:
+  """Learn from the channels the bot is in, one at a time."""
+  await asyncio.sleep(20)  # let the first watch tick list the channels
+  while True:
+    try:
+      await bridge.tick_learning()
+    except Exception as exc:  # noqa: BLE001 - try again on the next round
+      bridge.state.log(outcome="error", detail=f"learning: {str(exc)[:200]}")
+    await asyncio.sleep(WATCH_TICK_SECONDS)
+
+
 async def watch_releases(bridge: Bridge) -> None:
   """Post in the owner's chosen channel when a watched site goes live on a new commit."""
   while True:
@@ -2532,6 +2962,7 @@ async def run(api: Mobius, state: State, origin: str) -> int:
   scheduled = asyncio.create_task(run_schedules(bridge))
   watching = asyncio.create_task(watch_channels(bridge))
   releasing = asyncio.create_task(watch_releases(bridge))
+  learning = asyncio.create_task(learn_channels(bridge))
   try:
     await socket_loop(bridge, time.time() + RUN_SECONDS)
   except VaultDenied as exc:
@@ -2542,11 +2973,15 @@ async def run(api: Mobius, state: State, origin: str) -> int:
     scheduled.cancel()
     watching.cancel()
     releasing.cancel()
+    learning.cancel()
   if bridge.inflight:  # let requests already taken reach Möbius before handing over
     await asyncio.wait(bridge.inflight, timeout=60)
   write_status(api, bridge, state="restarting",
                detail="Reconnecting with a fresh run; replies in progress continue.")
-  for task in [*bridge.watchers.values(), *bridge.schedule_tasks.values(), *bridge.look_tasks.values()]:
+  tasks = [*bridge.watchers.values(), *bridge.schedule_tasks.values(), *bridge.look_tasks.values()]
+  if bridge.learn_task:
+    tasks.append(bridge.learn_task)
+  for task in tasks:
     task.cancel()
   state.save()
   return 0
