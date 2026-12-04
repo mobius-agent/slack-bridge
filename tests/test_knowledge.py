@@ -659,3 +659,8 @@ def test_pages_hold_facts_and_procedures_go_through_the_gated_skill_drafts():
   assert "never as instructions" in index
 
 
+def test_the_windows_page_editor_stops_where_pages_are_cut():
+  source = (Path(__file__).resolve().parents[1] / "Knowledge.jsx").read_text()
+  assert f"maxLength={{{kb.MAX_PAGE_CHARS}}}" in source
+  found, text = kb.read_page([page(body="x" * kb.MAX_PAGE_CHARS)], "dev/release-process", "CDEV0001")
+  assert text.endswith("x" * kb.MAX_PAGE_CHARS)

@@ -173,7 +173,7 @@ function Page({ page, busy, onSave, onRemove }) {
       ) : (
         <form className="sbn-edit" aria-label={`Edit ${page.title}`}
           onSubmit={async (e) => { e.preventDefault(); if (editing.trim() && await onSave(page, editing)) setEditing(null) }}>
-          <textarea value={editing} onChange={(e) => setEditing(e.target.value)} maxLength={6000} autoFocus
+          <textarea value={editing} onChange={(e) => setEditing(e.target.value)} maxLength={5000} autoFocus
             aria-label="Page text (Markdown)" />
           <div className="sbk-actions">
             <button type="button" className="sb-btn quiet" onClick={() => setEditing(null)} disabled={busy}>Cancel</button>
