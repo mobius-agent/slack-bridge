@@ -532,13 +532,25 @@ class Bridge:
 
   async def post(self, channel: str, thread_ts: str, markdown: str) -> None:
     for part in core.split_markdown(markdown) or ["(empty reply)"]:
-      message = {
-        "channel": channel, "text": core.fallback_text(part),
-        "blocks": [{"type": "markdown", "text": part}], "unfurl_links": False,
-      }
-      if thread_ts:  # none for a scheduled post: it starts its own message
-        message["thread_ts"] = thread_ts
-      await self.slack("chat.postMessage", message, as_json=True)
+      messages = core.message_blocks(part)
+      if not any(b["type"] == "table" for blocks, _ in messages for b in blocks):
+        messages = [([{"type": "markdown", "text": part}], "")]
+      for blocks, source in messages:
+        message = {
+          "channel": channel, "text": core.fallback_text(source or part),
+          "blocks": blocks, "unfurl_links": False,
+        }
+        if thread_ts:  # none for a scheduled post: it starts its own message
+          message["thread_ts"] = thread_ts
+        try:
+          await self.slack("chat.postMessage", message, as_json=True)
+        except SlackError as exc:
+          if not source or "ratelimited" in str(exc):
+            raise
+          # Slack refused a table block: that message as Markdown instead.
+          self.state.log(where=channel, outcome="table post refused", detail=str(exc)[:200])
+          message["blocks"] = [{"type": "markdown", "text": source}]
+          await self.slack("chat.postMessage", message, as_json=True)
 
   async def post_files(self, thread: dict, files) -> None:
     """Upload the files an answer delivered into its thread, after its text.
