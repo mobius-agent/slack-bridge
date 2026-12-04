@@ -393,7 +393,7 @@ def test_a_quiet_month_moves_the_bookmark_to_now_without_starting_a_chat(tmp_pat
   assert not [p for m, p, _ in api.mobius if p == "/api/app-chats/start"]
   entry = b.state.data["learn"]["CDEV0001"]
   assert entry["last"]["outcome"] == "nothing new" and entry["more"] is False
-  assert float(entry["read_from"]) > time.time() - 120
+  assert abs(float(entry["read_from"]) - kb.read_until(time.time())) < 120  # up to a day ago
 
 
 def test_switching_learning_off_forgets_the_bookmark(tmp_path):
@@ -406,7 +406,7 @@ def test_switching_learning_off_forgets_the_bookmark(tmp_path):
 
 
 def pending_draft(tmp_path, api):
-  first = recent(3600)
+  first = recent(2 * 86400)
   api.history = [{"ts": first, "user": "UANA", "text": "how we deploy"}]
   b = learner(tmp_path, api)
   answer_learning(api, b, LEARNED % (first, first))
@@ -444,8 +444,8 @@ def test_a_full_person_adds_it_in_slack_and_a_dismissed_one_is_not_suggested_aga
   assert "skills/shared/deploying-to-staging-2.md" in api.files
 
   # A second draft, dismissed, is listed to the next learning chat as dismissed.
-  b.state.data["learn"]["CDEV0001"].update(last_run=0, more=False, read_from=recent(120))
-  api.history.append({"ts": recent(60), "user": "UANA", "text": "and reviews"})
+  b.state.data["learn"]["CDEV0001"].update(last_run=0, more=False, read_from=recent(1.5 * 86400))
+  api.history.append({"ts": recent(1.2 * 86400), "user": "UANA", "text": "and reviews"})
   answer_learning(api, b, LEARNED.replace("Deploying to staging", "Asking for reviews") % ("1.0", "1.0"))
   other = next(d for d in b.state.data["drafts"].values() if d["title"] == "Asking for reviews")
   item = b.state.data["suggestions"][other["suggestion"]]
@@ -567,5 +567,25 @@ def test_a_lost_answer_while_noting_a_chat_never_fails_the_chat(tmp_path):
                                      core.LIMITED, channel="CDEV0001", internal=True))
   assert started["chat_id"]
   assert list(b.state.data["chat_channels"].values()) == [noted("CDEV0001")]  # written again with the next
+
+
+def test_a_run_reads_only_up_to_a_day_ago_so_threads_can_finish():
+  now = NOW
+  assert kb.read_until(now) == now - kb.SETTLE_SECONDS
+  assert float(kb.window(f"{now - 3 * 86400:.6f}", now)) == now - kb.SETTLE_SECONDS
+  assert float(kb.window(f"{now - 30 * 86400:.6f}", now)) == now - 23 * 86400
+
+
+def test_this_mornings_messages_wait_for_the_next_run(tmp_path):
+  api = LearningApi(history=[{"ts": recent(2 * 3600), "user": "UANA", "text": "fresh thread", "reply_count": 3}])
+  b = learner(tmp_path, api)
+
+  async def flow():
+    await b.tick_learning(now=time.time())
+    await asyncio.wait_for(b.learn_task, 3)
+  asyncio.run(flow())
+  assert not [p for m, p, _ in api.mobius if p == "/api/app-chats/start"]
+  history = [p for m, p in api.calls if m == "conversations.history"]
+  assert all(float(h["latest"]) <= kb.read_until(time.time()) + 1 for h in history)
 
 

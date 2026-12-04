@@ -2614,9 +2614,10 @@ class Bridge:
     if decisions is None:
       raise ScheduleProblem("Möbius couldn't read who may use the bot.")
     now = time.time()
+    until = kb.read_until(now)
     end = float(entry.get("read_from") or now - kb.BACKFILL_SECONDS)
     taken, more_here = [], False
-    while not taken and end < now - 60:  # a quiet stretch is passed over in the same run
+    while not taken and end < until - 60:  # a quiet stretch is passed over in the same run
       start, end = end, float(kb.window(f"{end:.6f}", now))
       messages, cursor = [], ""
       for _ in range(kb.FETCH_PAGES):
@@ -2632,7 +2633,7 @@ class Bridge:
       usable = await self.readable(kb.learnable(messages, self.bot_user), decisions)
       taken, more_here = kb.chunk(usable)
     upto = taken[-1]["ts"] if more_here else f"{end:.6f}"
-    more = more_here or end < now - 60
+    more = more_here or end < until - 60
     if not taken:
       return {"upto": upto, "more": more}
     lines, threads, used = [], 0, 0

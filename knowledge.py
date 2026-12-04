@@ -39,6 +39,7 @@ EVERY_SECONDS = 24 * 3600          # how often a channel learns after that
 NEXT_CHUNK_SECONDS = 2 * 60        # a channel with more to read goes on this soon
 RETRY_SECONDS = 3600               # after a failed run
 WINDOW_SECONDS = 7 * 86400         # one run reads at most this stretch of time
+SETTLE_SECONDS = 86400             # a run reads up to a day ago, so a thread has a day to finish
 FETCH_PAGES = 10                   # of 200 messages, within one window
 CHUNK_CHARS = 60_000               # the messages one run reads
 MAX_THREADS = 40                   # threads whose replies one run reads
@@ -278,13 +279,19 @@ def next_due(entries: dict, channels: list, now: float) -> str | None:
   return due[0]
 
 
+def read_until(now: float) -> float:
+  """The newest moment any run reads to: a day ago, so replies posted in a
+  thread after it started are there when the thread is read."""
+  return now - SETTLE_SECONDS
+
+
 def window(read_from: str, now: float) -> str:
   """The newest moment one run reads to."""
   try:
     start = float(read_from)
   except (TypeError, ValueError):
     start = now - BACKFILL_SECONDS
-  return f"{min(now, start + WINDOW_SECONDS):.6f}"
+  return f"{min(read_until(now), start + WINDOW_SECONDS):.6f}"
 
 
 def learnable(messages: list, bot_user: str) -> list:

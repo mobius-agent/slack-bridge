@@ -103,8 +103,10 @@ Every channel the bot is in **learns** unless the owner switches it off under
 
 - **When.** Right after learning starts for a channel it reads back **30
   days**, a week at a time, passing quiet weeks over; after that, about once a
-  day. A failed run is tried again an hour later. Switching a channel off
-  forgets where it was, so switching it on again reads back 30 days again.
+  day. Each run reads only up to a day ago, so a thread has a day to finish
+  before it is read. A failed run is tried again an hour later. Switching a
+  channel off forgets where it was, so switching it on again reads back 30
+  days again.
 - **What.** Top-level messages and their thread replies from people who may
   use the bot, the same rule as reading along: guests, blocked people, people
   nobody allowed, other organisations and bots (the bot's own posts too) are
