@@ -154,18 +154,25 @@ Every channel the bot is in **learns** unless the owner switches it off under
 - **Learned skills.** When the messages show a repeatable way the team does
   something (deploy steps, how reviews are asked for), the learning chat
   drafts a shared skill, at most 2 a run, and it is added straight away, with
-  no card and nobody approving it, like an AI coworker writing its own
-  skills. It becomes an ordinary shared skill for everyone
+  no card, like an AI coworker writing its own skills
   (`skills/shared/<name>.md` with `added: automatically` and `learned_from`
   in its front matter, never over an existing file, and never twice when an
-  answer was lost), and the **Skills** card marks it **Added automatically**.
-  Because every chat follows it, the learning chat is told to draft only
-  clear procedures several people follow, never a request made of the bot
-  or anything that shares data, changes access or skips a check. The owner
-  can edit or delete it like any shared skill; its title stays remembered,
-  so a deleted one isn't learned again, even after learning is switched off
-  and on. Drafts suggested by earlier versions keep their **Add skill** and
-  **Dismiss** buttons until answered or they expire after 7 days.
+  answer was lost). Nobody has reviewed it, and anyone who can write in a
+  channel learning reads (Limited people and allowed people from other
+  organisations included) can shape it, so until the owner keeps it only
+  confined chats get it: Limited chats and reading along, where Möbius limits
+  what a chat can do whatever it is told. Their index lists it apart, as
+  learned from its channel and not reviewed, never as the owner's. Full
+  chats, and the Full chats of approved tasks and tickets, never see it. The
+  **Skills** page marks it **Learned · not reviewed**; **Keep** removes the
+  `added` line, and from then on it is an ordinary shared skill for everyone.
+  Editing it keeps it unreviewed. The learning chat is also told to draft
+  only clear procedures several people follow, never a request made of the
+  bot or anything that shares data, changes access or skips a check. A
+  deleted one stays remembered by title, so learning is told not to draft it
+  again (for the newest 50 learned skills of each channel; an older title can
+  come back). Drafts suggested by earlier versions keep their **Add skill**
+  and **Dismiss** buttons until answered or they expire after 7 days.
 
 Learning runs on the owner's AI plan: one run per channel a day when there is
 something new, plus a few to read back the first 30 days.

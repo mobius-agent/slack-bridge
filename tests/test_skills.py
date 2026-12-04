@@ -28,6 +28,18 @@ for: full
 ---
 Production releases go through deploy script on the prod host.
 """
+# What learning writes for a skill nobody has reviewed yet.
+LEARNED = """---
+title: Deploying to staging
+when: Someone asks to deploy
+for: everyone
+learned_from: #dev
+added: automatically
+---
+Merge to main, then run the staging job.
+"""
+# The same skill once the owner pressed Keep: the window drops the "added" line.
+KEPT = LEARNED.replace("added: automatically\n", "")
 
 
 def skills_bridge(tmp_path, shared=None, access=None):
@@ -75,6 +87,7 @@ def test_a_shared_skill_file_reads_its_front_matter_and_instructions():
   skill = core.parse_shared_skill("kanban-tickets.md", KANBAN)
   assert skill == {"name": "kanban-tickets", "title": "Kanban tickets",
                    "when": "Creating or changing Kanban cards", "for": "everyone",
+                   "reviewed": True, "learned_from": "",
                    "body": "Put tickets on the Team board and start every title with a verb."}
 
 
@@ -183,6 +196,78 @@ def test_every_new_chat_gets_the_shared_skills_its_level_may_see(tmp_path):
   assert "deploy script" not in full["system_prompt"] + limited["system_prompt"]
   # Read once and reused for a minute, not once per chat.
   assert len([p for m, p, _ in api.mobius if "/apps-list/" in p and "/skills/" in p]) == 1
+
+
+
+def test_a_learned_skill_nobody_kept_reaches_only_confined_chats_and_says_so(tmp_path):
+  api, b = skills_bridge(tmp_path, shared={"kanban.md": KANBAN, "deploy.md": LEARNED},
+                         access=[{"id": "UANA", "name": "Ana", "level": "full"},
+                                 {"id": "UBEN", "name": "Ben", "level": "limited"}])
+  api.users["UBEN"] = {"id": "UBEN", "team_id": "T1", "profile": {"display_name": "ben"}}
+
+  async def flow():
+    await b.on_event(ev(type="app_mention", user="UANA", text=f"<@{BOT}> hi", ts="1.0", channel="CDEV"))
+    api.answer("chat-1", "Hi.")
+    await settle(b)
+    await b.on_event(ev(type="app_mention", user="UBEN", text=f"<@{BOT}> hi", ts="2.0", channel="CDEV"))
+    api.answer("chat-2", "Hi.")
+    await settle(b)
+
+  asyncio.run(flow())
+  full, limited = starts(api)
+  # A Full chat runs as the owner: it never sees words nobody reviewed.
+  assert "- kanban: Kanban tickets" in full["system_prompt"]
+  assert "Deploying to staging" not in full["system_prompt"] and "Learned skills" not in full["system_prompt"]
+  # A confined chat gets it, listed apart and never as the owner's.
+  shared_part, learned_part = limited["system_prompt"].split("Learned skills (")
+  assert "- kanban: Kanban tickets" in shared_part and "Deploying" not in shared_part
+  assert "- deploy: Deploying to staging (use when: Someone asks to deploy) [learned from #dev, not reviewed]" in learned_part
+  assert "not the owner's instructions" in learned_part
+  # So does a look, and the tool follows the same rule.
+  look = core.watch_system_prompt("#dev", [], shared=core.shared_skills_from([("deploy.md", LEARNED)]))
+  assert "[learned from #dev, not reviewed]" in look
+  storage = write_skills(tmp_path / "store", {"deploy.md": LEARNED})
+  found, text = core.read_shared_skill(storage, "deploy", full=True)
+  assert not found and "staging job" not in text
+  found, text = core.read_shared_skill(storage, "deploy", full=False)
+  assert found and "staging job" in text and "Learned from #dev; nobody has reviewed it" in text
+
+
+def test_a_kept_learned_skill_is_an_ordinary_shared_skill_for_every_chat():
+  kept = core.shared_skills_from([("deploy.md", KEPT)])
+  assert kept[0]["reviewed"] and kept[0]["learned_from"] == "#dev"
+  for level in (core.FULL, core.LIMITED, core.WATCHING):
+    assert [s["name"] for s in core.shared_skills_for(kept, level)] == ["deploy"]
+  text = core.shared_skills_text(kept)
+  assert "- deploy: Deploying to staging (use when: Someone asks to deploy)\n" in text
+  assert "not reviewed" not in text and "Learned skills" not in text
+  # What learning writes is read as not reviewed.
+  import knowledge as kb
+  auto = kb.learned_skill_markdown({"title": "Deploying", "body": "Run it.", "where": "#dev"}, auto=True)
+  assert core.parse_shared_skill("deploying.md", auto)["reviewed"] is False
+
+
+def test_an_approved_task_or_a_ticket_never_gets_a_learned_skill_nobody_kept(tmp_path):
+  from test_buttons import cards, click, read_along_ticket
+  api, b = read_along_ticket(tmp_path)
+
+  async def skills():
+    return core.shared_skills_from([("kanban.md", KANBAN), ("deploy.md", LEARNED)])
+  b.shared_skills = skills
+  [card] = cards(api)
+
+  async def flow():
+    await b.on_click(click(card))
+    api.answer("chat-1", "Created.")
+    await settle(b)
+    await b.run_approved({"id": "a1", "task": "Deploy it.", "channel": "CDEV", "thread_ts": "9.0",
+                          "where": "#dev", "person": {"id": "UANA", "name": "ana"}})
+  asyncio.run(flow())
+  ticket, approved = starts(api)
+  for start in (ticket, approved):
+    assert "- kanban: Kanban tickets" in start["system_prompt"]
+    assert "Deploying to staging" not in start["system_prompt"] and "Learned skills" not in start["system_prompt"]
+    assert "agent_access" not in start
 
 
 # Personal skills ----------------------------------------------------------------

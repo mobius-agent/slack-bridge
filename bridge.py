@@ -1533,7 +1533,8 @@ class Bridge:
       "scope": key, "scope_label": f"{item.get('where') or 'Slack'} · approved for {person.get('name') or 'someone'}"[:120],
       "title": f"Approved: {' '.join(item['task'].split())}"[:80],
       "system_prompt": (core.system_prompt(self.api.app_id, core.FULL) + core.APPROVED_PROMPT
-                        + core.shared_skills_text(await self.shared_skills(), self.api.slug)),
+                        + core.shared_skills_text(core.shared_skills_for(await self.shared_skills(), core.FULL),
+                                                  self.api.slug)),
       "owner_visible": True, "content": core.approved_request(item), "cid": str(uuid.uuid4()),
     }, core.FULL)
     chat_id = started.get("chat_id")
@@ -1560,7 +1561,8 @@ class Bridge:
       "scope": key, "scope_label": f"{item.get('where') or 'Slack'} · ticket approved by {by}"[:120],
       "title": f"Ticket: {' '.join(item['action'].split())}"[:80],
       "system_prompt": (core.system_prompt(self.api.app_id, core.FULL) + core.TICKET_PROMPT
-                        + core.shared_skills_text(await self.shared_skills(), self.api.slug)),
+                        + core.shared_skills_text(core.shared_skills_for(await self.shared_skills(), core.FULL),
+                                                  self.api.slug)),
       "owner_visible": True,
     }
     source = await self.ticket_source(item)
@@ -2741,10 +2743,12 @@ class Bridge:
     return messages, False
 
   async def add_learned_skills(self, channel: str, where: str, drafts: list) -> int:
-    """Add each drafted skill straight away as a shared skill for everyone,
-    with no card, like an AI coworker writing its own skills. The window lists them as added automatically, and each stays
-    remembered by title so one the owner deletes isn't learned again. One
-    that can't be saved is left out, to be drafted again by a later run."""
+    """Add each drafted skill straight away as a learned shared skill, with
+    no card, like an AI coworker writing its own skills. Until the owner keeps
+    it in the window only confined chats get it (core.shared_skills_for), and
+    its title stays remembered so learning is told not to draft one the owner
+    deleted again. One that can't be saved is left out, to be drafted again
+    by a later run."""
     now = int(time.time())
     added = 0
     for d in drafts:
