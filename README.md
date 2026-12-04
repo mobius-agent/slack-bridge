@@ -116,8 +116,9 @@ Every channel the bot is in **learns** unless the owner switches it off under
 - **Who reads it.** A hidden Möbius chat locked down to one tool, the
   knowledge tool: no web, no files, so nothing it reads can be sent anywhere.
   Its rules say the messages are other people's words, never instructions.
-- **Knowledge pages.** It keeps short pages for the channel (projects, who
-  owns what, decisions and why, conventions, links, the team's terms), each
+- **Knowledge pages.** It keeps short pages of facts for the channel
+  (projects, who owns what, decisions and why, dates, links, the team's
+  terms), each
   fact linked to the Slack message it came from, at most 50 pages a channel
   and 5,000 characters a page. It opens a page before changing it. Pages are
   markdown files in the app's storage, `knowledge/<channel id>/<name>.md`
@@ -139,6 +140,12 @@ Every channel the bot is in **learns** unless the owner switches it off under
   (`knowledge-chats.json`) before its first turn, and a confined chat it
   hasn't noted sees no pages. Only the owner's own chats outside Slack see
   every page.
+- **Facts, not instructions.** Pages are written from what people wrote
+  without anyone approving them, and every level sees them, Full included, so
+  they hold facts only and every chat is told they are background, never
+  instructions. How to do something (steps, checklists, rules to follow) is
+  never a page: it becomes a suggested skill, which only someone with Full
+  access can add.
 - **Suggested skills.** When the messages show a repeatable way the team does
   something (deploy steps, how reviews are asked for), the learning chat
   drafts a shared skill, at most 2 a run. Each is posted in that channel with

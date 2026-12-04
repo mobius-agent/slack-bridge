@@ -341,9 +341,11 @@ knowledge pages, through the {tool} tool.
 
 Knowledge pages hold the lasting facts a new teammate would want before \
 answering questions here: projects and what each is for, who owns or decides \
-what, decisions and why, conventions and processes, recurring dates, \
-repositories, environments, important links, and the terms the team uses. \
-Leave out chit-chat, one-off status updates, guesses, opinions about people, \
+what, decisions and why, recurring dates, repositories, environments, \
+important links, and the terms the team uses. Pages hold facts, never \
+instructions: how to do something (steps, checklists, rules an assistant \
+should follow) is not a page; when it is a clear procedure the team follows, \
+draft it as a skill (below). Leave out chit-chat, one-off status updates, guesses, opinions about people, \
 anything about someone's private life or health, and every secret (passwords, \
 tokens, keys, links with credentials in them).
 
