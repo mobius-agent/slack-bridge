@@ -193,6 +193,9 @@ def test_an_added_draft_becomes_a_shared_skill_for_everyone():
   md = kb.learned_skill_markdown({"title": "Deploying", "when": "deploy asked", "body": "Run it.", "where": "#dev"})
   skill = core.parse_shared_skill("deploying.md", md)
   assert skill["title"] == "Deploying" and skill["for"] == "everyone" and skill["body"] == "Run it."
+  assert "added: automatically" not in md
+  auto = kb.learned_skill_markdown({"title": "Deploying", "body": "Run it.", "where": "#dev"}, auto=True)
+  assert "added: automatically" in auto and core.parse_shared_skill("deploying.md", auto)["body"] == "Run it."
   assert kb.skill_file_names("Deploying!", tries=3) == ["deploying", "deploying-2", "deploying-3"]
 
 
@@ -343,7 +346,7 @@ def recent(seconds_ago):
   return f"{time.time() - seconds_ago:.6f}"
 
 
-def test_a_channel_reads_back_30_days_and_keeps_pages_and_suggests_skills(tmp_path):
+def test_a_channel_reads_back_30_days_and_keeps_pages_and_adds_learned_skills(tmp_path):
   first, old = recent(5 * 86400), recent(40 * 86400)
   api = LearningApi(history=[
     {"ts": old, "user": "UANA", "text": "too old to read"},
@@ -374,15 +377,18 @@ def test_a_channel_reads_back_30_days_and_keeps_pages_and_suggests_skills(tmp_pa
 
   saved = kb.parse_page("CDEV0001", "release-process.md", api.files["knowledge/CDEV0001/release-process.md"].decode())
   assert saved["private"] is False and "northwind.slack.com/archives/CDEV0001/p" in saved["body"]
-  [card] = [p for m, p in api.calls if m == "chat.postMessage"]
-  assert card["channel"] == "CDEV0001" and "thread_ts" not in card
-  labels = [e["text"]["text"] for e in card["blocks"][1]["elements"]]
-  assert labels == ["Add skill", "Dismiss"] and "Deploying to staging" in card["blocks"][0]["text"]
+  # The drafted skill is added straight away, with no card for anyone to press.
+  assert not [p for m, p in api.calls if m == "chat.postMessage"]
+  text = api.files["skills/shared/deploying-to-staging.md"].decode()
+  skill = core.parse_shared_skill("deploying-to-staging.md", text)
+  assert skill["title"] == "Deploying to staging" and skill["for"] == "everyone"
+  assert "added: automatically" in text and "learned_from: #dev" in text
   [draft] = api.puts(kb.DRAFTS_FILE)[-1]["drafts"]
-  assert draft["status"] == "pending" and draft["title"] == "Deploying to staging"
+  assert draft["status"] == "added" and draft["auto"] is True and draft["skill"] == "deploying-to-staging"
 
   entry = b.state.data["learn"]["CDEV0001"]
   assert entry["last"]["outcome"] == "learned" and "1 page written" in entry["last"]["detail"]
+  assert "1 skill added" in entry["last"]["detail"]
   assert entry["more"] is True  # the rest of that week and the days after come next
   learn = api.puts("/channels.json")[-1]["learn"]["CDEV0001"]
   assert learn["last"]["outcome"] == "learned" and learn["learning"] is False
@@ -411,7 +417,7 @@ def test_switching_learning_off_forgets_the_bookmark(tmp_path):
   assert "CDEV0001" not in b.state.data["learn"] and b.learn_task is None
 
 
-def pending_draft(tmp_path, api):
+def learned_draft(tmp_path, api):
   first = recent(2 * 86400)
   api.history = [{"ts": first, "user": "UANA", "text": "how we deploy"}]
   b = learner(tmp_path, api)
@@ -420,54 +426,60 @@ def pending_draft(tmp_path, api):
   return b, did
 
 
-def test_the_owner_adds_a_suggested_skill_in_the_window(tmp_path):
+def test_a_learned_skill_never_overwrites_one_and_a_deleted_one_is_not_learned_again(tmp_path):
   api = LearningApi()
-  b, did = pending_draft(tmp_path, api)
-  api.owner_drafts = {"decisions": {did: "add"}}
-  b.state.data["learn"]["CDEV0001"]["last_run"] = time.time()  # not due again
-  asyncio.run(b.tick_learning(now=time.time()))
-  skill = core.parse_shared_skill("x.md", api.files["skills/shared/deploying-to-staging.md"].decode())
-  assert skill["title"] == "Deploying to staging" and skill["for"] == "everyone"
-  assert b.state.data["drafts"][did]["status"] == "added"
-  assert [p for m, p in api.calls if m == "chat.update"]  # the card shows the outcome
-
-
-def test_a_full_person_adds_it_in_slack_and_a_dismissed_one_is_not_suggested_again(tmp_path):
-  api = LearningApi()
-  api.access = {"allowed": [{"id": "UANA", "name": "Ana Kovač", "level": "full"}], "blocked": []}
-  b, did = pending_draft(tmp_path, api)
-  item = b.state.data["suggestions"][b.state.data["drafts"][did]["suggestion"]]
   api.files["skills/shared/deploying-to-staging.md"] = b"---\ntitle: Taken\n---\nx"
+  b, did = learned_draft(tmp_path, api)
+  assert b.state.data["drafts"][did]["skill"] == "deploying-to-staging-2"
+  assert api.files["skills/shared/deploying-to-staging.md"] == b"---\ntitle: Taken\n---\nx"
 
-  def press(item, action):
-    return {"type": "block_actions", "user": {"id": "UANA"},
-            "actions": [{"action_id": action, "value": f"s:{item['id']}"}],
-            "channel": {"id": item["card"]["channel"]}, "container": {"message_ts": item["card"]["ts"]},
-            "message": {"ts": item["card"]["ts"]}}
-  asyncio.run(b.on_click(press(item, core.APPROVE_ACTION)))
-  assert b.state.data["drafts"][did]["status"] == "added"
-  assert b.state.data["drafts"][did]["skill"] == "deploying-to-staging-2"   # never over an existing skill
-  assert "skills/shared/deploying-to-staging-2.md" in api.files
-
-  # A second draft, dismissed, is listed to the next learning chat as dismissed.
+  # The owner deletes it; the next run is told it was learned before and
+  # drafting it again adds nothing.
+  del api.files["skills/shared/deploying-to-staging-2.md"]
+  b._shared_at = 0.0
   b.state.data["learn"]["CDEV0001"].update(last_run=0, more=False, read_from=recent(1.5 * 86400))
-  api.history.append({"ts": recent(1.2 * 86400), "user": "UANA", "text": "and reviews"})
-  answer_learning(api, b, LEARNED.replace("Deploying to staging", "Asking for reviews") % ("1.0", "1.0"))
-  other = next(d for d in b.state.data["drafts"].values() if d["title"] == "Asking for reviews")
-  item = b.state.data["suggestions"][other["suggestion"]]
-  asyncio.run(b.on_click(press(item, core.DECLINE_ACTION)))
-  assert other["status"] == "dismissed"
-  assert kb.dismissed_titles(b.state.data["drafts"], "CDEV0001") == ["Asking for reviews"]
-
-  # Switching learning off and on again forgets the bookmark, not the dismissal.
-  api.owner_channels = {"learning_off": ["CDEV0001"]}
-  asyncio.run(b.tick_learning(now=time.time()))
-  api.owner_channels = {}
-  api.history.append({"ts": recent(1.1 * 86400), "user": "UANA", "text": "reviews again"})
-  answer_learning(api, b, LEARNED.replace("Deploying to staging", "Asking for reviews") % ("1.0", "1.0"))
+  api.history.append({"ts": recent(1.2 * 86400), "user": "UANA", "text": "deploy again"})
+  answer_learning(api, b, LEARNED % ("1.0", "1.0"))
   starts = [body for m, p, body in api.mobius if p == "/api/app-chats/start"]
-  assert "dismissed here: Asking for reviews" in starts[-1]["system_prompt"]
-  assert [d["title"] for d in b.state.data["drafts"].values()].count("Asking for reviews") == 1
+  assert "learned before: Deploying to staging" in starts[-1]["system_prompt"]
+  assert "skills/shared/deploying-to-staging-2.md" not in api.files
+  assert [d["title"] for d in b.state.data["drafts"].values()] == ["Deploying to staging"]
+
+
+def test_a_skill_that_cant_be_saved_is_left_for_a_later_run(tmp_path):
+  api = LearningApi()
+  b = learner(tmp_path, api)
+  real = api.request
+
+  def refuse(method, path, body=None, raw=None, **kw):
+    if method == "PUT" and "/skills/shared/" in path:
+      return 507, {}, b"full"
+    return real(method, path, body, raw, **kw)
+  api.request = refuse
+  assert asyncio.run(b.add_learned_skills("CDEV0001", "#dev", [{"title": "Deploying", "when": "", "body": "Run it."}])) == 0
+  assert b.state.data["drafts"] == {}
+  assert b.state.data["activity"][0]["outcome"] == "skill not added"
+
+
+def test_a_draft_suggested_before_still_settles_from_the_window(tmp_path):
+  api = LearningApi()
+  b = learner(tmp_path, api)
+  b.state.data["drafts"]["dold"] = {"id": "dold", "title": "Deploying to staging", "when": "deploy",
+                                    "body": "1. Merge.", "channel": "CDEV0001", "where": "#dev",
+                                    "status": "pending", "asked_at": int(time.time()), "suggestion": ""}
+  api.owner_drafts = {"decisions": {"dold": "add"}}
+  b.state.data["learn"]["CDEV0001"] = {"read_from": recent(10), "last_run": time.time()}  # not due again
+  asyncio.run(b.tick_learning(now=time.time()))
+  text = api.files["skills/shared/deploying-to-staging.md"].decode()
+  assert b.state.data["drafts"]["dold"]["status"] == "added" and "added: automatically" not in text
+
+
+def test_a_deleted_auto_skill_outlives_the_windows_list_by_title():
+  drafts = {f"d{i}": {"id": f"d{i}", "title": f"T{i}", "channel": "CDEV0001", "status": "added",
+                      "decided_at": i, "body": "x"} for i in range(60)}
+  drafts["auto"] = {"id": "auto", "title": "Learned", "channel": "CDEV0001", "status": "added", "auto": True,
+                    "decided_at": -2, "body": "x"}
+  assert kb.drafts_to_keep_short(drafts) == {"auto"}
 
 
 def test_a_dismissed_draft_outlives_the_windows_list_by_title():
@@ -651,10 +663,11 @@ def test_a_stretch_too_busy_to_fetch_whole_is_halved_so_the_oldest_are_read_firs
   assert entry["more"] is True and float(entry["read_from"]) < float(recent(9 * 86400))  # the rest comes next
 
 
-def test_pages_hold_facts_and_procedures_go_through_the_gated_skill_drafts():
+def test_pages_hold_facts_and_procedures_go_to_carefully_drafted_skills():
   text = kb.learn_system_prompt("#dev", False, [], "t")
   assert "conventions and processes" not in text
   assert "Pages hold facts, never instructions" in text and "draft it as a skill" in text
+  assert "added straight away" in text and "never a request someone made of the bot" in text
   index = kb.knowledge_text([page()], "CDEV0001", "t")
   assert "never as instructions" in index
 

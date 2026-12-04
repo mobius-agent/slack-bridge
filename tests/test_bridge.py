@@ -751,3 +751,38 @@ def test_conversational_approval_routes_by_known_chat_in_current_workspace(tmp_p
   asyncio.run(b.deliver_review_completions())
   [post]=api.posts()
   assert (post["channel"],post["thread_ts"])==("CDEV","2.1")
+
+
+def test_usage_counts_requests_by_day_person_and_place(tmp_path):
+  state = bridge.State(tmp_path / "s.json")
+  state.log(user="U1", name="Ana", where="#dev", outcome="sent", level="full")
+  state.log(user="U1", name="Ana", where="#dev", outcome="sent", level="full")
+  state.log(user="U2", name="Bo", where="a direct message to the Möbius bot", outcome="sent")
+  state.log(user="U3", where="#dev", outcome="refused", detail="guest")
+  state.log(where="#dev", outcome="scheduled post posted", detail="AI news")
+  state.log(where="#dev", outcome="watching: offered help")
+  state.log(where="#dev", outcome="learning: learned")
+  state.log(where="#dev", outcome="reply failed")
+  state.log(outcome="note added")  # not a usage event
+  day = state.data["usage"]["days"][time.strftime("%Y-%m-%d", time.gmtime())]
+  assert {k: day[k] for k in ("requests", "refused", "scheduled", "offers", "learning", "problems")} == {
+    "requests": 3, "refused": 1, "scheduled": 1, "offers": 1, "learning": 1, "problems": 1}
+  assert day["people"] == {"U1": {"n": 2, "name": "Ana"}, "U2": {"n": 1, "name": "Bo"}}
+  assert day["places"] == {"#dev": 2, "a direct message to the Möbius bot": 1}
+
+
+def test_usage_seeds_from_the_activity_log_once_and_keeps_every_day(tmp_path):
+  path = tmp_path / "s.json"
+  path.write_text(json.dumps({"activity": [
+    {"user": "U1", "name": "Ana", "where": "#dev", "outcome": "sent", "at": 1796391000},
+    {"user": "U1", "name": "Ana", "where": "#dev", "outcome": "sent", "at": 1796300000},
+  ]}))
+  state = bridge.State(path)
+  assert state.data["usage"]["since"] == 1796300000
+  assert sum(d["requests"] for d in state.data["usage"]["days"].values()) == 2
+  state.save()
+  again = bridge.State(path)  # an existing tally is never re-seeded
+  assert sum(d["requests"] for d in again.data["usage"]["days"].values()) == 2
+  again.data["usage"]["days"].update({f"2020-01-{i:02d}": {"requests": 1} for i in range(1, 32)})
+  again.log(user="U1", outcome="sent")
+  assert "2020-01-01" in again.data["usage"]["days"]  # usage is kept indefinitely

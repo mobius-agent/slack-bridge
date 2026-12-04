@@ -150,18 +150,22 @@ Every channel the bot is in **learns** unless the owner switches it off under
   without anyone approving them, and every level sees them, Full included, so
   they hold facts only and every chat is told they are background, never
   instructions. How to do something (steps, checklists, rules to follow) is
-  never a page: it becomes a suggested skill, which only someone with Full
-  access can add.
-- **Suggested skills.** When the messages show a repeatable way the team does
+  never a page: it becomes a learned skill (below).
+- **Learned skills.** When the messages show a repeatable way the team does
   something (deploy steps, how reviews are asked for), the learning chat
-  drafts a shared skill, at most 2 a run. Each is posted in that channel with
-  **Add skill** and **Dismiss** buttons that only people with Full access can
-  press, and listed under **Skills → Suggested from your channels** for the
-  owner. Whichever is used first decides it. Added, it becomes an ordinary
-  shared skill for everyone (`skills/shared/<name>.md`, never over an
-  existing file, and never twice when an answer was lost); dismissed, its
-  title is given to later runs so it isn't suggested again, even after
-  learning is switched off and on. Unanswered, it expires after 7 days.
+  drafts a shared skill, at most 2 a run, and it is added straight away, with
+  no card and nobody approving it, like an AI coworker writing its own
+  skills. It becomes an ordinary shared skill for everyone
+  (`skills/shared/<name>.md` with `added: automatically` and `learned_from`
+  in its front matter, never over an existing file, and never twice when an
+  answer was lost), and the **Skills** card marks it **Added automatically**.
+  Because every chat follows it, the learning chat is told to draft only
+  clear procedures several people follow, never a request made of the bot
+  or anything that shares data, changes access or skips a check. The owner
+  can edit or delete it like any shared skill; its title stays remembered,
+  so a deleted one isn't learned again, even after learning is switched off
+  and on. Drafts suggested by earlier versions keep their **Add skill** and
+  **Dismiss** buttons until answered or they expire after 7 days.
 
 Learning runs on the owner's AI plan: one run per channel a day when there is
 something new, plus a few to read back the first 30 days.
@@ -270,7 +274,7 @@ the date and its previous post.
 
 - **Web only by default.** A scheduled run can only search the web and open
   public pages, whoever set it up, because nobody reads it before it posts. The
-  owner can give one schedule full access under **Scheduled posts** (it then
+  owner can give one schedule full access under **Scheduled tasks** (it then
   runs as the owner), and take it back.
 - **Stopping.** Pause or Delete in the window, or ask the bot in Slack. Only
   the person who set a schedule up, or someone with Full access, can stop it
@@ -299,6 +303,22 @@ endpoint names its GitHub repo (`source_repo`). A commit that was live before
 release. The bot must be in the channel;
 until it is, the Channels tab shows the problem and the post is retried. A
 watch with `"paused": true` is skipped.
+
+## The window
+
+A pinned header shows the app and whether it's connected. On wide windows a
+side menu (Home, Channels, Scheduled tasks, Skills, Knowledge, Team, Usage,
+Logs, with Settings at its foot) and the page scroll on their own; below 980px
+the menu becomes one bar of icons under the header, with Settings in it. Home
+keeps the connection and **Waiting for your OK**; the Slack tokens and Slack app
+setup are under Settings.
+
+**Usage** counts what the bridge logs, by UTC day: requests people sent the
+bot (with who sent them and where), scheduled posts, offers made while reading
+along, learning runs, people turned away and problems. The job keeps these
+daily counts in its state for good (the activity on Logs keeps only the latest
+few) and publishes them in `status.json`; the first run after an update seeds
+them from that activity and the page says since when it has counted.
 
 ## Requirements
 

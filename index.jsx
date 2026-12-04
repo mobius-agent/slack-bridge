@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  CheckCircleFilled, Copy, ExclamationMarkCircle, Key, Reload, Chat, Calendar,
+  Analytics, BookOpen, CheckCircleFilled, Copy, ExclamationMarkCircle, Key, Reload, Chat, Chats, Calendar, History, Home, Lightbulb, Members, Settings,
 } from '@openai/apps-sdk-ui/components/Icon'
 import { People, PEOPLE_CSS, usePeople } from './People.jsx'
 import { SlackApp, SLACK_APP_CSS } from './SlackApp.jsx'
@@ -8,6 +8,7 @@ import { Channels, CHANNELS_CSS, useChannels } from './Channels.jsx'
 import { Approvals, APPROVALS_CSS, useApprovals } from './Approvals.jsx'
 import { Skills, SKILLS_CSS, useDrafts, useSharedSkills } from './Skills.jsx'
 import { Knowledge, KNOWLEDGE_CSS, useKnowledge } from './Knowledge.jsx'
+import { Usage, USAGE_CSS } from './Usage.jsx'
 
 const BOT_KEY = 'slack-bot-token'
 const APP_KEY = 'slack-app-token'
@@ -49,6 +50,22 @@ const LAST_RUN = {
   stopped: 'Stopped before posting', waiting: 'Waiting',
 }
 
+// The window's pages, in menu order. The menu follows Contribute's: a side
+// menu on wide windows with Settings at its foot, and below 980px a header
+// with Settings plus one segmented bar of views.
+const PAGES = [
+  { id: 'home', label: 'Home', Icon: Home },
+  { id: 'channels', label: 'Channels', Icon: Chats },
+  { id: 'scheduled', label: 'Scheduled tasks', Icon: Calendar },
+  { id: 'skills', label: 'Skills', Icon: Lightbulb },
+  { id: 'knowledge', label: 'Knowledge', Icon: BookOpen },
+  { id: 'team', label: 'Team', Icon: Members },
+  { id: 'usage', label: 'Usage', Icon: Analytics },
+  { id: 'logs', label: 'Logs', Icon: History },
+]
+const PAGE_TITLES = { settings: 'Settings' }
+for (const p of PAGES) PAGE_TITLES[p.id] = p.label
+
 const STATES = {
   connected: { tone: 'ok', title: 'Connected to Slack' },
   connecting: { tone: 'busy', title: 'Connecting to Slack…' },
@@ -62,9 +79,89 @@ const STATES = {
 
 const CSS = `
   * { box-sizing: border-box; }
-  .sb-root { min-height: 100%; background: var(--bg); color: var(--text); font-family: var(--font);
-    padding: 24px 16px 48px; }
-  .sb-wrap { max-width: 640px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+  .sb-root { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); color: var(--text); font-family: var(--font);
+    --sb-control: 44px; --sb-meta: 14px; --sb-body: 16px;
+    --sb-edge: color-mix(in srgb, var(--text) 32%, var(--border));
+    --sb-you-text: color-mix(in srgb, var(--accent) 65%, var(--text)); }
+  .sb-header { position: relative; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: max(14px, env(safe-area-inset-top)) 36px 14px; }
+  .sb-header::after { content: ''; position: absolute; left: 44px; right: 44px; bottom: 0; height: 1px; background: var(--border); }
+  .sb-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .sb-brand img, .sb-brand-fallback { width: 34px; height: 34px; border-radius: 9px; flex: none; object-fit: cover; }
+  .sb-brand-fallback { display: flex; align-items: center; justify-content: center; font-weight: 700;
+    background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-text, var(--accent)); }
+  .sb-brand-name { margin: 0; font-size: var(--sb-body); font-weight: 650; letter-spacing: -.015em; white-space: nowrap; }
+  .sb-toolbar { display: flex; align-items: center; gap: 8px; }
+  .sb-conn { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: var(--sb-meta); white-space: nowrap; }
+  .sb-conn strong { color: var(--text); font-weight: 600; }
+  .sb-conn-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--sb-tone); flex: none; }
+  .sb-head-settings { display: none; min-height: var(--sb-control); padding: 0 10px; border: 0; border-radius: 10px;
+    background: none; color: var(--muted); font: 600 var(--sb-meta) var(--font); cursor: pointer; align-items: center; gap: 6px; }
+  .sb-head-settings[aria-current="page"] { color: var(--accent-text, var(--accent)); background: var(--accent-dim, var(--surface-2)); }
+  .sb-head-settings:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  /* Pinned header; the side menu and the page scroll independently under it. */
+  .sb-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 232px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr); gap: 28px; padding-left: 44px; }
+  .sb-main { min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 22px 44px 48px 0; }
+  .sb-rail { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: 22px 2px 20px; }
+  .sb-rail-views { display: flex; flex-direction: column; gap: 2px; }
+  .sb-rail-item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: var(--sb-control); padding: 6px 10px;
+    border: 0; border-radius: 10px; background: none; color: var(--text); font: 500 var(--sb-body) var(--font);
+    text-align: left; cursor: pointer; }
+  @media (hover: hover) { .sb-rail-item:hover { background: var(--surface-2); } }
+  .sb-rail-item[aria-current] { background: var(--accent-dim, var(--surface-2)); color: var(--accent-text, var(--accent)); font-weight: 600; }
+  .sb-rail-item svg { color: var(--muted); flex: none; }
+  .sb-rail-item[aria-current] svg { color: var(--accent-text, var(--accent)); }
+  .sb-rail-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .sb-rail-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sb-rail-total { flex: none; padding-right: 7px; color: var(--muted); font: 500 var(--sb-meta)/22px var(--font);
+    font-variant-numeric: tabular-nums; }
+  .sb-rail-count { flex: none; min-width: 22px; padding: 0 7px; border-radius: 999px; text-align: center;
+    background: var(--accent-dim, var(--surface-2)); color: var(--sb-you-text); font: 600 var(--sb-meta)/22px var(--font); }
+  .sb-rail-foot { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--border); }
+  .sb-seg-bar { display: none; position: sticky; top: 0; z-index: 5; margin: 0 0 10px; padding: 8px 0 6px;
+    background: var(--bg); container: sb-views / inline-size; }
+  .sb-seg { display: flex; flex-wrap: wrap; gap: 2px; padding: 3px; border: 1px solid var(--sb-edge);
+    border-radius: 12px; background: var(--surface); }
+  .sb-seg button { flex: 1 1 0; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    min-height: var(--sb-control); padding: 0 4px; border: 0; border-radius: 10px; background: none; color: var(--muted);
+    font: 600 var(--sb-meta) var(--font); white-space: nowrap; cursor: pointer; position: relative; }
+  .sb-seg button[aria-pressed="true"] { background: var(--accent-dim, var(--surface-2)); color: var(--text);
+    box-shadow: inset 0 0 0 1px var(--accent); }
+  .sb-seg button[aria-pressed="true"] svg { color: var(--accent-text, var(--accent)); }
+  .sb-seg-badge { position: absolute; top: 4px; left: calc(50% + 6px); min-width: 18px; padding: 0 5px; border-radius: 999px;
+    background: var(--accent-fill, var(--accent)); color: var(--accent-fg, #fff); font: 700 11px/18px var(--font);
+    text-align: center; font-variant-numeric: tabular-nums; }
+  .sb-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  @media (max-width: 980px) {
+    .sb-layout { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0; }
+    .sb-main { padding: 0 18px 48px; }
+    .sb-rail { display: none; }
+    .sb-seg-bar { display: block; }
+    .sb-head-settings { display: inline-flex; }
+    .sb-header { padding: max(12px, env(safe-area-inset-top)) 18px 10px; }
+    .sb-header::after { left: 18px; right: 18px; }
+    .sb-page-head h1 { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+  }
+  @media (max-width: 680px) {
+    .sb-root { --sb-control: 38px; --sb-meta: 13px; --sb-body: 15px; }
+    .sb-seg button::after { content: ''; position: absolute; inset: -3px 0; }
+    .sb-head-settings { min-width: 44px; justify-content: center; }
+    .sb-head-settings-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+    .sb-conn-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+  }
+  .sb-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+  .sb-pill { min-height: 44px; padding: 0 16px; border: 0; border-radius: 10px; background: transparent;
+    color: var(--muted); font: inherit; font-size: 14.5px; font-weight: 500; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 8px; transition: background .15s, color .15s; }
+  @media (hover: hover) { .sb-pill:hover { color: var(--text); background: color-mix(in srgb, var(--surface-2) 60%, transparent); } }
+  .sb-pill[aria-current="page"], .sb-pill[aria-selected="true"] { background: var(--surface-2); color: var(--text); font-weight: 600; }
+  .sb-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .sb-pill-count { font-size: 12px; font-weight: 600; min-width: 22px; padding: 1px 7px; border-radius: 99px;
+    background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--muted); text-align: center; }
+  .sb-pill-count.alert { background: var(--accent-fill); color: var(--accent-fg); }
+  .sb-page-head h1 { font-size: 22px; margin: 4px 0 6px; font-weight: 650; }
+  .sb-wrap { max-width: 860px; display: flex; flex-direction: column; gap: 16px; }
   .sb-hero { display: flex; gap: 16px; align-items: center; padding: 20px; border-radius: 16px;
     background: var(--surface); border: 1px solid var(--border); }
   .sb-orb { width: 48px; height: 48px; border-radius: 50%; flex: none; position: relative;
@@ -127,7 +224,7 @@ const CSS = `
   .sb-small.danger { color: var(--danger-text); }
   .sb-small:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .sb-small:disabled { opacity: .5; cursor: default; }
-  @media (prefers-reduced-motion: reduce) { .sb-orb.busy::before { animation: none; opacity: .4; } }
+  @media (prefers-reduced-motion: reduce) { .sb-orb.busy::before { animation: none; opacity: .4; } .sb-pill { transition: none; } }
 `
 
 function api(token, path, options = {}) {
@@ -289,11 +386,15 @@ function Schedules({ state }) {
   )
 }
 
-export default function App({ token }) {
+export default function App({ token, appId }) {
   const [status, setStatus] = useState(null)
   const [keys, setKeys] = useState({})
   const [asking, setAsking] = useState(false)
   const [error, setError] = useState('')
+  const [page, setPage] = useState('home')
+  const [iconFailed, setIconFailed] = useState(false)
+  const mainRef = useRef(null)
+  const go = useCallback((id) => { setPage(id); mainRef.current?.scrollTo?.(0, 0) }, [])
   const people = usePeople()
   const reloadPeople = people.reload
   const schedules = useSchedules()
@@ -374,16 +475,26 @@ export default function App({ token }) {
   const keysReady = (KEY_REQUESTS.every((r) => keys[r.key] === 'granted' || imagesDeclined(keys[r.key]))
     || stateName === 'connected') && !imagesWaiting
   const activity = status?.activity || []
+  // The menu's numbers: Team's waiting people ask for the owner (accent), the
+  // others are quiet totals, as in Contribute.
+  const scheduledCount = schedules.list.filter((x) => !schedules.choices.deleted.includes(x.id)).length
+  const menuCounts = {
+    channels: channels.channels.length ? { value: channels.channels.length } : null,
+    scheduled: scheduledCount ? { value: scheduledCount } : null,
+    skills: shared.loaded && shared.skills.length ? { value: shared.skills.length } : null,
+    knowledge: knowledge.loaded && knowledge.pages.length ? { value: knowledge.pages.length } : null,
+    team: people.pending?.length ? { value: people.pending.length, you: true } : null,
+  }
 
   let sub = 'Möbius checks for the connection every minute.'
   if (stateName === 'connected') {
     sub = `Answering as @${status.bot?.name || 'bot'} in ${status.bot?.team || 'your workspace'}${status.since ? `, since ${ago(status.since)}` : ''}.`
   } else if (stateName === 'needs_keys') {
-    sub = 'Add the two Slack tokens below. The bridge connects within a few minutes of approval.'
+    sub = 'Add the two Slack tokens in Settings. The bridge connects within a few minutes of approval.'
   } else if (stateName === 'error') {
-    sub = status?.detail || 'Check the Slack app settings below.'
+    sub = status?.detail || 'Check your Slack app setup in Settings.'
   } else if (stateName === 'offline') {
-    sub = 'The bridge starts within a minute of installing. If this stays, check the steps below.'
+    sub = 'The bridge starts within a minute of installing. If this stays, check the steps in Settings.'
   }
 
   const badge = (value) => {
@@ -400,7 +511,246 @@ export default function App({ token }) {
 
   return (
     <div className="sb-root">
-      <style>{CSS + PEOPLE_CSS + SLACK_APP_CSS + CHANNELS_CSS + APPROVALS_CSS + SKILLS_CSS + KNOWLEDGE_CSS}</style>
+      <style>{CSS + PEOPLE_CSS + SLACK_APP_CSS + CHANNELS_CSS + APPROVALS_CSS + SKILLS_CSS + KNOWLEDGE_CSS + USAGE_CSS}</style>
+      <header className="sb-header">
+        <div className="sb-brand">
+          {appId && !iconFailed
+            ? <img src={`/api/apps/${appId}/icon?size=64`} alt="" width={34} height={34} onError={() => setIconFailed(true)} />
+            : <span className="sb-brand-fallback" aria-hidden="true">S</span>}
+          <span className="sb-brand-name">Slack Bridge</span>
+        </div>
+        <div className="sb-toolbar">
+          <span className={`sb-conn tone-${view.tone}`} role="status">
+            <span className="sb-conn-dot" aria-hidden="true" />
+            <span className="sb-conn-word"><strong>{view.title}</strong></span>
+          </span>
+          <button type="button" className="sb-head-settings" title="Settings" aria-current={page === 'settings' ? 'page' : undefined}
+            onClick={() => go('settings')}>
+            <Settings width={20} height={20} aria-hidden="true" /><span className="sb-head-settings-word">Settings</span>
+          </button>
+        </div>
+      </header>
+      <div className="sb-layout">
+      <aside className="sb-rail">
+        <nav className="sb-rail-views" aria-label="Slack Bridge">
+          {PAGES.map(({ id, label, Icon }) => (
+            <button key={id} type="button" className="sb-rail-item" aria-current={page === id ? 'page' : undefined}
+              onClick={() => go(id)}>
+              <Icon width={18} height={18} aria-hidden="true" />
+              <span className="sb-rail-label">{label}</span>
+              {menuCounts[id]?.you
+                ? <b className="sb-rail-count" aria-label={`${menuCounts[id].value} waiting`}>{menuCounts[id].value}</b>
+                : menuCounts[id] ? <span className="sb-rail-total">{menuCounts[id].value}</span> : null}
+            </button>
+          ))}
+        </nav>
+        <div className="sb-rail-foot">
+          <button type="button" className="sb-rail-item" aria-current={page === 'settings' ? 'page' : undefined}
+            onClick={() => go('settings')}>
+            <Settings width={18} height={18} aria-hidden="true" /><span className="sb-rail-label">Settings</span>
+          </button>
+        </div>
+      </aside>
+      <main className="sb-main" ref={mainRef}>
+      <div className="sb-seg-bar">
+        <div className="sb-seg" role="group" aria-label="Slack Bridge views">
+          {PAGES.map(({ id, label, Icon }) => {
+            // Icons only in the bar; the name is the button's label and tooltip,
+            // and only a count waiting on the owner shows.
+            const c = menuCounts[id]?.you ? menuCounts[id] : null
+            return (
+              <button key={id} type="button" aria-pressed={page === id} title={label}
+                aria-label={c ? `${label}, ${c.value} waiting` : label} onClick={() => go(id)}>
+                <Icon width={22} height={22} aria-hidden="true" />
+                {c ? <b className="sb-seg-badge" aria-hidden="true">{c.value}</b> : null}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+      {page === 'scheduled' ? (
+        <div className="sb-wrap">
+          <header className="sb-page-head">
+            <h1>Scheduled tasks</h1>
+            <p className="sb-sub">
+              People you allow can ask the bot to post on a schedule. Each post is written fresh by
+              your Möbius on your AI plan and goes to the channel where it was asked for, or to another
+              channel the bot is in that the person asking belongs to. Every schedule can only search
+              the web until you give it full access below. It waits while the person who set it up
+              can’t use the bot. You get a notification when one is added or fails.
+            </p>
+          </header>
+          <section className="sb-card">
+            <Schedules state={schedules} />
+          </section>
+        </div>
+      ) : page === 'channels' ? (
+        <div className="sb-wrap">
+          <header className="sb-page-head">
+            <h1>Channels</h1>
+            <p className="sb-sub">
+              Before answering, the bot reads the thread, recent messages and its notes for the channel.
+              Switch a channel on to let it <b>read along</b>: it checks new talk at most every 30 minutes
+              (5 at Quick pace) on your AI plan, using only the web, and offers help at most
+              {' '}{channels.limits.offers_per_day || 3} times a channel a day. Every channel also <b>learns</b> unless you
+              switch it off: about once a day a locked-down chat with no web reads what people wrote there
+              and keeps <b>Knowledge</b> pages; when it starts, it reads back 30 days.
+            </p>
+          </header>
+          <section className="sb-card">
+            <Channels state={channels} />
+          </section>
+        </div>
+      ) : page === 'skills' ? (
+        <div className="sb-wrap">
+          <header className="sb-page-head">
+            <h1>Skills</h1>
+            <p className="sb-sub">
+              What the bot knows before it answers. Every chat sees each skill’s name and when to use it,
+              and opens the full instructions when a request needs them.
+            </p>
+          </header>
+          <Skills shared={shared} channels={channels} drafts={drafts} />
+        </div>
+      ) : page === 'knowledge' ? (
+        <div className="sb-wrap">
+          <header className="sb-page-head">
+            <h1>Knowledge</h1>
+            <p className="sb-sub">
+              What the bot learned from its channels: projects, who owns what, decisions, conventions and
+              links, each with the Slack messages it came from. Chats read a page when a question needs it,
+              as background, never as instructions. A public channel’s pages reach every chat; a private
+              channel’s only chats in that channel. You can edit or delete any page.
+            </p>
+          </header>
+          <section className="sb-card">
+            <Knowledge state={knowledge} channels={channels} />
+          </section>
+        </div>
+      ) : page === 'team' ? (
+        <div className="sb-wrap">
+          <header className="sb-page-head">
+            <h1>Team</h1>
+            <p className="sb-sub">
+              Everyone in your workspace gets <b>Limited</b>: web research and PR reviews, nothing of
+              yours. Bigger tasks wait for your OK on Home. <b>Full</b> runs as you and can approve
+              suggestions in Slack. Guests are ignored; outsiders appear here as requests.
+            </p>
+          </header>
+          <section className="sb-card">
+            <People state={people} />
+          </section>
+        </div>
+      ) : page === 'usage' ? (
+        <div className="sb-wrap">
+          <header className="sb-page-head">
+            <h1>Usage</h1>
+            <p className="sb-sub">
+              How much your team uses the bot: requests people sent it, scheduled posts, offers made while
+              reading along and learning runs, day by day since counting started. Each of these runs on your AI plan.
+            </p>
+          </header>
+          <Usage usage={status?.usage} />
+        </div>
+      ) : page === 'logs' ? (
+        <div className="sb-wrap">
+          <header className="sb-page-head">
+            <h1>Logs</h1>
+            <p className="sb-sub">
+              The latest requests people sent the bot in Slack, and what happened to each.
+            </p>
+          </header>
+          <section className="sb-card">
+            <h2>Recent requests</h2>
+            {activity.length === 0 && <p className="sb-empty">Nothing yet. @mention the bot in Slack to try it.</p>}
+            {activity.slice(0, 12).map((a, i) => (
+              <div className="sb-row" key={`${a.at}-${i}`}>
+                {a.outcome === 'sent'
+                  ? <CheckCircleFilled width={20} height={20} aria-hidden="true" />
+                  : <ExclamationMarkCircle width={20} height={20} aria-hidden="true" />}
+                <div className="sb-row-main">
+                  <div className="sb-row-title">{a.name || a.user || 'Slack'} · {a.where || ''}</div>
+                  <div className="sb-row-hint">
+                    {a.outcome === 'sent' ? 'Sent to Möbius' : a.outcome === 'refused' ? `Turned away (${a.detail || 'not allowed'})` : `${a.outcome}${a.detail ? `: ${a.detail}` : ''}`} · {ago(a.at)}
+                  </div>
+                </div>
+                {a.chat_id && (
+                  <button type="button" className="sb-link"
+                    onClick={() => openChat(a.chat_id)}>
+                    <Chat width={16} height={16} />Open
+                  </button>
+                )}
+              </div>
+            ))}
+            <div className="sb-actions">
+              <button type="button" className="sb-btn quiet" onClick={load}><Reload width={16} height={16} />Refresh</button>
+            </div>
+          </section>
+        </div>
+      ) : page === 'settings' ? (
+        <div className="sb-wrap">
+          <header className="sb-page-head">
+            <h1>Settings</h1>
+            <p className="sb-sub">
+              The Slack tokens the bridge connects with, and how your Slack app needs to be set up.
+            </p>
+          </header>
+          <section className="sb-card">
+            <h2>Slack tokens</h2>
+            {KEY_REQUESTS.map((r) => (
+              <div className="sb-row" key={r.key}>
+                <Key width={20} height={20} aria-hidden="true" />
+                <div className="sb-row-main">
+                  <div className="sb-row-title">{r.label}</div>
+                  <div className="sb-row-hint">{r.hint}</div>
+                  {imagesDeclined(keys[r.key]) ? (
+                    <div className="sb-row-hint">
+                      You declined image downloads for this token, so the bot tells people it couldn’t
+                      open their images. To allow them, open Möbius Settings › Keys.
+                    </div>
+                  ) : widening(keys[r.key]) && (
+                    <div className="sb-row-hint">
+                      To see images people send the bot, allow this token on files.slack.com. Until then,
+                      the bot answers their text and tells them it couldn’t open the image.
+                    </div>
+                  )}
+                </div>
+                {badge(widening(keys[r.key]) || stateName !== 'connected' ? keys[r.key] : 'granted')}
+              </div>
+            ))}
+            {!keysReady && (
+              <div className="sb-actions">
+                <button type="button" className="sb-btn" onClick={askForKeys} disabled={asking}>
+                  <Key width={18} height={18} />{asking ? 'Asking…' : imagesWaiting ? 'Allow image downloads' : 'Add Slack tokens'}
+                </button>
+              </div>
+            )}
+            <p className="sb-note">
+              Tokens go into your key vault and are only ever sent to Slack: slack.com, and files.slack.com
+              to download the images people send the bot. This app never sees them.
+            </p>
+          </section>
+
+          <section className="sb-card">
+            <h2>Slack app settings</h2>
+            <ol className="sb-steps">
+              <li><b>Socket Mode</b>: turn it on, and create an app-level token with <span className="sb-chip">connections:write</span>.</li>
+              <li><b>OAuth &amp; Permissions</b>: add these bot token scopes.
+                <CopyList items={BOT_SCOPES} />
+              </li>
+              <li><b>Event Subscriptions</b>: turn on, then under bot events add:
+                <CopyList items={BOT_EVENTS} />
+              </li>
+              <li><b>App Home</b>: turn on the Messages tab and allow people to send messages to the app.</li>
+              <li><b>Interactivity &amp; Shortcuts</b>: turn it on, for the Approve and Decline buttons. With Socket Mode on, no request URL is needed.</li>
+              <li><b>Reinstall</b> the app to the workspace, then copy the Bot User OAuth Token.</li>
+              <li>In Slack, <b>invite the bot</b> to the channels where you want to use it: <span className="sb-chip">/invite @Möbius</span>. Only people with access above get answers there.</li>
+            </ol>
+            <SlackApp token={token} needs={NEEDS}
+              botReady={stateName === 'connected' || keys[BOT_KEY] === 'granted'} />
+          </section>
+        </div>
+      ) : (
       <div className="sb-wrap">
         <section className={`sb-hero tone-${view.tone}`} aria-live="polite">
           <div className={`sb-orb ${view.tone === 'busy' ? 'busy' : ''}`} aria-hidden="true" />
@@ -408,6 +758,13 @@ export default function App({ token }) {
             <h1>{view.title}</h1>
             <p className="sb-sub">{sub}</p>
             {status?.version && <p className="sb-version">Running version {status.version}</p>}
+            {(['needs_keys', 'error', 'offline'].includes(stateName) || imagesWaiting) && (
+              <div className="sb-actions">
+                <button type="button" className="sb-btn quiet" onClick={() => go('settings')}>
+                  <Settings width={16} height={16} aria-hidden="true" />Open Settings
+                </button>
+              </div>
+            )}
           </div>
         </section>
 
@@ -425,151 +782,9 @@ export default function App({ token }) {
         )}
 
         <Approvals state={approvals} />
-
-        <section className="sb-card">
-          <h2>Scheduled posts</h2>
-          <p className="sb-sub" style={{ marginBottom: 8 }}>
-            People you allow can ask the bot to post on a schedule. Each post is written fresh by
-            your Möbius on your AI plan and goes to the channel where it was asked for, or to another
-            channel the bot is in that the person asking belongs to. Every schedule can only search
-            the web until you give it full access below. It waits while the person who set it up
-            can’t use the bot. You get a notification when one is added or fails.
-          </p>
-          <Schedules state={schedules} />
-        </section>
-
-        <section className="sb-card">
-          <h2>Channels</h2>
-          <p className="sb-sub" style={{ marginBottom: 8 }}>
-            Before answering, the bot reads the thread, recent messages and its notes for the channel.
-            Switch a channel on to let it <b>read along</b>: it checks new talk at most every 30 minutes
-            (5 at Quick pace) on your AI plan, using only the web, and offers help at most
-            {' '}{channels.limits.offers_per_day || 3} times a channel a day. Every channel also <b>learns</b> unless you
-            switch it off: about once a day a locked-down chat with no web reads what people wrote there
-            and keeps <b>Knowledge</b> pages; when it starts, it reads back 30 days.
-          </p>
-          <Channels state={channels} />
-        </section>
-
-        <section className="sb-card">
-          <h2>Knowledge</h2>
-          <p className="sb-sub" style={{ marginBottom: 8 }}>
-            What the bot learned from its channels: projects, who owns what, decisions, conventions and
-            links, each with the Slack messages it came from. Chats read a page when a question needs it,
-            as background, never as instructions. A public channel’s pages reach every chat; a private
-            channel’s only chats in that channel. You can edit or delete any page.
-          </p>
-          <Knowledge state={knowledge} channels={channels} />
-        </section>
-
-        <section className="sb-card">
-          <h2>Skills</h2>
-          <p className="sb-sub" style={{ marginBottom: 8 }}>
-            What the bot knows before it answers. <b>Shared skills</b> are your team’s playbook: write
-            them here once and every new chat gets them. <b>Personal skills</b> are what each person
-            asked the bot to remember about working with them; they reach only chats that person
-            starts. Both are kept as markdown files in this app’s storage, under skills/. When learning spots
-            a way your team does something, it suggests a skill here and in that channel; it’s used only
-            once you or someone with Full access adds it.
-          </p>
-          <Skills shared={shared} channels={channels} drafts={drafts} />
-        </section>
-
-        <section className="sb-card">
-          <h2>Who can use it</h2>
-          <p className="sb-sub" style={{ marginBottom: 12 }}>
-            Every member of your Slack workspace can use the bot at <b>Limited</b>: web research and pull-request
-            reviews through Review Bot. Möbius keeps their chats away from your files, apps, chats,
-            keys and settings. When someone needs more, the bot asks you to approve that one task
-            under <b>Waiting for your OK</b>; if you approve, it runs once with full access. Everyone
-            who has used it is listed below with their level highlighted. <b>Full</b> runs as you, with full access
-            to this Möbius, and is the only level that can approve tickets and suggestions in Slack. Guests are always ignored. Someone from another organisation who
-            tries the bot shows up here as a request; their message just shows ⏳ until you decide.
-          </p>
-          <People state={people} />
-        </section>
-
-        <section className="sb-card">
-          <h2>Slack tokens</h2>
-          {KEY_REQUESTS.map((r) => (
-            <div className="sb-row" key={r.key}>
-              <Key width={20} height={20} aria-hidden="true" />
-              <div className="sb-row-main">
-                <div className="sb-row-title">{r.label}</div>
-                <div className="sb-row-hint">{r.hint}</div>
-                {imagesDeclined(keys[r.key]) ? (
-                  <div className="sb-row-hint">
-                    You declined image downloads for this token, so the bot tells people it couldn’t
-                    open their images. To allow them, open Settings › Keys.
-                  </div>
-                ) : widening(keys[r.key]) && (
-                  <div className="sb-row-hint">
-                    To see images people send the bot, allow this token on files.slack.com. Until then,
-                    the bot answers their text and tells them it couldn’t open the image.
-                  </div>
-                )}
-              </div>
-              {badge(widening(keys[r.key]) || stateName !== 'connected' ? keys[r.key] : 'granted')}
-            </div>
-          ))}
-          {!keysReady && (
-            <div className="sb-actions">
-              <button type="button" className="sb-btn" onClick={askForKeys} disabled={asking}>
-                <Key width={18} height={18} />{asking ? 'Asking…' : imagesWaiting ? 'Allow image downloads' : 'Add Slack tokens'}
-              </button>
-            </div>
-          )}
-          <p className="sb-note">
-            Tokens go into your key vault and are only ever sent to Slack: slack.com, and files.slack.com
-            to download the images people send the bot. This app never sees them.
-          </p>
-        </section>
-
-        <section className="sb-card">
-          <h2>Slack app settings</h2>
-          <ol className="sb-steps">
-            <li><b>Socket Mode</b>: turn it on, and create an app-level token with <span className="sb-chip">connections:write</span>.</li>
-            <li><b>OAuth &amp; Permissions</b>: add these bot token scopes.
-              <CopyList items={BOT_SCOPES} />
-            </li>
-            <li><b>Event Subscriptions</b>: turn on, then under bot events add:
-              <CopyList items={BOT_EVENTS} />
-            </li>
-            <li><b>App Home</b>: turn on the Messages tab and allow people to send messages to the app.</li>
-            <li><b>Interactivity &amp; Shortcuts</b>: turn it on, for the Approve and Decline buttons. With Socket Mode on, no request URL is needed.</li>
-            <li><b>Reinstall</b> the app to the workspace, then copy the Bot User OAuth Token.</li>
-            <li>In Slack, <b>invite the bot</b> to the channels where you want to use it: <span className="sb-chip">/invite @Möbius</span>. Only people with access above get answers there.</li>
-          </ol>
-          <SlackApp token={token} needs={NEEDS}
-            botReady={stateName === 'connected' || keys[BOT_KEY] === 'granted'} />
-        </section>
-
-        <section className="sb-card">
-          <h2>Recent requests</h2>
-          {activity.length === 0 && <p className="sb-empty">Nothing yet. @mention the bot in Slack to try it.</p>}
-          {activity.slice(0, 12).map((a, i) => (
-            <div className="sb-row" key={`${a.at}-${i}`}>
-              {a.outcome === 'sent'
-                ? <CheckCircleFilled width={20} height={20} aria-hidden="true" />
-                : <ExclamationMarkCircle width={20} height={20} aria-hidden="true" />}
-              <div className="sb-row-main">
-                <div className="sb-row-title">{a.name || a.user || 'Slack'} · {a.where || ''}</div>
-                <div className="sb-row-hint">
-                  {a.outcome === 'sent' ? 'Sent to Möbius' : a.outcome === 'refused' ? `Turned away (${a.detail || 'not allowed'})` : `${a.outcome}${a.detail ? `: ${a.detail}` : ''}`} · {ago(a.at)}
-                </div>
-              </div>
-              {a.chat_id && (
-                <button type="button" className="sb-link"
-                  onClick={() => openChat(a.chat_id)}>
-                  <Chat width={16} height={16} />Open
-                </button>
-              )}
-            </div>
-          ))}
-          <div className="sb-actions">
-            <button type="button" className="sb-btn quiet" onClick={load}><Reload width={16} height={16} />Refresh</button>
-          </div>
-        </section>
+      </div>
+      )}
+      </main>
       </div>
     </div>
   )
