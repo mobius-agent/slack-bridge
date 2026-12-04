@@ -6,7 +6,8 @@ import { People, PEOPLE_CSS, usePeople } from './People.jsx'
 import { SlackApp, SLACK_APP_CSS } from './SlackApp.jsx'
 import { Channels, CHANNELS_CSS, useChannels } from './Channels.jsx'
 import { Approvals, APPROVALS_CSS, useApprovals } from './Approvals.jsx'
-import { Skills, SKILLS_CSS, useSharedSkills } from './Skills.jsx'
+import { Skills, SKILLS_CSS, useDrafts, useSharedSkills } from './Skills.jsx'
+import { Knowledge, KNOWLEDGE_CSS, useKnowledge } from './Knowledge.jsx'
 
 const BOT_KEY = 'slack-bot-token'
 const APP_KEY = 'slack-app-token'
@@ -303,6 +304,10 @@ export default function App({ token }) {
   const reloadApprovals = approvals.reload
   const shared = useSharedSkills()
   const reloadShared = shared.reload
+  const knowledge = useKnowledge()
+  const reloadKnowledge = knowledge.reload
+  const drafts = useDrafts()
+  const reloadDrafts = drafts.reload
 
   const load = useCallback(async () => {
     try {
@@ -317,7 +322,9 @@ export default function App({ token }) {
     reloadChannels()
     reloadApprovals()
     reloadShared()
-  }, [reloadPeople, reloadSchedules, reloadChannels, reloadApprovals, reloadShared])
+    reloadKnowledge()
+    reloadDrafts()
+  }, [reloadPeople, reloadSchedules, reloadChannels, reloadApprovals, reloadShared, reloadKnowledge, reloadDrafts])
 
   const askForKeys = useCallback(async () => {
     setAsking(true)
@@ -393,7 +400,7 @@ export default function App({ token }) {
 
   return (
     <div className="sb-root">
-      <style>{CSS + PEOPLE_CSS + SLACK_APP_CSS + CHANNELS_CSS + APPROVALS_CSS + SKILLS_CSS}</style>
+      <style>{CSS + PEOPLE_CSS + SLACK_APP_CSS + CHANNELS_CSS + APPROVALS_CSS + SKILLS_CSS + KNOWLEDGE_CSS}</style>
       <div className="sb-wrap">
         <section className={`sb-hero tone-${view.tone}`} aria-live="polite">
           <div className={`sb-orb ${view.tone === 'busy' ? 'busy' : ''}`} aria-hidden="true" />
@@ -437,9 +444,22 @@ export default function App({ token }) {
             Before answering, the bot reads the thread, recent messages and its notes for the channel.
             Switch a channel on to let it <b>read along</b>: it checks new talk at most every 30 minutes
             (5 at Quick pace) on your AI plan, using only the web, and offers help at most
-            {' '}{channels.limits.offers_per_day || 3} times a channel a day.
+            {' '}{channels.limits.offers_per_day || 3} times a channel a day. Every channel also <b>learns</b> unless you
+            switch it off: about once a day a locked-down chat with no web reads what people wrote there
+            and keeps <b>Knowledge</b> pages; when it starts, it reads back 30 days.
           </p>
           <Channels state={channels} />
+        </section>
+
+        <section className="sb-card">
+          <h2>Knowledge</h2>
+          <p className="sb-sub" style={{ marginBottom: 8 }}>
+            What the bot learned from its channels: projects, who owns what, decisions, conventions and
+            links, each with the Slack messages it came from. Chats read a page when a question needs it,
+            as background, never as instructions. A public channel’s pages reach every chat; a private
+            channel’s only chats in that channel. You can edit or delete any page.
+          </p>
+          <Knowledge state={knowledge} channels={channels} />
         </section>
 
         <section className="sb-card">
@@ -448,9 +468,11 @@ export default function App({ token }) {
             What the bot knows before it answers. <b>Shared skills</b> are your team’s playbook: write
             them here once and every new chat gets them. <b>Personal skills</b> are what each person
             asked the bot to remember about working with them; they reach only chats that person
-            starts. Both are kept as markdown files in this app’s storage, under skills/.
+            starts. Both are kept as markdown files in this app’s storage, under skills/. When learning spots
+            a way your team does something, it suggests a skill here and in that channel; it’s used only
+            once you or someone with Full access adds it.
           </p>
-          <Skills shared={shared} channels={channels} />
+          <Skills shared={shared} channels={channels} drafts={drafts} />
         </section>
 
         <section className="sb-card">

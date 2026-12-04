@@ -50,7 +50,7 @@ def test_a_limited_person_gets_a_chat_moebius_confines(tmp_path):
   asyncio.run(flow())
   [start] = starts(api)
   assert start["agent_access"] == {"scope": "tools", "allow_tools": [
-    "review-bot.queue_review", "slack-bridge.read_skill", "web"]}
+    "review-bot.queue_review", "slack-bridge.read_knowledge", "slack-bridge.read_skill", "web"]}
   assert start["scope"] == "slack:T1:CDEV:1.0:limited"
   assert "limited access" in start["system_prompt"]
   assert "/data/apps/7/schedules.json" not in start["system_prompt"]

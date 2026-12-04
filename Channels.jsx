@@ -4,8 +4,8 @@ import { Chats, Eye, Lock, Notebook, Plus, Tag, Trash } from '@openai/apps-sdk-u
 // The bridge job writes channels.json (the channels the bot is in, the notes it
 // keeps per conversation, and each watched channel's day); this window writes
 // only channels-owner.json, the owner's choices: which channels are watched,
-// each watched channel's pace and which notes were deleted. The job reads it
-// every minute.
+// each watched channel's pace, the channels it doesn't learn from
+// (learning_off) and which notes were deleted. The job reads it every minute.
 const CHANNELS = 'channels.json'
 const OWNER = 'channels-owner.json'
 // Release posts: the window writes the owner's watches (releases-owner.json:
@@ -51,6 +51,7 @@ export const CHANNELS_CSS = `
     gap: 12px; min-height: 44px; font-size: 13px; color: var(--text); }
   .sbc-opt-text { display: flex; flex-direction: column; min-width: 0; }
   .sbc-opt-hint { font-size: 12px; color: var(--muted); }
+  .sbc-opt-hint .failed { color: var(--danger-text); }
   .sbc-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 10px; padding: 2px; gap: 2px; }
   .sbc-seg button { min-height: 32px; min-width: 64px; padding: 0 12px; border: 0; border-radius: 8px;
     background: transparent; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; }
@@ -92,8 +93,8 @@ function plural(n, one, many) {
 export { ago, NOTE_LEVEL }
 
 export function useChannels() {
-  const [data, setData] = useState({ channels: [], notes: {}, people: {}, watch: {}, limits: {}, releases: [] })
-  const [choices, setChoices] = useState({ watched: [], settings: {}, deleted_notes: [] })
+  const [data, setData] = useState({ channels: [], notes: {}, people: {}, watch: {}, limits: {}, releases: [], learn: {}, learnLimits: {} })
+  const [choices, setChoices] = useState({ watched: [], settings: {}, deleted_notes: [], learning_off: [] })
   const [ownerReleases, setOwnerReleases] = useState([])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -110,12 +111,14 @@ export function useChannels() {
         channels: Array.isArray(saved?.channels) ? saved.channels : [],
         notes: saved?.notes || {}, people: saved?.people || {}, watch: saved?.watch || {}, limits: saved?.limits || {},
         releases: Array.isArray(releases?.watches) ? releases.watches : [],
+        learn: saved?.learn || {}, learnLimits: saved?.learn_limits || {},
         updated: !!saved,
       })
       setChoices({
         watched: Array.isArray(owner?.watched) ? owner.watched : [],
         settings: owner?.settings && typeof owner.settings === 'object' ? owner.settings : {},
         deleted_notes: Array.isArray(owner?.deleted_notes) ? owner.deleted_notes : [],
+        learning_off: Array.isArray(owner?.learning_off) ? owner.learning_off : [],
       })
     } catch {
       setError('Couldn’t read the channels. They will reload shortly.')
@@ -139,6 +142,12 @@ export function useChannels() {
   const setWatched = useCallback((id, on) => save({
     ...choices,
     watched: on ? [...choices.watched.filter((x) => x !== id), id] : choices.watched.filter((x) => x !== id),
+  }), [choices, save])
+
+  // Learning is on for every channel unless switched off here.
+  const setLearning = useCallback((id, on) => save({
+    ...choices,
+    learning_off: on ? choices.learning_off.filter((x) => x !== id) : [...choices.learning_off.filter((x) => x !== id), id],
   }), [choices, save])
 
   // A watched channel's read-along pace: 'relaxed' or 'quick'.
@@ -180,7 +189,7 @@ export function useChannels() {
   const removeRelease = useCallback((id) => saveReleases(ownerReleases.filter((w) => w.id !== id)),
     [ownerReleases, saveReleases])
 
-  return { ...data, choices, ownerReleases, error, busy, reload, setWatched, setPace, deleteNote, addRelease, removeRelease }
+  return { ...data, choices, ownerReleases, error, busy, reload, setWatched, setPace, setLearning, deleteNote, addRelease, removeRelease }
 }
 
 function Notes({ notes, onDelete, busy }) {
@@ -229,6 +238,24 @@ function watchLine(w, limits) {
           {' '}{ago(last.at)}
         </>
       )}
+    </>
+  )
+}
+
+function learnLine(l, on, limits) {
+  if (!on) return 'Off. What it learned stays under Knowledge.'
+  const days = limits.backfill_days || 30
+  if (!l || !l.read_from) return `Starts within a few minutes, reading back ${days} days.`
+  if (l.learning) return 'Reading now.'
+  const last = l.last || {}
+  const failed = last.outcome === 'failed'
+  const outcome = last.outcome ? (
+    <span className={failed ? 'failed' : ''}>{last.outcome}{last.detail ? ` (${last.detail})` : ''}</span>
+  ) : null
+  const lead = l.more ? `Reading back ${days} days` : `Reads new messages about every ${limits.every_hours || 24} hours`
+  return (
+    <>
+      {lead}{l.last_run ? <> · last {ago(l.last_run)}</> : null}{outcome && <>: {outcome}</>}
     </>
   )
 }
@@ -320,7 +347,7 @@ function Releases({ owned, releases, channels, busy, onAdd, onRemove }) {
 
 export function Channels({ state }) {
   const { channels, notes, watch, limits, releases, ownerReleases, choices, error, busy, setWatched, setPace,
-    deleteNote, addRelease, removeRelease, updated } = state
+    setLearning, learn, learnLimits, deleteNote, addRelease, removeRelease, updated } = state
   const deleted = useMemo(() => new Set(choices.deleted_notes), [choices.deleted_notes])
   const notesFor = (id) => (notes[id]?.notes || []).filter((n) => !deleted.has(n.id))
   const listed = new Set(channels.map((c) => c.id))
@@ -340,6 +367,7 @@ export function Channels({ state }) {
           const pace = choices.settings[c.id]?.pace === 'quick' ? 'quick' : 'relaxed'
           const list = notesFor(c.id)
           const label = `Read along in #${c.name}`
+          const learning = !choices.learning_off.includes(c.id)
           return (
             <div className={`sbc-item ${on ? 'on' : ''}`} key={c.id}>
               <div className="sbc-head">
@@ -378,6 +406,16 @@ export function Channels({ state }) {
                   </span>
                 </div>
               )}
+              <div className="sbc-opt">
+                <span className="sbc-opt-text">
+                  <span id={`sbc-learn-${c.id}`}>Learn from this channel</span>
+                  <span className="sbc-opt-hint">{learnLine(learn[c.id], learning, learnLimits)}</span>
+                </span>
+                <button type="button" role="switch" className="sbp-toggle" aria-checked={learning}
+                  aria-labelledby={`sbc-learn-${c.id}`} disabled={busy} onClick={() => setLearning(c.id, !learning)}>
+                  <span className="track"><span className="knob" /></span>
+                </button>
+              </div>
               <Notes notes={list} onDelete={deleteNote} busy={busy} />
             </div>
           )

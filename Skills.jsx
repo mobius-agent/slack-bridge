@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react'
-import { EditPencil, Plus, Share, Trash, User } from '@openai/apps-sdk-ui/components/Icon'
+import { EditPencil, Lightbulb, Plus, Share, Trash, User } from '@openai/apps-sdk-ui/components/Icon'
 import { ago, NOTE_LEVEL } from './Channels.jsx'
 
 // Skills, like an AI coworker's: shared skills are this window's own markdown
@@ -10,6 +10,11 @@ import { ago, NOTE_LEVEL } from './Channels.jsx'
 // skills/people/); the window deletes one through channels-owner.json, the
 // same way as a channel note.
 const SHARED_DIR = 'skills/shared'
+// Skills learning suggested: the job publishes them (skill-drafts.json) and
+// carries out the owner's Add or Dismiss from skill-drafts-owner.json within
+// a minute, the same way as an Add skill or Dismiss press in Slack.
+const DRAFTS = 'skill-drafts.json'
+const DRAFTS_OWNER = 'skill-drafts-owner.json'
 const MAX_BODY = 20000
 const AUDIENCE = [['everyone', 'Everyone'], ['full', 'Full access only']]
 
@@ -156,6 +161,80 @@ export function useSharedSkills() {
   return { skills, loaded, error, busy, reload, save, remove }
 }
 
+export function useDrafts() {
+  const [drafts, setDrafts] = useState([])
+  const [decisions, setDecisions] = useState({})
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const store = window.mobius?.storage
+
+  const reload = useCallback(async () => {
+    try {
+      const [saved, owner] = await Promise.all([store.get(DRAFTS).catch(() => null), store.get(DRAFTS_OWNER).catch(() => null)])
+      setDrafts(Array.isArray(saved?.drafts) ? saved.drafts : [])
+      setDecisions(owner?.decisions && typeof owner.decisions === 'object' ? owner.decisions : {})
+      setError('')
+    } catch {
+      setError('Couldn’t read the suggested skills. They will reload shortly.')
+    }
+  }, [store])
+
+  const decide = useCallback(async (id, verdict) => {
+    setBusy(true)
+    const previous = decisions
+    // Only the newest decisions matter: the job settles each draft once.
+    const next = Object.fromEntries([...Object.entries(decisions).filter(([k]) => k !== id), [id, verdict]].slice(-200))
+    setDecisions(next)
+    try {
+      await store.set(DRAFTS_OWNER, { decisions: next, updated_at: Date.now() })
+      setError('')
+    } catch {
+      setDecisions(previous)
+      setError('Couldn’t save that. Nothing was changed.')
+    }
+    setBusy(false)
+  }, [decisions, store])
+
+  return { drafts, decisions, error, busy, reload, decide }
+}
+
+function Suggested({ drafts }) {
+  const waiting = drafts.drafts.filter((d) => d.status === 'pending')
+  if (!waiting.length) return null
+  return (
+    <>
+      <div className="sbk-head"><p className="sbc-label">Suggested from your channels</p></div>
+      {waiting.map((d) => {
+        const decided = drafts.decisions[d.id]
+        return (
+          <div className="sbk-skill" key={d.id}>
+            <span className="sbc-icon" aria-hidden="true"><Lightbulb width={18} height={18} /></span>
+            <div className="sbk-main">
+              <div className="sbk-title">{d.title}</div>
+              <div className="sbk-when">
+                Learned from {d.where}{d.when ? ` · use when: ${d.when}` : ''}
+              </div>
+              <div className="sbk-body">{d.body}</div>
+              <div className="sbk-actions" style={{ marginTop: 8, justifyContent: 'flex-start' }}>
+                {decided ? (
+                  <span className="sbk-when" role="status">{decided === 'add' ? 'Adding…' : 'Dismissing…'}</span>
+                ) : (
+                  <>
+                    <button type="button" className="sb-btn" disabled={drafts.busy}
+                      onClick={() => drafts.decide(d.id, 'add')}>Add skill</button>
+                    <button type="button" className="sb-btn quiet" disabled={drafts.busy}
+                      onClick={() => drafts.decide(d.id, 'dismiss')}>Dismiss</button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        )
+      })}
+    </>
+  )
+}
+
 function SkillForm({ initial, busy, onSave, onCancel }) {
   const [title, setTitle] = useState(initial.title || '')
   const [when, setWhen] = useState(initial.when || '')
@@ -202,7 +281,7 @@ function SkillForm({ initial, busy, onSave, onCancel }) {
   )
 }
 
-export function Skills({ shared, channels }) {
+export function Skills({ shared, channels, drafts }) {
   // null: no form; {}: a new skill; a skill: editing it. sharing: the personal
   // skill a new shared one is made from, dropped once that is saved.
   const [editing, setEditing] = useState(null)
@@ -229,6 +308,7 @@ export function Skills({ shared, channels }) {
 
   return (
     <>
+      {drafts && <Suggested drafts={drafts} />}
       <div className="sbk-head">
         <p className="sbc-label">Shared skills</p>
         {!editing && (
@@ -313,7 +393,9 @@ export function Skills({ shared, channels }) {
           </div>
         </div>
       ))}
-      {(shared.error || channels.error) && <p className="sbp-error" role="alert">{shared.error || channels.error}</p>}
+      {(shared.error || channels.error || drafts?.error) && (
+        <p className="sbp-error" role="alert">{shared.error || channels.error || drafts?.error}</p>
+      )}
     </>
   )
 }
