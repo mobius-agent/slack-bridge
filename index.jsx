@@ -744,7 +744,7 @@ export default function App({ token, appId }) {
               <li><b>App Home</b>: turn on the Messages tab and allow people to send messages to the app.</li>
               <li><b>Interactivity &amp; Shortcuts</b>: turn it on, for the Approve and Decline buttons. With Socket Mode on, no request URL is needed.</li>
               <li><b>Reinstall</b> the app to the workspace, then copy the Bot User OAuth Token.</li>
-              <li>In Slack, <b>invite the bot</b> to the channels where you want to use it: <span className="sb-chip">/invite @Möbius</span>. Only people with access above get answers there.</li>
+              <li>In Slack, <b>invite the bot</b> to the channels where you want to use it: <span className="sb-chip">/invite @Möbius</span>. Only people with access on the <b>Team</b> page get answers there.</li>
             </ol>
             <SlackApp token={token} needs={NEEDS}
               botReady={stateName === 'connected' || keys[BOT_KEY] === 'granted'} />
