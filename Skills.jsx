@@ -336,14 +336,15 @@ export function Skills({ shared, channels, drafts }) {
   const personal = Object.entries(channels.people || {})
     .flatMap(([id, p]) => (p.skills || [])
       .filter((s) => !channels.choices.deleted_notes.includes(s.id))
-      .map((s) => ({ ...s, person: p.name || id })))
-    .sort((a, b) => a.person.localeCompare(b.person) || (b.at || 0) - (a.at || 0))
-  // One heading per person, their skills listed under it, so the name isn't repeated on every row.
+      .map((s) => ({ ...s, uid: id, person: p.name || id })))
+    .sort((a, b) => a.person.localeCompare(b.person) || a.uid.localeCompare(b.uid) || (b.at || 0) - (a.at || 0))
+  // One heading per person (by Slack id, so two people with one name stay
+  // apart), their skills listed under it, so the name isn't repeated on every row.
   const byPerson = []
   for (const s of personal) {
     const last = byPerson[byPerson.length - 1]
-    if (last && last.person === s.person) last.skills.push(s)
-    else byPerson.push({ person: s.person, skills: [s] })
+    if (last && last.uid === s.uid) last.skills.push(s)
+    else byPerson.push({ uid: s.uid, person: s.person, skills: [s] })
   }
 
   const close = () => { setEditing(null); setSharing(null) }
@@ -484,17 +485,17 @@ export function Skills({ shared, channels, drafts }) {
             </p>
           </div>
         )}
-        {byPerson.map(({ person, skills }) => (
-          <div className="sbk-person" key={person}>
+        {byPerson.map(({ uid, person, skills }, i) => (
+          <div className="sbk-person" key={uid}>
             <h3 className="sbk-person-name">
-              <button type="button" className="sbk-person-toggle" aria-expanded={!folded.includes(person)}
-                aria-controls={`sbk-p-${person}`} onClick={() => foldPerson(person)}>
+              <button type="button" className="sbk-person-toggle" aria-expanded={!folded.includes(uid)}
+                aria-controls={`sbk-p-${i}`} onClick={() => foldPerson(uid)}>
                 <ChevronDown className="sbk-chevron" width={16} height={16} aria-hidden="true" />
                 <User width={16} height={16} aria-hidden="true" />{person}
                 <span className="sb-pill-count" aria-label={`${skills.length} skills`}>{skills.length}</span>
               </button>
             </h3>
-            <div className="sbk-list" id={`sbk-p-${person}`} hidden={folded.includes(person)}>
+            <div className="sbk-list" id={`sbk-p-${i}`} hidden={folded.includes(uid)}>
               {skills.map((s) => (
                 <div className="sbk-item" key={s.id}>
                   <div className="sbk-item-row">
