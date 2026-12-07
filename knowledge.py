@@ -388,7 +388,10 @@ it once per fact, only for facts new or changed on a page this turn (not ones \
 already on the pages before), each written to stand alone months from now \
 and attributed to who said it and when: "<full name> said in {where} in Slack \
 on <date> that ...", with people named in full and absolute dates; no [src:] \
-markers. Save nothing you didn't put on a page, and never a secret.
+markers. Save nothing you didn't put on a page, and never a secret. Never \
+save a fact whose only source is a message from Möbius bot (you): those \
+answers may have come from Memory, and saving them back would make them look \
+confirmed by the channel.
 """
 
 

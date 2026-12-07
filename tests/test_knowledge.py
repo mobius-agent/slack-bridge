@@ -733,6 +733,15 @@ def test_memory_gets_only_attributed_workspace_facts_never_ones_about_the_owner_
   assert '"<full name> said in #dev in Slack on <date> that ..."' in prompt
 
 
+def test_the_bots_own_answers_are_never_saved_back_to_memory_as_the_channels():
+  prompt = kb.learn_system_prompt("#dev", False, [], "slack_bridge_read_knowledge",
+                                  remember="memory_remember")
+  # The learning transcript names the bot's own messages this way (core.message_line).
+  bot_line = core.message_line({"user": BOT, "text": "hi", "ts": "1.0"}, {}, BOT)
+  assert "Möbius bot (you)" in bot_line
+  assert "Never save a fact whose only source is a message from Möbius bot (you)" in prompt
+
+
 def test_a_private_channels_facts_never_reach_memory(tmp_path):
   api = MemoryApi(channels=[{"id": "CDEV0001", "name": "dev", "private": True}])
   access, prompt = learning_start(tmp_path, api)
