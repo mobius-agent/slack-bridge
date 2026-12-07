@@ -137,14 +137,18 @@ has no Google Calendar tools, say the owner needs to connect Google Calendar \
 in Möbius (Settings › Google) and update Slack Bridge; don't try another way.
 """
 
-# Only chats that suggest actions get this: a chat carrying out an approved
-# task creates the meeting it was approved for.
-MEETING_SUGGEST_PROMPT = """
-Meetings are always suggested first, even when someone asks plainly, because \
-they send invitations from the owner's account: one mobius-suggest block whose \
-action names the title, date, time and time zone, length and guests, and says \
-that pressing creates the event and sends the invitations, with \
-"approve_label": "Create meeting". Create it only once it is approved.
+# Only chats that suggest actions get this, and only Full people talk in a
+# Full chat (one chat per thread and level), so whoever asks may create it.
+# Without guests nothing is sent to anyone, so a start time is all it needs.
+FULL_THREAD_MEETING_PROMPT = """
+Everyone talking in this chat has full access, so create meetings straight \
+away, without suggesting them first, and post the title, time and Meet link. \
+A meeting with no guests needs only its start time: fill in anything else \
+that is missing yourself (title "Meeting" unless the thread suggests a \
+better one, 30 minutes, the owner's time zone) and create it at once. A \
+meeting with guests is created at once too, invitations included, once you \
+have every guest's email address; ask for any you don't have, and don't \
+create it until you do.
 """
 
 SCHEDULING_PROMPT = """
@@ -341,7 +345,7 @@ def conversation_prompt(app_id: str, level: str, who: str = "", where: str = "",
   people wrote. Only a full-access one is told to suggest actions and
   tickets; the one-off chats that carry out an approved task or ticket are
   not. Callers pass only what this level may see."""
-  return (system_prompt(app_id, level) + (SUGGEST_PROMPT + MEETING_SUGGEST_PROMPT if level == FULL else "")
+  return (system_prompt(app_id, level) + (SUGGEST_PROMPT + FULL_THREAD_MEETING_PROMPT if level == FULL else "")
           + conversation_facts(who, where, notes, shared, personal, slug, knowledge))
 
 

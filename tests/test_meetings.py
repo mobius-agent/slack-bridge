@@ -19,12 +19,17 @@ def test_full_chats_create_meetings_with_a_meet_link_on_the_owners_calendar():
   assert "never guess one" in prompt   # Slack gives the bot no email addresses
 
 
-def test_meetings_are_suggested_first_in_threads_but_not_in_approved_task_chats():
+def test_full_threads_create_meetings_without_a_create_meeting_press():
+  # Only Full people talk in a Full chat, so a meeting needs no button.
   thread = core.conversation_prompt("12", core.FULL)
-  assert '"approve_label": "Create meeting"' in thread
-  # A chat carrying out an approved task (built on system_prompt alone)
-  # creates the meeting it was approved for instead of suggesting it again.
-  assert "Create meeting" not in core.system_prompt("12", core.FULL)
+  assert "create meetings straight away" in thread
+  assert '"approve_label": "Create meeting"' not in thread
+
+
+def test_a_start_time_is_enough_for_a_meeting_without_guests():
+  thread = core.conversation_prompt("12", core.FULL)
+  assert "A meeting with no guests needs only its start time" in thread
+  assert "have every guest's email address" in thread
 
 
 def test_limited_chats_are_not_told_about_the_calendar_they_cannot_reach():
