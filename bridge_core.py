@@ -19,6 +19,46 @@ SLACK_MARKDOWN_LIMIT = 11_500
 
 SCHEDULES_FILE = "schedules.json"
 
+# Which of the bridge's chats show in the owner's Möbius chat list. Möbius
+# leaves hidden chats out of the recent chats new sessions see, too.
+CHAT_LIST_OWNER_FILE = "chat-list-owner.json"  # {"slack": bool, "scheduled": bool}, written only by the window
+CHAT_LIST_DEFAULTS = {"slack": False, "scheduled": False}
+
+
+def chat_list_choices(saved) -> dict:
+  """The owner's chat-list switches, each falling back to its default."""
+  saved = saved if isinstance(saved, dict) else {}
+  return {kind: saved[kind] if isinstance(saved.get(kind), bool) else default
+          for kind, default in CHAT_LIST_DEFAULTS.items()}
+
+
+def chat_kind(scope) -> str | None:
+  """Which chat-list switch one of the bridge's chats follows: "scheduled"
+  for a scheduled post's run, "slack" for a Slack conversation (a thread, an
+  approved task or ticket). None for background chats (read-along looks,
+  learning runs) and the app's own panel chat, which always stay as they are."""
+  scope = str(scope or "")
+  if scope.startswith("schedule:"):
+    return "scheduled"
+  if not scope or scope.startswith(("watch:", "learn:")):
+    return None
+  return "slack"
+
+
+def chat_list_changes(chats: list, choices: dict) -> list[tuple[str, bool]]:
+  """(chat id, show) for each of the bridge's chats whose place in the chat
+  list differs from the owner's choice. A chat that never got a message (one
+  left over when Möbius couldn't confine it) is never brought into view."""
+  changes = []
+  for chat in chats or []:
+    kind = chat_kind(chat.get("scope"))
+    if kind is None or not chat.get("id") or not chat.get("has_messages"):
+      continue
+    show = bool(choices.get(kind, CHAT_LIST_DEFAULTS[kind]))
+    if bool(chat.get("owner_visible")) != show:
+      changes.append((chat["id"], show))
+  return changes
+
 SYSTEM_PROMPT = """\
 You are answering through Slack Bridge. Each message here was sent by a person \
 in the owner's Slack workspace and forwarded by the bridge, which checked that \

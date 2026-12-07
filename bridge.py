@@ -942,7 +942,7 @@ class Bridge:
             personal=core.personal_for(self.personal(msg.user), level, msg.is_dm),
             slug=self.api.slug,
             knowledge=await self.knowledge_index(here, internal)),
-          "owner_visible": True,
+          "owner_visible": await self.shown_in_chat_list("slack"),
         }
         if chosen:
           # Files need the chat to exist first, so it is created empty and
@@ -1241,6 +1241,53 @@ class Bridge:
       self.api.request, "PUT", f"/api/storage/apps/{self.api.app_id}/{core.SCHEDULES_FILE}",
       {"schedules": listed, "updated_at": int(time.time())})
 
+  async def chat_list_choices(self) -> dict | None:
+    """The owner's chat-list switches from the window; None if unreadable."""
+    def read() -> dict | None:
+      status, _, payload = self.api.request(
+        "GET", f"/api/storage/apps/{self.api.app_id}/{core.CHAT_LIST_OWNER_FILE}")
+      if status == 404:
+        return core.chat_list_choices({})
+      if status != 200:
+        return None
+      try:
+        return core.chat_list_choices(json.loads(payload))
+      except ValueError:
+        return None
+    return await asyncio.to_thread(read)
+
+  async def shown_in_chat_list(self, kind: str) -> bool:
+    """Whether a new chat of this kind goes in the owner's chat list. An
+    unreadable choice falls back to the default, and the next sync corrects it."""
+    try:
+      choices = await self.chat_list_choices()
+    except Exception:  # noqa: BLE001 - never blocks a request
+      choices = None
+    return (choices or core.CHAT_LIST_DEFAULTS)[kind]
+
+  async def sync_chat_list(self) -> None:
+    """When the owner flips a chat-list switch, move the bridge's existing
+    chats of that kind into or out of their chat list. Only runs when the
+    choice differs from the one last carried out."""
+    choices = await self.chat_list_choices()
+    if choices is None or self.state.data.get("chat_list_applied") == choices:
+      return
+    chats = await asyncio.to_thread(self.api.json, "GET", "/api/app-chats")
+    if not isinstance(chats, list):  # an unexpected answer: try again next round
+      return
+    failed = 0
+    for chat_id, show in core.chat_list_changes(chats, choices):
+      try:
+        await asyncio.to_thread(self.api.json, "PATCH", f"/api/app-chats/{chat_id}",
+                                {"owner_visible": show})
+      except Exception:  # noqa: BLE001 - the rest still move; this one is tried again
+        failed += 1
+    if failed:
+      self.state.log(outcome="error", detail=f"moving {failed} chats in your chat list; trying again")
+      return
+    self.state.data["chat_list_applied"] = choices
+    self.state.save()
+
   async def owner_schedule_choices(self) -> dict | None:
     """The owner's pauses and deletions from the window; None if unreadable."""
     def read() -> dict | None:
@@ -1357,7 +1404,8 @@ class Bridge:
             "scope": f"schedule:{sid}:{since}",
             "scope_label": f"{item.get('where')} · scheduled",
             "title": f"Scheduled: {item['title']}"[:80],
-            "system_prompt": core.SCHEDULED_SYSTEM_PROMPT, "owner_visible": True,
+            "system_prompt": core.SCHEDULED_SYSTEM_PROMPT,
+            "owner_visible": await self.shown_in_chat_list("scheduled"),
             "content": core.scheduled_request(item, when, run.get("last_text") or ""),
             "cid": str(uuid.uuid4()),
           }, core.FULL if access is None else core.LIMITED, access=access)
@@ -1559,7 +1607,8 @@ class Bridge:
       "system_prompt": (core.system_prompt(self.api.app_id, core.FULL) + core.APPROVED_PROMPT
                         + core.shared_skills_text(core.shared_skills_for(await self.shared_skills(), core.FULL),
                                                   self.api.slug)),
-      "owner_visible": True, "content": core.approved_request(item), "cid": str(uuid.uuid4()),
+      "owner_visible": await self.shown_in_chat_list("slack"),
+      "content": core.approved_request(item), "cid": str(uuid.uuid4()),
     }, core.FULL)
     chat_id = started.get("chat_id")
     if not chat_id:
@@ -1587,7 +1636,7 @@ class Bridge:
       "system_prompt": (core.system_prompt(self.api.app_id, core.FULL) + core.TICKET_PROMPT
                         + core.shared_skills_text(core.shared_skills_for(await self.shared_skills(), core.FULL),
                                                   self.api.slug)),
-      "owner_visible": True,
+      "owner_visible": await self.shown_in_chat_list("slack"),
     }
     source = await self.ticket_source(item)
     chosen, skipped = await self.choose_files(source, item.get("where") or "") if source.files else ([], [])
@@ -3010,6 +3059,10 @@ async def run_schedules(bridge: Bridge) -> None:
       await bridge.tick_schedules()
     except Exception as exc:  # noqa: BLE001 - try again on the next round
       bridge.state.log(outcome="error", detail=f"schedules: {str(exc)[:200]}")
+    try:
+      await bridge.sync_chat_list()
+    except Exception as exc:  # noqa: BLE001 - try again on the next round
+      bridge.state.log(outcome="error", detail=f"chat list: {str(exc)[:200]}")
     await asyncio.sleep(SCHEDULE_TICK_SECONDS)
 
 

@@ -45,6 +45,14 @@ const STALE_SECONDS = 180
 // the schedules given full access (every other schedule runs with the web only).
 const SCHEDULES = 'schedules.json'
 const SCHEDULE_OWNER = 'schedule-owner.json'
+const CHAT_LIST_OWNER = 'chat-list-owner.json'
+const CHAT_LIST_DEFAULTS = { slack: false, scheduled: false }
+const CHAT_LIST_KINDS = [
+  { kind: 'slack', label: 'Slack conversations',
+    hint: 'Threads people start with the bot, and the tasks and tickets you approve from Slack.' },
+  { kind: 'scheduled', label: 'Scheduled posts',
+    hint: 'Every run of a scheduled post starts its own chat, so these add up quickly.' },
+]
 const LAST_RUN = {
   posted: 'Posted', skipped: 'Skipped (nothing to post)', failed: 'Didn’t post',
   stopped: 'Stopped before posting', waiting: 'Waiting',
@@ -265,6 +273,60 @@ function openChat(chatId) {
   window.parent.postMessage({ type: 'moebius:open-chat', chatId }, '*')
 }
 
+function useChatList() {
+  const [choices, setChoices] = useState(CHAT_LIST_DEFAULTS)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const reload = useCallback(async () => {
+    try {
+      const saved = await window.mobius.storage.get(CHAT_LIST_OWNER)
+      const next = { ...CHAT_LIST_DEFAULTS }
+      for (const key of Object.keys(next)) if (typeof saved?.[key] === 'boolean') next[key] = saved[key]
+      setChoices(next)
+    } catch { /* keep what is shown; the next refresh tries again */ }
+  }, [])
+  const set = useCallback(async (kind, show) => {
+    const next = { ...choices, [kind]: show }
+    setBusy(true)
+    try {
+      await window.mobius.storage.set(CHAT_LIST_OWNER, next)
+      setChoices(next)
+      setError('')
+    } catch {
+      setError('Couldn’t save that change. Try again.')
+    }
+    setBusy(false)
+  }, [choices])
+  return { choices, busy, error, reload, set }
+}
+
+function ChatList({ state }) {
+  const { choices, busy, error, set } = state
+  return (
+    <section className="sb-card">
+      <h2>Your Möbius chat list</h2>
+      {CHAT_LIST_KINDS.map((k) => (
+        <div className="sb-row" key={k.kind}>
+          <div className="sb-row-main">
+            <div className="sb-row-title" id={`sb-list-${k.kind}`}>{k.label}</div>
+            <div className="sb-row-hint">{k.hint}</div>
+          </div>
+          <button type="button" role="switch" className="sbp-toggle" aria-checked={choices[k.kind]}
+            aria-labelledby={`sb-list-${k.kind}`} disabled={busy}
+            onClick={() => set(k.kind, !choices[k.kind])}>
+            <span className="track"><span className="knob" /></span>
+          </button>
+        </div>
+      ))}
+      {error && <p className="sbp-error" role="alert">{error}</p>}
+      <p className="sb-note">
+        Hidden chats keep working and still open from Logs and Scheduled tasks. They also stay out of the
+        recent chats new Möbius chats are given as context. Switching moves existing chats too, within a minute.
+      </p>
+    </section>
+  )
+}
+
 function useSchedules() {
   const [list, setList] = useState([])
   const [choices, setChoices] = useState({ paused: [], deleted: [], full: [] })
@@ -409,6 +471,8 @@ export default function App({ token, appId }) {
   const reloadKnowledge = knowledge.reload
   const drafts = useDrafts()
   const reloadDrafts = drafts.reload
+  const chatList = useChatList()
+  const reloadChatList = chatList.reload
 
   const load = useCallback(async () => {
     try {
@@ -425,7 +489,9 @@ export default function App({ token, appId }) {
     reloadShared()
     reloadKnowledge()
     reloadDrafts()
-  }, [reloadPeople, reloadSchedules, reloadChannels, reloadApprovals, reloadShared, reloadKnowledge, reloadDrafts])
+    reloadChatList()
+  }, [reloadPeople, reloadSchedules, reloadChannels, reloadApprovals, reloadShared, reloadKnowledge, reloadDrafts,
+    reloadChatList])
 
   const askForKeys = useCallback(async () => {
     setAsking(true)
@@ -692,7 +758,8 @@ export default function App({ token, appId }) {
           <header className="sb-page-head">
             <h1>Settings</h1>
             <p className="sb-sub">
-              The Slack tokens the bridge connects with, and how your Slack app needs to be set up.
+              The Slack tokens the bridge connects with, which of its chats show in your Möbius chat list,
+              and how your Slack app needs to be set up.
             </p>
           </header>
           <section className="sb-card">
@@ -730,6 +797,8 @@ export default function App({ token, appId }) {
               to download the images people send the bot. This app never sees them.
             </p>
           </section>
+
+          <ChatList state={chatList} />
 
           <section className="sb-card">
             <h2>Slack app settings</h2>

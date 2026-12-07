@@ -320,6 +320,16 @@ the menu becomes one bar of icons under the header, with Settings in it. Home
 keeps the connection and **Waiting for your OK**; the Slack tokens and Slack app
 setup are under Settings.
 
+**Your Möbius chat list** (under Settings) chooses which of the bridge's chats
+show in the owner's chat list: Slack conversations (threads, approved tasks and
+tickets) and scheduled posts (each run is its own chat). Both are hidden by
+default. The window saves the choice in `chat-list-owner.json`; the job
+gives new chats that place and, when a switch changes, moves the bridge's
+existing chats of that kind within about a minute. Read-along looks and
+learning runs always stay hidden. A hidden chat still works and opens from Logs
+and Scheduled tasks, and Möbius leaves hidden chats out of the recent chats new
+sessions are given as context.
+
 **Usage** counts what the bridge logs, by UTC day: requests people sent the
 bot (with who sent them and where), scheduled posts, offers made while reading
 along, learning runs, requests turned away and problems. The job keeps these
