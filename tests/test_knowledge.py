@@ -771,4 +771,4 @@ def test_memory_is_found_by_its_manifest_id_before_a_bare_slug():
   assert kb.memory_slug([{"slug": "memory"}]) == "memory"
   assert kb.memory_slug([{"slug": "notes"}]) is None
   assert kb.memory_slug(None) is None
-  assert kb.memory_tool_name("memory-2") == "memory_2_remember"
+  assert core.tool_name("memory-2", "remember") == "memory_2_remember"

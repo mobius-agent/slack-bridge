@@ -370,10 +370,6 @@ def memory_slug(apps) -> str | None:
   return next((a["slug"] for a in live if a["slug"] == MEMORY_MANIFEST_ID), None)
 
 
-def memory_tool_name(slug: str) -> str:
-  return f"{slug.replace('-', '_')}_remember"
-
-
 MEMORY_PROMPT = """
 Memory: this channel is public inside the workspace, so the facts you add or \
 change on a page this turn also go to the owner's Möbius Memory, through the \

@@ -2810,7 +2810,7 @@ class Bridge:
       "system_prompt": kb.learn_system_prompt(
         where, private, own, core.knowledge_tool_name(self.api.slug), await self.shared_skills(),
         waiting, kb.dismissed_titles(self.state.data["drafts"], channel),
-        remember=kb.memory_tool_name(memory) if memory else None),
+        remember=core.tool_name(memory, "remember") if memory else None),
       "owner_visible": False, "cid": str(uuid.uuid4()),
       "content": kb.learn_request(lines, start, float(taken[-1]["ts"]) if more_here else end, more),
     }, core.LIMITED, access=kb.learn_access(self.api.slug, memory), channel=channel,
