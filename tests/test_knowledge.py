@@ -772,3 +772,36 @@ def test_memory_is_found_by_its_manifest_id_before_a_bare_slug():
   assert kb.memory_slug([{"slug": "notes"}]) is None
   assert kb.memory_slug(None) is None
   assert core.tool_name("memory-2", "remember") == "memory_2_remember"
+
+
+def test_memory_is_looked_up_once_an_hour_and_again_after(tmp_path, monkeypatch):
+  api = MemoryApi()
+  b = learner(tmp_path, api)
+  clock = [NOW]
+  monkeypatch.setattr(bridge.time, "time", lambda: clock[0])
+  lookups = lambda: len([p for m, p, body in api.mobius if p == "/api/apps/"])  # noqa: E731
+  assert asyncio.run(b.memory_slug()) == "memory" and lookups() == 1
+  api.apps = [{**MEMORY_APP, "slug": "memory-2"}]
+  clock[0] = NOW + bridge.MEMORY_LOOKUP_SECONDS - 1
+  assert asyncio.run(b.memory_slug()) == "memory" and lookups() == 1  # reused within the hour
+  clock[0] = NOW + bridge.MEMORY_LOOKUP_SECONDS
+  assert asyncio.run(b.memory_slug()) == "memory-2" and lookups() == 2  # looked up again after it
+
+
+def test_when_the_app_list_cant_be_read_that_run_skips_memory_and_the_next_asks_again(tmp_path, monkeypatch):
+  api = MemoryApi()
+  b = learner(tmp_path, api)
+  answer = api.json
+
+  def failing(method, path, body=None):
+    if path == "/api/apps/":
+      raise RuntimeError("apps -> 503")
+    return answer(method, path, body)
+
+  monkeypatch.setattr(api, "json", failing)
+  assert asyncio.run(b.memory_slug()) is None
+  [entry] = [e for e in b.state.data["activity"] if "Memory" in e.get("detail", "")]
+  assert entry["outcome"] == "error" and "apps -> 503" in entry["detail"]
+  # A failure isn't kept: a skipped run's facts never reach Memory later, so the next run asks again.
+  monkeypatch.setattr(api, "json", answer)
+  assert asyncio.run(b.memory_slug()) == "memory"
