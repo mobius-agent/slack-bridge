@@ -71,6 +71,7 @@ RELEASES_FILE = "releases.json"               # each release watch's last commit
 RELEASES_OWNER_FILE = "releases-owner.json"   # {"watches": [{id, name, url, channel}]}, the owner's choice
 RELEASE_USER_AGENT = "mobius-slack-bridge (release posts)"  # some sites refuse Python's default
 SHARED_SKILLS_SECONDS = 60        # how long the shared skills read are reused
+MEMORY_LOOKUP_SECONDS = 3600      # how long the Memory app's slug, once found, is reused
 SHARED_SKILLS_RETRY_SECONDS = 15  # after a failed read, the last ones are kept this long
 CONFINE_RETRY_SECONDS = 6 * 3600   # after Möbius couldn't confine a chat, ask again this much later
 
@@ -404,6 +405,8 @@ class Bridge:
     self.learning = ""               # the channel learn_task is for
     self._pages: list = []           # the knowledge pages, as last read
     self._pages_at = 0.0
+    self._memory: str | None = None  # the Memory app's slug, as last looked up
+    self._memory_at = 0.0
     self._page_cache: dict = {}      # storage path -> (modified_at, page)
 
   # Slack helpers --------------------------------------------------------------
@@ -2631,6 +2634,20 @@ class Bridge:
     if status >= 400 and status != 404:
       raise RuntimeError(f"removing a knowledge page -> {status}: {payload[:150]!r}")
 
+  async def memory_slug(self) -> str | None:
+    """The installed Memory app's slug, or None without one. Looked up at
+    most once an hour; when the app list can't be read, nothing goes to
+    Memory that run."""
+    if time.time() - self._memory_at < MEMORY_LOOKUP_SECONDS:
+      return self._memory
+    try:
+      apps = await asyncio.to_thread(self.api.json, "GET", "/api/apps/")
+    except Exception as exc:  # noqa: BLE001 - learning goes on without Memory
+      self.state.log(outcome="error", detail=f"finding the Memory app: {str(exc)[:150]}")
+      return None
+    self._memory, self._memory_at = kb.memory_slug(apps), time.time()
+    return self._memory
+
   def learn_entry(self, channel: str) -> dict:
     return self.state.data["learn"].setdefault(channel, {})
 
@@ -2783,17 +2800,21 @@ class Bridge:
       lines += ["    ↳ " + core.message_line(r, names, self.bot_user, with_ts=True) for r in m.pop("_replies")]
     own = [p for p in await self.knowledge_pages(fresh=True) if p["channel"] == channel]
     waiting = [d["title"] for d in self.state.data["drafts"].values() if d.get("status") in ("pending", "added")]
+    internal = await self.internal(channel)
+    # Only a public, unshared channel's facts may reach Memory (kb.feeds_memory).
+    memory = await self.memory_slug() if kb.feeds_memory(private, internal) else None
     since = int(time.time() * 1000) - 1000
     started = await self.start_chat({
       "scope": f"learn:{channel}:{since}", "scope_label": f"{where} · learning",
       "title": f"Learning from {where}"[:80],
       "system_prompt": kb.learn_system_prompt(
         where, private, own, core.knowledge_tool_name(self.api.slug), await self.shared_skills(),
-        waiting, kb.dismissed_titles(self.state.data["drafts"], channel)),
+        waiting, kb.dismissed_titles(self.state.data["drafts"], channel),
+        remember=core.tool_name(memory, "remember") if memory else None),
       "owner_visible": False, "cid": str(uuid.uuid4()),
       "content": kb.learn_request(lines, start, float(taken[-1]["ts"]) if more_here else end, more),
-    }, core.LIMITED, access=kb.learn_access(self.api.slug), channel=channel,
-       internal=await self.internal(channel))
+    }, core.LIMITED, access=kb.learn_access(self.api.slug, memory), channel=channel,
+       internal=internal)
     if not started.get("chat_id"):
       raise ScheduleProblem("Möbius couldn't start the learning chat.")
     return {"chat_id": started["chat_id"], "since": since, "started": time.time(),

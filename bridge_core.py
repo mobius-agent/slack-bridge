@@ -246,10 +246,16 @@ def skill_tool_grant(slug: str) -> str:
   return f"{slug}.read_skill"
 
 
+def tool_name(slug: str, tool: str) -> str:
+  """The name agents call an app's tool by, for the app installed as
+  ``slug`` (Möbius's own rule: the slug with dashes made underscores, then
+  the tool's name)."""
+  return f"{slug.replace('-', '_')}_{tool}"
+
+
 def skill_tool_name(slug: str) -> str:
-  """The name agents call this install's read_skill by (Möbius's own rule:
-  the slug with dashes made underscores, then the tool's name)."""
-  return f"{slug.replace('-', '_')}_read_skill"
+  """The name agents call this install's read_skill by."""
+  return tool_name(slug, "read_skill")
 
 
 def knowledge_tool_grant(slug: str) -> str:
@@ -258,7 +264,7 @@ def knowledge_tool_grant(slug: str) -> str:
 
 
 def knowledge_tool_name(slug: str) -> str:
-  return f"{slug.replace('-', '_')}_read_knowledge"
+  return tool_name(slug, "read_knowledge")
 
 
 def limited_access(slug: str) -> dict:
