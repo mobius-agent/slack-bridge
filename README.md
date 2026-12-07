@@ -298,14 +298,12 @@ tomorrow at 10") and a Full chat creates it on **your** Google Calendar with a
 Google Meet link. Your connected Google account organizes every meeting, even
 when a teammate asks for it.
 
-- **Suggested first.** The agent collects the title, date, time and time zone
-  (yours unless someone names another), length (30 minutes by default) and the
-  guests' email addresses, asking for any it doesn't have: Slack doesn't share
-  email addresses with the bot, so it never guesses one. When the time is
-  open, it checks free and busy times and offers a slot. It then posts the
-  meeting as a suggestion with a **Create meeting** button. Pressing it
-  creates the event, sends the invitations and posts the Meet link in the
-  thread.
+- **Created at once.** Only people with Full access talk in a Full chat, so
+  the agent creates the meeting straight away and posts the Meet link, with
+  no button to press. A meeting without guests needs only a start time; the
+  agent fills in the rest (title "Meeting", 30 minutes, your time zone). For a
+  meeting with guests it first asks for any email address it doesn't have:
+  Slack doesn't share them with the bot, so it never guesses one.
 - **Google may ask you too.** Google can hold invitations to other people
   until you confirm them; that confirmation appears in the chat in Möbius.
 - **Limited people** can't reach your calendar. Their meeting requests go to
