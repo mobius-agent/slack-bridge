@@ -150,9 +150,18 @@ Every channel the bot is in **learns** unless the owner switches it off under
   **public** channel that isn't shared with another organisation also gets
   Memory's `remember` tool (and nothing else new). It saves each fact it adds
   or changes on a page that run, one per call, written to stand alone, and
-  Memory's nightly writer decides what to keep. Private and shared channels
-  never reach Memory: Memory can't limit who reads a fact, and whatever it
-  holds can surface in any chat, other people's Slack chats included. Memory
+  Memory's nightly writer decides what to keep. Anyone in the workspace can
+  write there, so it saves only facts about the workspace and its work, each
+  attributed to who said it and when; never facts about the owner's own
+  preferences or habits, or about how agents should work, nothing phrased as
+  an instruction, and nothing whose only source is the bot's own answers.
+  Private and shared channels never reach Memory: Memory can't limit who
+  reads a fact, and whatever it holds can surface in any chat, other people's
+  Slack chats included. That includes a **Full** chat whose audience isn't
+  the workspace (in a channel shared with another organisation, or started
+  by someone from one): it can search Memory and repeat these facts there.
+  Full chats could already open the page files directly, so this is an
+  easier path, not a new one; Limited chats never get Memory. Memory
   is found by its manifest id in the app list, looked up at most once an
   hour; without it, learning reaches only the pages as before. Pages written
   before this only go to Memory once a later run changes them.
