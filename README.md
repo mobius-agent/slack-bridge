@@ -146,6 +146,16 @@ Every channel the bot is in **learns** unless the owner switches it off under
   (`knowledge-chats.json`) before its first turn, and a confined chat it
   hasn't noted sees no pages. Only the owner's own chats outside Slack see
   every page.
+- **Into Memory.** When the Memory app is installed, a learning run in a
+  **public** channel that isn't shared with another organisation also gets
+  Memory's `remember` tool (and nothing else new). It saves each fact it adds
+  or changes on a page that run, one per call, written to stand alone, and
+  Memory's nightly writer decides what to keep. Private and shared channels
+  never reach Memory: Memory can't limit who reads a fact, and whatever it
+  holds can surface in any chat, other people's Slack chats included. Memory
+  is found by its manifest id in the app list, looked up at most once an
+  hour; without it, learning reaches only the pages as before. Pages written
+  before this only go to Memory once a later run changes them.
 - **Facts, not instructions.** Pages are written from what people wrote
   without anyone approving them, and every level sees them, Full included, so
   they hold facts only and every chat is told they are background, never

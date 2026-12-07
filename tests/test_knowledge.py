@@ -685,3 +685,69 @@ def test_the_windows_page_editor_stops_where_pages_are_cut():
   assert f"maxLength={{{kb.MAX_PAGE_CHARS}}}" in source
   found, text = kb.read_page([page(body="x" * kb.MAX_PAGE_CHARS)], "dev/release-process", "CDEV0001")
   assert text.endswith("x" * kb.MAX_PAGE_CHARS)
+
+
+# Memory ---------------------------------------------------------------------
+
+MEMORY_APP = {"id": 3, "slug": "memory",
+              "manifest_url": "https://raw.githubusercontent.com/mobius-os/app-memory/main#manifest-id=memory"}
+
+
+class MemoryApi(LearningApi):
+  """LearningApi on a Möbius with the Memory app installed."""
+
+  apps = [MEMORY_APP, {"id": 12, "slug": "slack-bridge", "manifest_url": None}]
+
+  def json(self, method, path, body=None):
+    if method == "GET" and path == "/api/apps/":
+      self.mobius.append((method, path, body))
+      return self.apps
+    return super().json(method, path, body)
+
+
+def learning_start(tmp_path, api):
+  api.history = [{"ts": recent(5 * 86400), "user": "UANA", "text": "We release on Tuesdays"}]
+  b = learner(tmp_path, api)
+  answer_learning(api, b, kb.NOTHING)
+  [create] = [body for m, p, body in api.mobius if p == "/api/app-chats"]
+  [start] = [body for m, p, body in api.mobius if p == "/api/app-chats/start"]
+  return create["agent_access"], start["system_prompt"]
+
+
+def test_a_public_channels_learning_chat_also_saves_its_new_facts_to_memory(tmp_path):
+  access, prompt = learning_start(tmp_path, MemoryApi())
+  assert access == {"scope": "tools", "allow_tools": ["memory.remember", "slack-bridge.read_knowledge"]}
+  assert "memory_remember" in prompt and "new or changed on a page this turn" in prompt
+  assert "never a secret" in prompt
+
+
+def test_a_private_channels_facts_never_reach_memory(tmp_path):
+  api = MemoryApi(channels=[{"id": "CDEV0001", "name": "dev", "private": True}])
+  access, prompt = learning_start(tmp_path, api)
+  assert access == {"scope": "tools", "allow_tools": ["slack-bridge.read_knowledge"]}
+  assert "remember" not in prompt
+  assert not [p for m, p, body in api.mobius if p == "/api/apps/"]  # not even looked up
+
+
+def test_a_channel_shared_with_another_organisation_never_reaches_memory(tmp_path):
+  api = MemoryApi()
+  api.shared = {"CDEV0001"}
+  access, prompt = learning_start(tmp_path, api)
+  assert access["allow_tools"] == ["slack-bridge.read_knowledge"] and "remember" not in prompt
+
+
+def test_without_memory_installed_learning_reaches_only_the_pages(tmp_path):
+  api = MemoryApi()
+  api.apps = [{"id": 12, "slug": "slack-bridge"}]
+  access, prompt = learning_start(tmp_path, api)
+  assert access["allow_tools"] == ["slack-bridge.read_knowledge"] and "remember" not in prompt
+  assert "You can reach nothing but the knowledge pages, through the slack_bridge_read_knowledge tool." in prompt
+
+
+def test_memory_is_found_by_its_manifest_id_before_a_bare_slug():
+  renamed = {**MEMORY_APP, "slug": "memory-2"}
+  assert kb.memory_slug([{"slug": "memory"}, renamed]) == "memory-2"
+  assert kb.memory_slug([{"slug": "memory"}]) == "memory"
+  assert kb.memory_slug([{"slug": "notes"}]) is None
+  assert kb.memory_slug(None) is None
+  assert kb.memory_tool_name("memory-2") == "memory_2_remember"
