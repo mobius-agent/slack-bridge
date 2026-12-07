@@ -320,7 +320,7 @@ function ChatList({ state }) {
       ))}
       {error && <p className="sbp-error" role="alert">{error}</p>}
       <p className="sb-note">
-        Hidden chats keep working and still open from Logs and Schedules. They also stay out of the
+        Hidden chats keep working and still open from Logs and Scheduled tasks. They also stay out of the
         recent chats new Möbius chats are given as context. Switching moves existing chats too, within a minute.
       </p>
     </section>

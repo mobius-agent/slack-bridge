@@ -327,7 +327,7 @@ default. The window saves the choice in `chat-list-owner.json`; the job
 gives new chats that place and, when a switch changes, moves the bridge's
 existing chats of that kind within about a minute. Read-along looks and
 learning runs always stay hidden. A hidden chat still works and opens from Logs
-and Schedules, and Möbius leaves hidden chats out of the recent chats new
+and Scheduled tasks, and Möbius leaves hidden chats out of the recent chats new
 sessions are given as context.
 
 **Usage** counts what the bridge logs, by UTC day: requests people sent the
