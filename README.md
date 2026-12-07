@@ -291,6 +291,31 @@ buttons are replaced by the outcome and who decided it.
 
 This needs **Interactivity** turned on in your Slack app (see **Setup**).
 
+## Google Meet meetings
+
+Ask the bot for a meeting ("set up a 30-minute Meet with ana@example.com
+tomorrow at 10") and a Full chat creates it on **your** Google Calendar with a
+Google Meet link. Your connected Google account organizes every meeting, even
+when a teammate asks for it.
+
+- **Suggested first.** The agent collects the title, date, time and time zone
+  (yours unless someone names another), length (30 minutes by default) and the
+  guests' email addresses, asking for any it doesn't have: Slack doesn't share
+  email addresses with the bot, so it never guesses one. When the time is
+  open, it checks free and busy times and offers a slot. It then posts the
+  meeting as a suggestion with a **Create meeting** button. Pressing it
+  creates the event, sends the invitations and posts the Meet link in the
+  thread.
+- **Google may ask you too.** Google can hold invitations to other people
+  until you confirm them; that confirmation appears in the chat in Möbius.
+- **Limited people** can't reach your calendar. Their meeting requests go to
+  you for approval like any other task.
+
+This needs Google Calendar connected in Möbius (**Settings › Google**) and a
+Möbius that lets an app's chats use a connection it declares: the manifest
+asks only for `google/calendar` (`agent.connections`), never Gmail or Drive,
+and Möbius gives it to the bridge's Full chats only.
+
 ## Scheduled posts
 
 Anyone allowed can ask the bot for a recurring post ("every weekday at 9, post
@@ -361,13 +386,19 @@ the state doesn't grow with every person of every day.
 
 ## Requirements
 
+From 0.17.0 the manifest declares the Google Calendar connection
+(`agent.connections`), so the bridge installs only on a Möbius that lets an
+app's chats use the connections it declares. An older Möbius refuses the
+manifest ("mobius.json `agent` must be an object with scope, allow_tools and
+reason"): update Möbius first, or stay on 0.16.0.
+
 Limited, reading along, learning and web-only scheduled posts rely on
 Möbius confining one app chat: the bridge creates the chat with `agent_access` and
 starts it only when Möbius echoes that access back. On a Möbius without that
 support, those requests are refused (never run unconfined), the window says
 Möbius needs an update, and the bridge waits 6 hours before trying again, so
 refusals don't leave an empty chat each time. Full people, and schedules the
-owner gave full access, work on any Möbius.
+owner gave full access, work on any Möbius that installs this version.
 
 ## Setup
 

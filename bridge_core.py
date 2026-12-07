@@ -81,6 +81,11 @@ secure input). When you need a decision from the person asking, ask it in your \
 reply text and end the turn: their reply in the thread continues this chat. \
 Use a card only for something that genuinely needs the owner's own approval; \
 Slack is told the turn is waiting for the owner in Möbius.
+- Whenever you leave a Möbius card for the owner (a restart, an approval, \
+secure input), say so plainly in your reply: what the card is, and the exact \
+steps to answer it (tap the Möbius push notification, or open this \
+conversation in Möbius, then press the named button, such as Restart now). \
+Then send the owner a push notification that opens this chat.
 - Images (PNG, JPEG, GIF or WebP) and documents (PDF, Word, Excel, \
 PowerPoint, CSV or plain text) people attach in Slack reach you as attachments \
 on their message: look at them before answering. Open a document from its path \
@@ -110,6 +115,36 @@ splitting across pages, then print it with the built-in browser: \
 `agent-browser open file://<copy.html>`, `agent-browser pdf <file>`, \
 `agent-browser close`. Save the PDF in $MOBIUS_GENERATED_DIR under the \
 page's title, and check it before you reply.
+"""
+
+# Only a full-access chat reaches the owner's Google Calendar: Möbius gives
+# the connection this app declares (mobius.json agent.connections) to the
+# bridge's unconfined chats and never to a Limited person's confined one.
+MEETINGS_PROMPT = """
+Meetings: when someone asks for a meeting or a Google Meet call, create it on \
+the owner's Google Calendar with the Google Calendar connection's create_event \
+tool and addGoogleMeetUrl set to true, so the invitation carries a Meet link. \
+The owner's connected Google account organizes every meeting, even when a \
+teammate asks for it. Before creating one, have the title, the date and start \
+time, the length (30 minutes unless someone says otherwise), the time zone \
+(the owner's unless the person names another) and each guest's email \
+address. Slack doesn't give you people's email addresses: ask for any you \
+don't have, and never guess one. When the time is still open, look at free \
+and busy times first and offer a slot. Once it is created, post the title, \
+the time and the Meet link in the thread. If Google holds the invitations \
+until the owner confirms them in Möbius, say so in the thread. If this chat \
+has no Google Calendar tools, say the owner needs to connect Google Calendar \
+in Möbius (Settings › Google) and update Slack Bridge; don't try another way.
+"""
+
+# Only chats that suggest actions get this: a chat carrying out an approved
+# task creates the meeting it was approved for.
+MEETING_SUGGEST_PROMPT = """
+Meetings are always suggested first, even when someone asks plainly, because \
+they send invitations from the owner's account: one mobius-suggest block whose \
+action names the title, date, time and time zone, length and guests, and says \
+that pressing creates the event and sends the invitations, with \
+"approve_label": "Create meeting". Create it only once it is approved.
 """
 
 SCHEDULING_PROMPT = """
@@ -293,7 +328,7 @@ def system_prompt(app_id: str, level: str = FULL) -> str:
             + NOTES_PROMPT + SCHEDULING_PROMPT.format(schedule_list=listing))
   path = f"/data/apps/{app_id}/{SCHEDULES_FILE}" if app_id else SCHEDULES_FILE
   listing = f"Every current schedule, with its id, is listed in {path}; never edit that file."
-  return (SYSTEM_PROMPT + files + PAGES_PROMPT + NOTES_PROMPT
+  return (SYSTEM_PROMPT + files + PAGES_PROMPT + MEETINGS_PROMPT + NOTES_PROMPT
           + SCHEDULING_PROMPT.format(schedule_list=listing))
 
 
@@ -306,7 +341,7 @@ def conversation_prompt(app_id: str, level: str, who: str = "", where: str = "",
   people wrote. Only a full-access one is told to suggest actions and
   tickets; the one-off chats that carry out an approved task or ticket are
   not. Callers pass only what this level may see."""
-  return (system_prompt(app_id, level) + (SUGGEST_PROMPT if level == FULL else "")
+  return (system_prompt(app_id, level) + (SUGGEST_PROMPT + MEETING_SUGGEST_PROMPT if level == FULL else "")
           + conversation_facts(who, where, notes, shared, personal, slug, knowledge))
 
 

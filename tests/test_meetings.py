@@ -1,0 +1,48 @@
+"""Meetings: full-access chats create Google Meet meetings on the owner's calendar.
+
+Run: python3 -m pytest -q tests  (from the app folder)
+"""
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import bridge_core as core  # noqa: E402
+
+
+def test_full_chats_create_meetings_with_a_meet_link_on_the_owners_calendar():
+  prompt = core.system_prompt("12", core.FULL)
+  assert "Meetings:" in prompt
+  assert "addGoogleMeetUrl" in prompt
+  assert "organizes every meeting, even when a teammate asks" in prompt
+  assert "never guess one" in prompt   # Slack gives the bot no email addresses
+
+
+def test_meetings_are_suggested_first_in_threads_but_not_in_approved_task_chats():
+  thread = core.conversation_prompt("12", core.FULL)
+  assert '"approve_label": "Create meeting"' in thread
+  # A chat carrying out an approved task (built on system_prompt alone)
+  # creates the meeting it was approved for instead of suggesting it again.
+  assert "Create meeting" not in core.system_prompt("12", core.FULL)
+
+
+def test_limited_chats_are_not_told_about_the_calendar_they_cannot_reach():
+  # Möbius never gives a confined chat the owner's connections; a Limited
+  # person's meeting goes through asking the owner like any other task.
+  assert "Meetings:" not in core.system_prompt("12", core.LIMITED)
+  assert "Create meeting" not in core.conversation_prompt("12", core.LIMITED)
+
+
+def test_the_manifest_asks_only_for_google_calendar():
+  agent = json.loads((ROOT / "mobius.json").read_text())["agent"]
+  assert agent["scope"] == "admin"
+  assert agent["connections"] == ["google/calendar"]
+
+
+def test_every_chat_says_in_slack_how_to_answer_a_card_left_in_mobius():
+  # Slack can't show Möbius cards, so the thread must say what to press, where.
+  for level in core.LEVELS:
+    prompt = core.system_prompt("12", level)
+    assert "exact steps to answer it" in prompt
+    assert "push notification that opens this chat" in prompt
