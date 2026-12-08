@@ -409,6 +409,15 @@ function scheduleWhen(s) {
   return `${on} at ${at}${s.tz && s.tz !== here ? ` (${s.tz.replace(/_/g, ' ')})` : ''}`
 }
 
+// Where a post lands. A direct message is sent by the bot to a person (the one
+// named in `to`, or whoever set it up in their own DM with the bot), so the
+// bridge's "a direct message to the Möbius bot" would read backwards here.
+function scheduleDestination(s) {
+  const to = s.to?.name || (String(s.channel || '').startsWith('D')
+    ? (s.created_by?.name || 'the person who set it up') : '')
+  return to ? `Direct message from the Möbius bot to ${to}` : s.where
+}
+
 const SCHEDULE_TABS = [
   { id: 'all', label: 'All tasks', keep: () => true },
   { id: 'active', label: 'Active', keep: (s, paused) => !paused },
@@ -483,7 +492,7 @@ function Schedules({ state }) {
                 <div className="sb-sched-body" id={bodyId}>
                   <dl className="sb-facts">
                     <dt>Posts to</dt>
-                    <dd>{s.where}</dd>
+                    <dd>{scheduleDestination(s)}</dd>
                     <dt>Set up by</dt>
                     <dd>
                       {s.created_by?.name || 'someone'}
