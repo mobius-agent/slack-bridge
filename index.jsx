@@ -692,7 +692,8 @@ export default function App({ token, appId }) {
             <h1>Usage</h1>
             <p className="sb-sub">
               How much your team uses the bot: requests people sent it, scheduled posts, offers made while
-              reading along and learning runs, day by day since counting started. Each of these runs on your AI plan.
+              reading along and learning runs, day by day since counting started, with how fast it answers, which
+              model answered, and the tokens and estimated cost it used on your AI plan.
             </p>
           </header>
           <Usage usage={status?.usage} />
