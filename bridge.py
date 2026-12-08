@@ -55,7 +55,7 @@ LESSON_DECISION_MESSAGES = {
 DECISION_POLL_SECONDS = 15
 CHECK_FAILED = "Möbius can't check access right now. Please try again shortly."  # how soon an Allow reaches the person waiting
 READ_FAILURES_BEFORE_GIVING_UP = 15     # about a minute of refused reads
-ACTIVITY_KEEP = 30
+ACTIVITY_KEEP = 100             # Logs shows 20 and the rest on Show more
 # Days the Usage page keeps each day's people and places for (its longest
 # range is 90 days, plus one so a day is never folded while still shown).
 USAGE_DETAIL_DAYS = 91
