@@ -12,7 +12,7 @@ const TILES = [
   { id: 'people', label: 'People', hint: 'who sent at least one' },
   { id: 'scheduled', label: 'Scheduled posts', hint: 'posted on a schedule' },
   { id: 'offers', label: 'Offers', hint: 'help, reviews or tickets offered while reading along' },
-  { id: 'learning', label: 'Learning runs', hint: 'that added knowledge pages or skills' },
+  { id: 'learning', label: 'Learning runs', hint: 'that saved facts to Memory or added skills' },
   { id: 'refused', label: 'Turned away', hint: 'requests from people without access' },
 ]
 const DM = 'a direct message to the Möbius bot'

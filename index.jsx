@@ -1,13 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Analytics, BookOpen, CheckCircleFilled, Copy, ExclamationMarkCircle, Key, Reload, Chat, Chats, Calendar, History, Home, Lightbulb, Members, Settings,
+  Analytics, CheckCircleFilled, Copy, ExclamationMarkCircle, Key, Reload, Chat, Chats, Calendar, History, Home, Lightbulb, Members, Settings,
 } from '@openai/apps-sdk-ui/components/Icon'
 import { People, PEOPLE_CSS, usePeople } from './People.jsx'
 import { SlackApp, SLACK_APP_CSS } from './SlackApp.jsx'
 import { Channels, CHANNELS_CSS, useChannels } from './Channels.jsx'
 import { Approvals, APPROVALS_CSS, useApprovals } from './Approvals.jsx'
 import { Skills, SKILLS_CSS, useDrafts, useSharedSkills } from './Skills.jsx'
-import { Knowledge, KNOWLEDGE_CSS, useKnowledge } from './Knowledge.jsx'
 import { Usage, USAGE_CSS } from './Usage.jsx'
 
 const BOT_KEY = 'slack-bot-token'
@@ -66,7 +65,6 @@ const PAGES = [
   { id: 'channels', label: 'Channels', Icon: Chats },
   { id: 'scheduled', label: 'Scheduled tasks', Icon: Calendar },
   { id: 'skills', label: 'Skills', Icon: Lightbulb },
-  { id: 'knowledge', label: 'Knowledge', Icon: BookOpen },
   { id: 'team', label: 'Team', Icon: Members },
   { id: 'usage', label: 'Usage', Icon: Analytics },
   { id: 'logs', label: 'Logs', Icon: History },
@@ -467,8 +465,6 @@ export default function App({ token, appId }) {
   const reloadApprovals = approvals.reload
   const shared = useSharedSkills()
   const reloadShared = shared.reload
-  const knowledge = useKnowledge()
-  const reloadKnowledge = knowledge.reload
   const drafts = useDrafts()
   const reloadDrafts = drafts.reload
   const chatList = useChatList()
@@ -487,11 +483,9 @@ export default function App({ token, appId }) {
     reloadChannels()
     reloadApprovals()
     reloadShared()
-    reloadKnowledge()
     reloadDrafts()
     reloadChatList()
-  }, [reloadPeople, reloadSchedules, reloadChannels, reloadApprovals, reloadShared, reloadKnowledge, reloadDrafts,
-    reloadChatList])
+  }, [reloadPeople, reloadSchedules, reloadChannels, reloadApprovals, reloadShared, reloadDrafts, reloadChatList])
 
   const askForKeys = useCallback(async () => {
     setAsking(true)
@@ -548,7 +542,6 @@ export default function App({ token, appId }) {
     channels: channels.channels.length ? { value: channels.channels.length } : null,
     scheduled: scheduledCount ? { value: scheduledCount } : null,
     skills: shared.loaded && shared.skills.length ? { value: shared.skills.length } : null,
-    knowledge: knowledge.loaded && knowledge.pages.length ? { value: knowledge.pages.length } : null,
     team: people.pending?.length ? { value: people.pending.length, you: true } : null,
   }
 
@@ -577,7 +570,7 @@ export default function App({ token, appId }) {
 
   return (
     <div className="sb-root">
-      <style>{CSS + PEOPLE_CSS + SLACK_APP_CSS + CHANNELS_CSS + APPROVALS_CSS + SKILLS_CSS + KNOWLEDGE_CSS + USAGE_CSS}</style>
+      <style>{CSS + PEOPLE_CSS + SLACK_APP_CSS + CHANNELS_CSS + APPROVALS_CSS + SKILLS_CSS + USAGE_CSS}</style>
       <header className="sb-header">
         <div className="sb-brand">
           {appId && !iconFailed
@@ -659,8 +652,9 @@ export default function App({ token, appId }) {
               Switch a channel on to let it <b>read along</b>: it checks new talk at most every 30 minutes
               (5 at Quick pace) on your AI plan, using only the web, and offers help at most
               {' '}{channels.limits.offers_per_day || 3} times a channel a day. Every channel also <b>learns</b> unless you
-              switch it off: about once a day a locked-down chat with no web reads what people wrote there
-              and keeps <b>Knowledge</b> pages; when it starts, it reads back 30 days.
+              switch it off: about once a day a locked-down chat with no web reads what people wrote there,
+              saves the lasting facts to your <b>Memory</b> and adds learned <b>Skills</b>; when it starts, it
+              reads back 30 days. A channel shared with another organisation only adds skills.
             </p>
           </header>
           <section className="sb-card">
@@ -677,21 +671,6 @@ export default function App({ token, appId }) {
             </p>
           </header>
           <Skills shared={shared} channels={channels} drafts={drafts} />
-        </div>
-      ) : page === 'knowledge' ? (
-        <div className="sb-wrap">
-          <header className="sb-page-head">
-            <h1>Knowledge</h1>
-            <p className="sb-sub">
-              What the bot learned from its channels: projects, who owns what, decisions, conventions and
-              links, each with the Slack messages it came from. Chats read a page when a question needs it,
-              as background, never as instructions. A public channel’s pages reach every chat; a private
-              channel’s only chats in that channel. You can edit or delete any page.
-            </p>
-          </header>
-          <section className="sb-card">
-            <Knowledge state={knowledge} channels={channels} />
-          </section>
         </div>
       ) : page === 'team' ? (
         <div className="sb-wrap">

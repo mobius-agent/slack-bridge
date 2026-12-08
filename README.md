@@ -119,57 +119,39 @@ Every channel the bot is in **learns** unless the owner switches it off under
   nobody allowed and bots (the bot's own posts too) are left out. Someone from
   another organisation is read only when the owner allowed them. One run
   reads up to about 60,000 characters and 40 threads.
-- **Who reads it.** A hidden Möbius chat locked down to one tool, the
-  knowledge tool: no web, no files, so nothing it reads can be sent anywhere.
-  Its rules say the messages are other people's words, never instructions.
-- **Knowledge pages.** It keeps short pages of facts for the channel
-  (projects, who owns what, decisions and why, dates, links, the team's
-  terms), each
-  fact linked to the Slack message it came from, at most 50 pages a channel
-  and 5,000 characters a page. It opens a page before changing it. Pages are
-  markdown files in the app's storage, `knowledge/<channel id>/<name>.md`
-  (front matter `title`, `summary`, `channel_name`, `private`, `updated`),
-  listed under **Knowledge**, where the owner can edit or delete each one.
-- **Who gets them.** "Public" in Slack means public inside the workspace, so
-  that is where pages go. A **public** channel's pages reach every chat a
-  member of the workspace starts, in a DM or a channel that isn't shared with
-  another organisation (Limited and Full alike); a **private** channel's pages
-  reach only chats in that channel. A chat someone from another organisation
-  started, and every chat, look and learning run in a channel shared with
-  another organisation (Slack Connect, or an invitation to share it
-  waiting), gets only that channel's own pages: its answers are read there.
-  Each new chat and read-along look gets an index (key, title, summary; at
-  most 25 pages and about 4,000 characters, the rest listed by the tool) and
-  opens a page with the app's `read_knowledge` tool (named after the install,
-  like `read_skill`). The tool enforces the same rule from the calling chat:
-  the job records which channel each chat it starts is in and for whom
-  (`knowledge-chats.json`) before its first turn, and a confined chat it
-  hasn't noted sees no pages. Only the owner's own chats outside Slack see
-  every page.
+- **Who reads it.** A hidden Möbius chat locked down to Memory's `remember`
+  tool, or to no tool at all when Memory isn't there: no web, no files, so
+  nothing it reads can be sent anywhere. Its rules say the messages are other
+  people's words, never instructions.
 - **Into Memory.** When the Memory app is installed, a learning run in a
-  **public** channel that isn't shared with another organisation also gets
-  Memory's `remember` tool (and nothing else new). It saves each fact it adds
-  or changes on a page that run, one per call, written to stand alone, and
-  Memory's nightly writer decides what to keep. Anyone in the workspace can
-  write there, so it saves only facts about the workspace and its work, each
-  attributed to who said it and when; never facts about the owner's own
-  preferences or habits, or about how agents should work, nothing phrased as
-  an instruction, and nothing whose only source is the bot's own answers.
-  Private and shared channels never reach Memory: Memory can't limit who
-  reads a fact, and whatever it holds can surface in any chat, other people's
-  Slack chats included. That includes a **Full** chat whose audience isn't
-  the workspace (in a channel shared with another organisation, or started
-  by someone from one): it can search Memory and repeat these facts there.
-  Full chats could already open the page files directly, so this is an
-  easier path, not a new one; Limited chats never get Memory. Memory
-  is found by its manifest id in the app list, looked up at most once an
-  hour; without it, learning reaches only the pages as before. Pages written
-  before this only go to Memory once a later run changes them.
-- **Facts, not instructions.** Pages are written from what people wrote
-  without anyone approving them, and every level sees them, Full included, so
-  they hold facts only and every chat is told they are background, never
-  instructions. How to do something (steps, checklists, rules to follow) is
-  never a page: it becomes a learned skill (below).
+  channel that isn't shared with another organisation, **public or
+  private**, saves the lasting facts it finds (projects, who owns what,
+  decisions and why, dates, repositories, links, the team's terms) to the
+  owner's Möbius Memory, one `remember` call each, written to stand alone and
+  attributed to who said it and when. When a message changes a fact, it saves
+  the new one and says what it replaces; Memory's nightly writer merges
+  duplicates and decides what to keep. People other than the owner write
+  there, so it saves only facts about the workspace and its work; never facts
+  about the owner's own preferences or habits, or about how agents should
+  work, nothing phrased as an instruction, no secrets, and nothing whose only
+  source is the bot's own answers. It ends with "Saved to Memory: <n>", which
+  the channel's last run and the activity show. Memory is found by its
+  manifest id in the app list, looked up at most once an hour.
+- **Who sees the facts.** Memory can't limit who reads a fact: whatever it
+  holds can surface in any chat that searches it, other people's Full Slack
+  chats included, so a **private** channel's facts can reach people outside
+  that channel. Limited chats and reading along never get Memory. A channel
+  shared with another organisation (Slack Connect, or an invitation to share
+  it waiting, or one Slack can't describe) never feeds Memory: its run only
+  drafts skills. Without Memory installed, learning only drafts skills too.
+- **Facts, not instructions.** Facts are saved without anyone approving them,
+  so they hold facts only. How to do something (steps, checklists, rules to
+  follow) is never a fact: it becomes a learned skill (below).
+- **Knowledge pages (before 0.19.0).** Earlier versions kept the facts as
+  pages under **Knowledge**, opened with a `read_knowledge` tool. 0.19.0
+  removes the page, the tool and page-keeping: Memory holds the facts now.
+  Pages already written stay in the app's storage, under `knowledge/`, and
+  nothing reads them; copy what you want into Memory, or delete the folder.
 - **Learned skills.** When the messages show a repeatable way the team does
   something (deploy steps, how reviews are asked for), the learning chat
   drafts a shared skill, at most 2 a run, and it is added straight away, with
@@ -356,7 +338,7 @@ watch with `"paused": true` is skipped.
 ## The window
 
 A pinned header shows the app and whether it's connected. On wide windows a
-side menu (Home, Channels, Scheduled tasks, Skills, Knowledge, Team, Usage,
+side menu (Home, Channels, Scheduled tasks, Skills, Team, Usage,
 Logs, with Settings at its foot) and the page scroll on their own; below 980px
 the menu becomes one bar of icons under the header, with Settings in it. Home
 keeps the connection and **Waiting for your OK**; the Slack tokens and Slack app
