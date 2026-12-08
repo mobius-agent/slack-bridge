@@ -63,7 +63,6 @@ USAGE_DETAIL_DAYS = 91
 REPLY_BANDS = ((30, "30s"), (60, "1m"), (120, "2m"), (300, "5m"))
 # How long a finished chat's runs may take to report their tokens and cost.
 SPEND_SETTLE_SECONDS = 3600
-SPEND_COUNTED_KEEP = 500        # chats whose counted run ids are remembered
 SEEN_KEEP = 500
 SCHEDULE_OWNER_FILE = "schedule-owner.json"  # {"paused", "deleted", "full": [ids]}, written only by the window
 SCHEDULE_TICK_SECONDS = 30
@@ -313,8 +312,8 @@ class State:
     self.data.setdefault("releases", {})        # watch id -> {sha, checked_at, posted_at, last, problem}
     self.data.setdefault("learn", {})           # channel id -> {read_from, last_run, more, failed, pending, last}
     self.data.setdefault("drafts", {})          # id -> a skill a learning run drafted, and its outcome
-    self.data.setdefault("spend_due", {})       # chat id -> {kind, at}: finished, tokens and cost not yet counted
-    self.data.setdefault("spend_counted", {})   # chat id -> run ids already counted for the Usage page
+    self.data.setdefault("spend_due", {})       # chat id -> {kind, at, scope?, spend_runs?}: tokens and cost not yet counted
+    self.data.pop("spend_counted", None)        # run-id lists of a pre-release 0.21.0 build
     self.data.pop("chat_channels", None)        # where each chat was, for knowledge pages (gone since 0.19.0)
     if "usage" not in self.data:                # {since, days: {YYYY-MM-DD: counts}}, for the Usage page
       seed = [e for e in reversed(self.data["activity"]) if e.get("at")]
@@ -1214,7 +1213,7 @@ class Bridge:
       self.state.tally_reply(None if thread.get("owner_wait") or not started
                              else time.time() - float(started), answered_by)
     thread.pop("owner_wait", None)
-    self.note_spend(thread["chat_id"], "requests")
+    self.note_spend(thread["chat_id"], "requests", scope)
     live_ts = (thread.pop("stream", None) or {}).get("ts", "")
     if text:  # empty when the whole answer was a suggestion, posted as its card
       try:
@@ -1243,22 +1242,34 @@ class Bridge:
 
   # Tokens and cost ----------------------------------------------------------------
 
-  def note_spend(self, chat_id: str | None, kind: str) -> None:
+  def note_spend(self, chat_id: str | None, kind: str, scope: str | None = None) -> None:
     """Queue a chat whose turn just ended, so settle_spend counts its runs'
-    tokens and cost for the Usage page (saved with the caller's save)."""
+    tokens and cost for the Usage page (saved with the caller's save).
+    ``scope`` names the Slack thread a request chat answers: a follow-up
+    there revisits the same chat, so how far its runs are counted is kept
+    on the thread and picked up here. Every other chat runs once and is
+    forgotten once settled."""
     if chat_id:
-      self.state.data["spend_due"][chat_id] = {"kind": kind, "at": time.time()}
+      item = self.state.data["spend_due"].setdefault(chat_id, {})  # a re-queued chat keeps its mark
+      item.update(kind=kind, at=time.time())
+      thread = self.state.threads.get(scope or "")
+      if thread is not None and thread.get("chat_id") == chat_id:
+        item["scope"] = scope
+        item.setdefault("spend_runs", int(thread.get("spend_runs") or 0))
 
   async def settle_spend(self) -> None:
     """Count the tokens and cost of every finished run of the queued chats,
-    each run once. A run still reporting keeps its chat queued for up to
-    SPEND_SETTLE_SECONDS. A Möbius that doesn't show apps their chats' usage
-    marks the page so, and nothing is counted until it does."""
+    each run once. A chat's runs come one after another, so how far they are
+    counted is one number on its queued entry, written back to its thread
+    while the thread still uses that chat. A run still reporting keeps its
+    chat queued for up to SPEND_SETTLE_SECONDS. When every read is refused,
+    this Möbius doesn't show apps their chats' usage: the page says so, and
+    nothing is counted until it does."""
     due = self.state.data["spend_due"]
     if not due:
       return
     usage = self.state.data["usage"]
-    counted_by_chat = self.state.data["spend_counted"]
+    refused, read_any = [], False
     for chat_id, item in list(due.items()):
       expired = time.time() - float(item.get("at") or 0) > SPEND_SETTLE_SECONDS
       try:
@@ -1268,29 +1279,34 @@ class Bridge:
           due.pop(chat_id)
         continue
       if report is None:
-        usage["spend_unavailable"] = True
-        due.clear()
-        break
+        refused.append(chat_id)
+        if expired:
+          due.pop(chat_id)
+        continue
+      read_any = True
       usage.pop("spend_unavailable", None)
       usage.setdefault("spend_since", int(time.time()))
-      counted = counted_by_chat.pop(chat_id, [])  # re-added last: newest kept
-      still_running = False
-      for run in report.get("runs") or []:
-        if not run.get("id") or run["id"] in counted:
-          continue
+      runs = report.get("runs") or []
+      counted = int(item.get("spend_runs") or 0)
+      while counted < len(runs):
+        run = runs[counted]
         ended = run_ended_at(run)
         if ended is None:
-          still_running = True
-          continue
+          break  # still reporting; the runs after it wait for it
         self.state.tally_spend(ended, item.get("kind") or "requests",
                                int(run.get("input_tokens") or 0), int(run.get("output_tokens") or 0),
                                float(run["cost_usd"]) if run.get("cost_usd") is not None else None)
-        counted.append(run["id"])
-      counted_by_chat[chat_id] = counted[-100:]
-      if not still_running or expired:
+        counted += 1
+      item["spend_runs"] = counted
+      thread = self.state.threads.get(item.get("scope") or "")
+      if thread is not None and thread.get("chat_id") == chat_id:  # not once it moved on to a new chat
+        thread["spend_runs"] = counted
+      if counted >= len(runs) or expired:
         due.pop(chat_id)
-    for chat_id in list(counted_by_chat)[:-SPEND_COUNTED_KEEP]:
-      counted_by_chat.pop(chat_id)
+    if refused and not read_any:
+      usage["spend_unavailable"] = True
+      for chat_id in refused:
+        due.pop(chat_id, None)
     self.state.save()
 
   # Scheduled posts -----------------------------------------------------------------
