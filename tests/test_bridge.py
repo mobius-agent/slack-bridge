@@ -805,3 +805,219 @@ def test_usage_folds_who_and_where_of_days_past_the_longest_range(tmp_path):
     "people": {"U1": {"n": 3, "name": "Ana B"}, "U2": {"n": 2}}, "places": {"#dev": 3, "#ops": 2}}
   # A day the 90-day range still shows keeps its own.
   assert days[shown]["people"] == {"U3": {"n": 1}}
+
+
+# Reply time, models, tokens and cost on the Usage page -------------------------
+
+def today_usage(b):
+  return b.state.data["usage"]["days"][time.strftime("%Y-%m-%d", time.gmtime())]
+
+
+def test_an_answer_counts_its_reply_time_and_model_and_queues_its_cost(tmp_path):
+  api, b = make(tmp_path)
+  b.bot_user = BOT
+
+  async def flow():
+    await b.on_event(ev(type="message", channel_type="im", user="UANA", text="status?", ts="5.5", channel="DANA"))
+    api.chats["chat-1"]["effective_agent_settings"] = {"model": "claude-opus-5-5"}
+    api.answer("chat-1", "Up to date.")
+    await settle(b)
+
+  asyncio.run(flow())
+  day = today_usage(b)
+  assert day["replies"] == 1 and day["reply_bands"] == {"30s": 1} and day["reply_s"] < 30
+  assert day["models"] == {"claude-opus-5-5": 1}
+  assert b.state.data["spend_due"]["chat-1"]["kind"] == "requests"
+  assert "owner_wait" not in b.state.threads["slack:T1:DANA:5.5"]
+
+
+def test_an_answer_that_waited_on_the_owner_counts_its_model_but_not_its_time(tmp_path):
+  api, b = make(tmp_path)
+  b.bot_user = BOT
+
+  async def flow():
+    await b.on_event(ev(type="message", channel_type="im", user="UANA", text="restart it", ts="9.0", channel="DANA"))
+    api.answer("chat-1", "This needs the owner's restart.", mid="a1", question=True)
+    for _ in range(100):
+      if api.posts():
+        break
+      await asyncio.sleep(0.01)
+    api.chats["chat-1"]["running"] = True
+    await asyncio.sleep(0.05)
+    api.chats["chat-1"]["effective_agent_settings"] = {"model": "gpt-5.5"}
+    api.answer("chat-1", "Restarted.", mid="a2")
+    await settle(b)
+
+  asyncio.run(flow())
+  day = today_usage(b)
+  assert "replies" not in day and day["models"] == {"gpt-5.5": 1}
+
+
+def test_a_turn_without_a_written_answer_is_not_timed_but_its_cost_is_counted(tmp_path):
+  api, b = make(tmp_path)
+  b.bot_user = BOT
+
+  async def flow():
+    await b.on_event(ev(type="message", channel_type="im", user="UANA", text="hi", ts="5.5", channel="DANA"))
+    api.chats["chat-1"]["running"] = False
+    await settle(b)
+
+  asyncio.run(flow())
+  assert "replies" not in today_usage(b) and "chat-1" in b.state.data["spend_due"]
+
+
+def test_reply_times_fall_into_bands_and_keep_the_slowest(tmp_path):
+  state = bridge.State(tmp_path / "s.json")
+  for seconds in (5, 45, 90, 200, 900):
+    state.tally_reply(seconds, "")
+  day = state.data["usage"]["days"][time.strftime("%Y-%m-%d", time.gmtime())]
+  assert day["reply_bands"] == {"30s": 1, "1m": 1, "2m": 1, "5m": 1, "more": 1}
+  assert (day["replies"], day["reply_s"], day["reply_max"]) == (5, 1240, 900)
+  assert "models" not in day
+
+
+def run_row(rid, ended="2026-12-08T11:30:22.501558", tokens=(100, 10), cost=0.25):
+  return {"id": rid, "ended_at": ended, "input_tokens": tokens[0], "output_tokens": tokens[1], "cost_usd": cost}
+
+
+def test_spend_counts_each_finished_run_once_by_the_day_it_ended(tmp_path, monkeypatch):
+  api, b = make(tmp_path)
+  reports = {"chat-1": {"runs": [run_row("r1"), run_row("r2", ended=None)]}}
+  monkeypatch.setattr(api, "chat_usage", lambda chat_id: reports[chat_id], raising=False)
+  b.note_spend("chat-1", "scheduled")
+  asyncio.run(b.settle_spend())
+  day = b.state.data["usage"]["days"]["2026-12-08"]
+  assert (day["tokens_in"], day["tokens_out"], day["cost"]) == (100, 10, 0.25)
+  assert day["cost_by"] == {"scheduled": 0.25} and day["tokens_by"] == {"scheduled": 110}
+  assert "chat-1" in b.state.data["spend_due"]  # r2 is still running
+  reports["chat-1"]["runs"][1] = run_row("r2", tokens=(50, 5), cost=None)
+  asyncio.run(b.settle_spend())
+  asyncio.run(b.settle_spend())  # nothing left to count twice
+  assert (day["tokens_in"], day["tokens_out"], day["cost"]) == (150, 15, 0.25)
+  assert b.state.data["spend_due"] == {}  # a one-turn chat is forgotten once settled
+  assert "spend_unavailable" not in b.state.data["usage"] and b.state.data["usage"]["spend_since"]
+
+
+def thread_chat(b, scope, chat_id):
+  b.state.threads[scope] = {"chat_id": chat_id, "channel": "CDEV", "thread_ts": "1.0"}
+
+
+def test_a_follow_up_in_the_same_chat_counts_only_its_new_runs(tmp_path, monkeypatch):
+  api, b = make(tmp_path)
+  thread_chat(b, "slack:T1:CDEV:1.0", "chat-1")
+  report = {"runs": [run_row("r1")]}
+  monkeypatch.setattr(api, "chat_usage", lambda chat_id: report, raising=False)
+  b.note_spend("chat-1", "requests", "slack:T1:CDEV:1.0")
+  asyncio.run(b.settle_spend())
+  report["runs"].append(run_row("r2", cost=0.5))
+  b.note_spend("chat-1", "requests", "slack:T1:CDEV:1.0")
+  asyncio.run(b.settle_spend())
+  assert b.state.data["usage"]["days"]["2026-12-08"]["cost"] == 0.75
+  assert b.state.threads["slack:T1:CDEV:1.0"]["spend_runs"] == 2
+
+
+def test_an_old_thread_s_follow_up_counts_only_its_new_runs_after_many_other_chats(tmp_path, monkeypatch):
+  api, b = make(tmp_path)
+  thread_chat(b, "slack:T1:CDEV:1.0", "chat-old")
+  reports = {"chat-old": {"runs": [run_row("r1", cost=1.0)]}}
+  monkeypatch.setattr(api, "chat_usage", lambda chat_id: reports.get(chat_id, {"runs": []}), raising=False)
+  b.note_spend("chat-old", "requests", "slack:T1:CDEV:1.0")
+  asyncio.run(b.settle_spend())
+  for n in range(600):  # scheduled posts, looks and learning runs, each a fresh chat
+    b.note_spend(f"chat-{n}", "scheduled")
+  asyncio.run(b.settle_spend())
+  reports["chat-old"]["runs"].append(run_row("r2", cost=0.5))
+  b.note_spend("chat-old", "requests", "slack:T1:CDEV:1.0")
+  asyncio.run(b.settle_spend())
+  assert b.state.data["usage"]["days"]["2026-12-08"]["cost"] == 1.5
+  assert b.state.data["spend_due"] == {}
+
+
+def test_a_queued_chat_keeps_its_count_when_its_thread_moves_to_a_new_chat(tmp_path, monkeypatch):
+  api, b = make(tmp_path)
+  thread_chat(b, "slack:T1:CDEV:1.0", "chat-1")
+  report = {"runs": [run_row("r1"), run_row("r2", ended=None)]}
+  monkeypatch.setattr(api, "chat_usage", lambda chat_id: report, raising=False)
+  b.note_spend("chat-1", "requests", "slack:T1:CDEV:1.0")
+  asyncio.run(b.settle_spend())
+  thread_chat(b, "slack:T1:CDEV:1.0", "chat-2")  # an approved request starts a new chat there
+  report["runs"][1] = run_row("r2")
+  asyncio.run(b.settle_spend())
+  assert b.state.data["usage"]["days"]["2026-12-08"]["cost"] == 0.5
+  assert b.state.data["spend_due"] == {} and "spend_runs" not in b.state.threads["slack:T1:CDEV:1.0"]
+
+
+def test_a_chat_with_more_than_a_hundred_runs_never_counts_its_old_runs_again(tmp_path, monkeypatch):
+  api, b = make(tmp_path)
+  thread_chat(b, "slack:T1:CDEV:1.0", "chat-1")
+  report = {"runs": [run_row(f"r{n}", cost=0.01) for n in range(101)]}
+  monkeypatch.setattr(api, "chat_usage", lambda chat_id: report, raising=False)
+  b.note_spend("chat-1", "requests", "slack:T1:CDEV:1.0")
+  asyncio.run(b.settle_spend())
+  for n in range(2):
+    report["runs"].append(run_row(f"new{n}", cost=0.01))
+    b.note_spend("chat-1", "requests", "slack:T1:CDEV:1.0")
+    asyncio.run(b.settle_spend())
+  assert round(b.state.data["usage"]["days"]["2026-12-08"]["cost"], 2) == 1.03
+
+
+def test_a_moebius_that_hides_chat_usage_from_apps_marks_the_page(tmp_path, monkeypatch):
+  api, b = make(tmp_path)
+  monkeypatch.setattr(api, "chat_usage", lambda chat_id: None, raising=False)
+  b.note_spend("chat-1", "requests")
+  b.note_spend("chat-2", "reading")
+  asyncio.run(b.settle_spend())
+  assert b.state.data["usage"]["spend_unavailable"] is True and b.state.data["spend_due"] == {}
+  monkeypatch.setattr(api, "chat_usage", lambda chat_id: {"runs": [run_row("r1")]}, raising=False)
+  b.note_spend("chat-3", "requests")
+  asyncio.run(b.settle_spend())  # once Möbius allows it, counting starts
+  assert "spend_unavailable" not in b.state.data["usage"]
+
+
+def test_one_chat_s_refusal_keeps_the_other_chats_counts(tmp_path, monkeypatch):
+  api, b = make(tmp_path)
+  reports = {"chat-1": None, "chat-2": {"runs": [run_row("r1")]}}
+  monkeypatch.setattr(api, "chat_usage", lambda chat_id: reports[chat_id], raising=False)
+  b.note_spend("chat-1", "requests")
+  b.note_spend("chat-2", "reading")
+  asyncio.run(b.settle_spend())
+  assert "spend_unavailable" not in b.state.data["usage"]
+  assert b.state.data["usage"]["days"]["2026-12-08"]["cost_by"] == {"reading": 0.25}
+  assert list(b.state.data["spend_due"]) == ["chat-1"]  # tried again until it expires
+  b.state.data["spend_due"]["chat-1"]["at"] -= bridge.SPEND_SETTLE_SECONDS + 1
+  asyncio.run(b.settle_spend())
+  assert b.state.data["spend_due"] == {}
+
+
+def test_a_usage_read_that_keeps_failing_is_dropped_after_an_hour(tmp_path, monkeypatch):
+  api, b = make(tmp_path)
+
+  def broken(chat_id):
+    raise RuntimeError("503")
+
+  monkeypatch.setattr(api, "chat_usage", broken, raising=False)
+  b.note_spend("chat-1", "requests")
+  asyncio.run(b.settle_spend())
+  assert "chat-1" in b.state.data["spend_due"]
+  b.state.data["spend_due"]["chat-1"]["at"] -= bridge.SPEND_SETTLE_SECONDS + 1
+  asyncio.run(b.settle_spend())
+  assert b.state.data["spend_due"] == {}
+
+
+def test_chat_usage_reads_through_the_participant_session(monkeypatch):
+  api = bridge.Mobius("http://m", "app-token", "7")
+  monkeypatch.setattr(api, "_session", lambda chat_id: ("sess", "inst"))
+  answers = {"/api/chats/c1/usage": (200, {}, b'{"runs": [{"id": "r1"}]}'),
+             "/api/chats/c2/usage": (403, {}, b'{"detail": "Only an owner token can access this endpoint."}'),
+             "/api/chats/c3/usage": (404, {}, b'{"detail": "Not found"}')}
+  seen = []
+
+  def request(method, path, body=None, **kw):
+    seen.append((path, kw.get("bearer"), kw.get("headers")))
+    return answers[path]
+
+  monkeypatch.setattr(api, "request", request)
+  assert api.chat_usage("c1") == {"runs": [{"id": "r1"}]}
+  assert api.chat_usage("c2") is None
+  assert api.chat_usage("c3") == {"runs": []}
+  assert seen[0] == ("/api/chats/c1/usage", "sess", {"X-Mobius-Embed-Instance": "inst"})
