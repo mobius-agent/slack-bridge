@@ -482,9 +482,11 @@ def test_a_one_time_post_runs_once_at_its_moment_and_then_ends():
   assert core.schedule_due(item, 0, at("2026-12-08T15:59")) is None
   assert core.schedule_due(item, 0, at("2026-12-08T16:00:20")) == four
   assert core.schedule_due(item, four, at("2026-12-09T16:00:20")) is None  # never again
-  assert not core.one_time_over(item, at("2026-12-09T15:00"))
-  assert core.one_time_over(item, at("2026-12-09T16:30"))
-  assert not core.one_time_over({**DAILY, "since": 0}, at("2026-12-20T16:30"))
+  ran = {"slot": four, "last": {"outcome": "posted", "at": int(four) + 60}}
+  assert not core.one_time_over(item, ran, at("2026-12-09T15:00"))
+  assert core.one_time_over(item, ran, at("2026-12-09T16:30"))
+  assert not core.one_time_over(item, {}, at("2026-12-20T16:30"))  # never ran: recorded as missed first
+  assert not core.one_time_over({**DAILY, "since": 0}, {"slot": four}, at("2026-12-20T16:30"))
 
 
 @pytest.mark.parametrize("change, reason", [
@@ -659,8 +661,32 @@ def test_a_dm_to_someone_blocked_after_it_was_set_up_waits_and_is_never_sent(tmp
   asyncio.run(flow())
   assert api.posts() == [] and not [p for m, p, _ in api.mobius if p == "/api/app-chats/start"]
   last = b.schedule_run("s1")["last"]
-  assert last["outcome"] == "waiting" and "Ben Novak can't use the bot" in last["detail"]
+  assert last == {"outcome": "missed", "at": last["at"],
+                  "detail": "Ben Novak can't use the bot any more, so it wasn't sent."}
   assert len([p for p in api.pushes() if "didn't post" in p["title"]]) == 1
+
+  async def unblocked():  # its moment is used up: it says so, and never sends later
+    api.access = PeopleApi.access
+    await b.tick_schedules(now=at("2026-12-08T16:10"))
+    await finish_runs(b)
+  asyncio.run(unblocked())
+  assert api.posts() == []
+
+
+def test_a_recurring_dm_to_someone_blocked_waits_until_they_are_let_back_in(tmp_path):
+  api, b = reminder_for_ben(tmp_path)
+  daily = {k: v for k, v in b.schedules[0].items() if k != "date"}
+  b.state.data["schedules"] = [{**daily, "days": [1, 2, 3, 4, 5, 6, 7]}]
+  api.access = BLOCKED_BEN
+
+  async def flow():
+    await b.tick_schedules(now=at("2026-12-08T16:00:10"))
+    await finish_runs(b)
+
+  asyncio.run(flow())
+  last = b.schedule_run("s1")["last"]
+  assert last["outcome"] == "waiting" and last["detail"].startswith("Waiting: Ben Novak can't use the bot")
+  assert "posts again if they get access back" in last["detail"] and api.posts() == []
 
 
 def test_a_dm_whose_recipient_is_blocked_while_it_is_written_is_not_sent(tmp_path):
@@ -675,28 +701,61 @@ def test_a_dm_whose_recipient_is_blocked_while_it_is_written_is_not_sent(tmp_pat
 
   asyncio.run(flow())
   assert api.posts() == []
-  assert b.schedule_run("s1")["last"]["outcome"] == "waiting"
+  assert b.schedule_run("s1")["last"]["outcome"] == "missed"
 
 
-@pytest.mark.parametrize("paused, told", [(False, 1), (True, 0)])
-def test_a_one_time_post_missed_by_too_long_shows_as_missed(tmp_path, paused, told):
+def missed_reminder(tmp_path, ticks):
+  """Ben's 16:00 reminder after ``ticks``: (time, owner's choices) pairs."""
   api, b = reminder_for_ben(tmp_path)
-  api.owner_choices = {"paused": ["s1"]} if paused else {}
 
   async def flow():
-    await b.tick_schedules(now=at("2026-12-08T17:00"))   # the bridge was off at 16:00
-    await b.tick_schedules(now=at("2026-12-08T17:05"))   # recorded once
-    listed = api.published()
-    await b.tick_schedules(now=at("2026-12-09T16:30"))
-    return listed
+    for when, choices in ticks:
+      api.owner_choices = choices
+      await b.tick_schedules(now=at(when))
+      await finish_runs(b)
 
-  listed = asyncio.run(flow())
+  asyncio.run(flow())
+  return api, b
+
+
+def told(api):
+  return len([p for p in api.pushes() if "didn't post" in p["title"]])
+
+
+def test_a_one_time_post_missed_while_the_bridge_was_off_shows_as_missed_and_tells_the_owner(tmp_path):
+  api, b = missed_reminder(tmp_path, [("2026-12-08T17:00", {}), ("2026-12-08T17:05", {})])
   assert api.posts() == [] and not b.schedule_tasks
-  [item] = listed
-  assert item["last"]["outcome"] == "missed"
-  assert ("paused" if paused else "wasn't running") in item["last"]["detail"]
-  assert len([p for p in api.pushes() if "didn't post" in p["title"]]) == told
-  assert b.schedules == []  # still removed a day after its moment
+  [item] = api.published()
+  assert item["last"]["outcome"] == "missed" and "wasn't running" in item["last"]["detail"]
+  assert told(api) == 1  # once
+
+
+def test_a_one_time_post_missed_in_an_outage_longer_than_a_day_is_still_recorded(tmp_path):
+  api, b = missed_reminder(tmp_path, [("2026-12-09T17:00", {})])   # back 25 hours later
+  [item] = api.published()
+  assert item["last"]["outcome"] == "missed" and told(api) == 1
+  assert any(e.get("outcome") == "scheduled post missed" for e in b.state.data["activity"])
+
+  async def later(when):
+    await b.tick_schedules(now=at(when))
+  asyncio.run(later("2026-12-10T16:55"))
+  assert b.schedules  # shown for a day from when it was recorded
+  asyncio.run(later("2026-12-10T17:05"))
+  assert b.schedules == []
+
+
+def test_a_one_time_post_paused_at_its_moment_is_missed_without_a_notification(tmp_path):
+  paused = {"paused": ["s1"]}
+  api, b = missed_reminder(tmp_path, [("2026-12-08T16:00:10", paused), ("2026-12-08T16:45", {})])
+  assert api.posts() == []
+  last = b.schedule_run("s1")["last"]
+  assert last["outcome"] == "missed" and "paused at its time" in last["detail"] and told(api) == 0
+
+
+def test_pausing_after_an_outage_does_not_hide_the_outage(tmp_path):
+  api, b = missed_reminder(tmp_path, [("2026-12-08T17:00", {"paused": ["s1"]})])
+  last = b.schedule_run("s1")["last"]
+  assert "wasn't running" in last["detail"] and told(api) == 1
 
 
 def test_a_recurring_post_missed_by_too_long_is_not_reported():

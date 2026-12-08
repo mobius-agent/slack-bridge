@@ -317,12 +317,14 @@ the date and its previous post.
   it up. A reminder with a condition checks it when it runs and posts nothing
   if it no longer applies. Like every run it is web only (below), so it can
   only check what public pages show, unless the owner gives it full access.
-  The person it messages can also stop it, and it waits instead of sending
-  while that person can't use the bot.
-- **Missed one-time posts.** If Slack Bridge isn't running at a one-time
-  post's moment (or it is paused then) and doesn't catch up within 30 minutes,
-  it is listed as missed for its last day, and the owner hears about it unless
-  they had paused it.
+  The person it messages can also stop it. While that person can't use the
+  bot, a recurring post waits instead of sending; a one-time post isn't sent
+  and shows as missed.
+- **Missed one-time posts.** If a one-time post can't go out at its moment
+  (Slack Bridge isn't running and doesn't catch up within 30 minutes, however
+  long it was off; it is paused then; or someone it needs lost access), it is
+  listed as missed for a day, and the owner hears about it unless they had
+  paused it at that moment.
 - **Web only by default.** A scheduled run can only search the web and open
   public pages, whoever set it up, because nobody reads it before it posts. The
   owner can give one schedule full access under **Scheduled tasks** (it then

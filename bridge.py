@@ -108,7 +108,8 @@ class _Done(Exception):
 
 class ScheduleHeld(Exception):
   """A schedule whose creator, or the person it messages, can't use the bot:
-  it waits instead of posting."""
+  a recurring one waits instead of posting, a one-time one isn't sent. The
+  message is the reason, without a verdict: "Ben can't use the bot any more"."""
 
 
 class Mobius:
@@ -1566,7 +1567,7 @@ class Bridge:
     now = time.time() if now is None else now
     for item in self.schedules:  # a one-time post a day after its moment is over
       task = self.schedule_tasks.get(item["id"])
-      if (core.one_time_over(item, now) and not (task and not task.done())
+      if (core.one_time_over(item, self.schedule_run(item["id"]), now) and not (task and not task.done())
           and not self.schedule_run(item["id"]).get("pending")):
         deleted.add(item["id"])
     if any(s["id"] in deleted for s in self.schedules):
@@ -1583,10 +1584,14 @@ class Bridge:
         continue  # it checks the owner's choices again just before posting
       missed = core.one_time_missed(item, float(self.schedule_run(sid).get("slot") or 0), now)
       if missed is not None and not self.schedule_run(sid).get("pending"):
-        await self.schedule_missed(item, missed, paused=sid in paused, now=now)
+        await self.schedule_missed(item, missed, now=now)
         continue
       if sid in paused:
         run = self.schedule_run(sid)
+        owed = core.schedule_due(item, float(run.get("slot") or 0), now)
+        if owed is not None and run.get("paused_slot") != owed:
+          run["paused_slot"] = owed  # paused at its moment: a miss is the owner's own choice
+          self.state.save()
         if run.pop("pending", None):  # owed from an earlier run: drop it, never post it late
           run["last"] = {"outcome": "stopped", "detail": "Paused before the post went out.",
                          "at": int(now)}
@@ -1604,11 +1609,12 @@ class Bridge:
       self.state.save()
       self.start_schedule_task(item)
 
-  async def schedule_missed(self, item: dict, slot: float, paused: bool, now: float) -> None:
+  async def schedule_missed(self, item: dict, slot: float, now: float) -> None:
     """Record a one-time post whose moment went by without it running, so it
-    shows as missed for the day it stays listed. The owner hears about it
-    unless they had paused it themselves."""
+    shows as missed for a day. The owner hears about it unless it was paused
+    at its moment (noted then by ``tick_schedules``): that was their choice."""
     run = self.schedule_run(item["id"])
+    paused = run.pop("paused_slot", None) == slot
     run["slot"] = slot
     detail = ("It was paused at its time, so it wasn't sent." if paused else
               "Slack Bridge wasn't running at its time, so it wasn't sent.")
@@ -1646,17 +1652,14 @@ class Bridge:
     """A schedule waits while the person who set it up can't use the bot (blocked,
     or no longer let in): it posts again once they can."""
     if not await self.may_use_bot((item.get("created_by") or {}).get("id") or "", "its creator"):
-      raise ScheduleHeld("Waiting: the person who set it up no longer has access. It posts "
-                         "again if they get access back; delete it if it should stop.")
+      raise ScheduleHeld("the person who set it up no longer has access")
 
   async def check_recipient(self, item: dict) -> None:
     """A direct-message schedule waits while the person it messages can't use
     the bot: the bot never messages someone the owner blocked."""
     to = item.get("to") or {}
     if to and not await self.may_use_bot(to.get("id") or "", to.get("name") or "the person it messages"):
-      raise ScheduleHeld(f"Waiting: {to.get('name') or 'the person it messages'} can't use the bot "
-                         "any more, so it isn't sent to them. It sends again if they get access "
-                         "back; delete it if it should stop.")
+      raise ScheduleHeld(f"{to.get('name') or 'the person it messages'} can't use the bot any more")
 
   async def schedule_stopped(self, item: dict) -> str:
     """Why a post that is ready must not go out ('' when it may): the owner
@@ -1729,7 +1732,12 @@ class Bridge:
     except asyncio.CancelledError:
       raise  # the bridge is handing over (or the schedule was deleted)
     except ScheduleHeld as exc:
-      record.update(outcome="waiting", detail=str(exc))
+      reason = str(exc)
+      if core._one_day(item) is not None:  # its moment is claimed: it can't come back later
+        record.update(outcome="missed", detail=f"{reason[:1].upper()}{reason[1:]}, so it wasn't sent.")
+      else:
+        record.update(outcome="waiting", detail=f"Waiting: {reason}. It posts again if they get "
+                      "access back; delete it if it should stop.")
     except ScheduleProblem as exc:
       record.update(outcome="failed", detail=str(exc))
     except SlackError as exc:
@@ -1746,7 +1754,7 @@ class Bridge:
                    detail=f"{item['title']}" + (f": {record['detail']}" if record.get("detail") else ""))
     self.state.save()
     await self.publish_schedules()
-    if record["outcome"] == "failed" or (record["outcome"] == "waiting" and not held_before):
+    if record["outcome"] in ("failed", "missed") or (record["outcome"] == "waiting" and not held_before):
       await asyncio.to_thread(self.api.request, "POST", "/api/notifications/send", {
         "title": f"“{item['title']}” didn't post",
         "body": f"Scheduled post for {item.get('where')}: {record['detail']}"[:900],

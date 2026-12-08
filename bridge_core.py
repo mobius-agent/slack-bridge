@@ -1415,13 +1415,18 @@ def one_time_missed(schedule: dict, done_slot: float, now: float) -> float | Non
   return slot
 
 
-def one_time_over(schedule: dict, now: float) -> bool:
-  """A one-time schedule whose moment is a day gone: its run (or its miss)
-  has been shown long enough, so it is dropped from the list."""
+def one_time_over(schedule: dict, run: dict, now: float) -> bool:
+  """A one-time schedule whose run (or its miss) has been shown for a day,
+  so it is dropped from the list. One whose moment was never run or recorded
+  (``run``'s slot is before it) is not over yet: it is recorded as missed
+  first, however long the bridge was off, and then shown for a day."""
   if _one_day(schedule) is None:
     return False
   slot = latest_slot(schedule, now)
-  return slot is not None and now - slot > ONE_TIME_KEEP_SECONDS
+  if slot is None or float(run.get("slot") or 0) < slot:
+    return False
+  shown = max(slot, float((run.get("last") or {}).get("at") or 0))
+  return now - shown > ONE_TIME_KEEP_SECONDS
 
 
 def post_text(schedule: dict, text: str) -> str:
