@@ -367,6 +367,13 @@ keeps the connection and **Waiting for your OK**; the Slack tokens and Slack app
 setup are under Settings. Logs lists the latest requests, 20 at first and 20
 more per **Show more**; the bridge keeps the latest 100.
 
+**Scheduled tasks** lists each schedule as one row: its title and when it runs
+(in the viewer's own clock and language, naming the time zone only when it
+differs from theirs), with tags for Paused, Posting now and Didn't post. Tabs
+filter All tasks, Active and Paused. Pressing a row opens where it posts, who
+set it up, its access, how the last run went, the instructions, and the
+Pause, full-access, Delete and Last run controls.
+
 **Your Möbius chat list** (under Settings) chooses which of the bridge's chats
 show in the owner's chat list: Slack conversations (threads, approved tasks and
 tickets) and scheduled posts (each run is its own chat). Both are hidden by
