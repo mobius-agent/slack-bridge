@@ -745,12 +745,8 @@ def reply_files(blocks: list) -> tuple:
   return tuple(found)
 
 
-def finished_reply(chat: dict, since_ms: int, posted: set[str]) -> Reply | None:
-  """The newest assistant answer at or after ``since_ms`` not yet posted.
-
-  Only the text after the agent's last tool step is its answer; earlier text
-  is progress narration. Returns None while nothing new has been said.
-  """
+def _newest_answer(chat: dict, since_ms: int, posted: set[str]) -> tuple[str, dict] | None:
+  """The newest assistant message at or after ``since_ms`` not yet posted."""
   for message in reversed(chat.get("messages") or []):
     if message.get("role") != "assistant":
       continue
@@ -759,24 +755,88 @@ def finished_reply(chat: dict, since_ms: int, posted: set[str]) -> Reply | None:
       ts = int(message.get("ts") or 0)
     except (TypeError, ValueError):
       ts = 0
-    if ts < since_ms:
+    if ts < since_ms or not mid or mid in posted:
       return None
-    if not mid or mid in posted:
-      return None
-    blocks = message.get("blocks") or []
-    asks = any(b.get("type") == "question" for b in blocks)
-    last_tool = max(
-      (i for i, b in enumerate(blocks) if b.get("type") == "tool"), default=-1,
-    )
-    tail = [
-      b.get("content") or "" for b in blocks[last_tool + 1:]
-      if b.get("type") == "text"
-    ]
-    text = "\n\n".join(t.strip() for t in tail if t.strip())
-    if not text:
-      text = (message.get("content") or "").strip()
-    return Reply(mid, text, asks, reply_files(blocks))
+    return mid, message
   return None
+
+
+def _last_tool(blocks: list) -> int:
+  return max((i for i, b in enumerate(blocks) if b.get("type") == "tool"), default=-1)
+
+
+def finished_reply(chat: dict, since_ms: int, posted: set[str]) -> Reply | None:
+  """The newest assistant answer at or after ``since_ms`` not yet posted.
+
+  Only the text after the agent's last tool step is its answer; earlier text
+  is progress narration. Returns None while nothing new has been said.
+  """
+  found = _newest_answer(chat, since_ms, posted)
+  if found is None:
+    return None
+  mid, message = found
+  blocks = message.get("blocks") or []
+  asks = any(b.get("type") == "question" for b in blocks)
+  tail = [
+    b.get("content") or "" for b in blocks[_last_tool(blocks) + 1:]
+    if b.get("type") == "text"
+  ]
+  text = "\n\n".join(t.strip() for t in tail if t.strip())
+  if not text:
+    text = (message.get("content") or "").strip()
+  return Reply(mid, text, asks, reply_files(blocks))
+
+
+# Streaming ------------------------------------------------------------------------
+# While a turn runs, Möbius's chat read carries the answer as written so far.
+# The bridge shows it in one thread message it keeps editing, then replaces
+# that message with the finished answer. The bridge's own blocks (suggestions,
+# schedules, notes) are never shown half-written: they only take effect once
+# the answer is finished.
+
+STILL_WORKING = "_⏳ Still working…_"
+_BRIDGE_FENCE = re.compile(r"```[ \t]*mobius-[\w-]*[ \t]*\n[\s\S]*?```", re.I)
+
+
+def without_bridge_blocks(text: str) -> str:
+  """The text with every bridge block taken out, including one still being
+  written at the end (or a fence whose name isn't written yet)."""
+  text = _BRIDGE_FENCE.sub("", text)
+  fences = [m.start() for m in re.finditer(r"```", text)]
+  if len(fences) % 2:  # the last fence is still open
+    start = fences[-1]
+    header, newline, _ = text[start + 3:].partition("\n")
+    name = header.strip().lower()
+    if (not newline and "mobius-".startswith(name[:7])) or name.startswith("mobius-"):
+      text = text[:start]
+  return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def live_text(chat: dict, since_ms: int, posted: set[str]) -> str:
+  """What the agent has written so far in the turn it is still working on.
+
+  Its answer once it has started one (the text after its last tool step),
+  until then its latest progress note. Empty while it has written nothing.
+  """
+  found = _newest_answer(chat, since_ms, posted)
+  if found is None:
+    return ""
+  blocks = found[1].get("blocks") or []
+  texts = [(i, (b.get("content") or "").strip()) for i, b in enumerate(blocks)
+           if b.get("type") == "text"]
+  last_tool = _last_tool(blocks)
+  tail = [t for i, t in texts if i > last_tool and t]
+  text = "\n\n".join(tail) if tail else next((t for _, t in reversed(texts) if t), "")
+  return without_bridge_blocks(text)
+
+
+def stream_preview(text: str) -> str:
+  """The in-progress message: the latest part that fits, marked unfinished."""
+  parts = split_markdown(text, SLACK_MARKDOWN_LIMIT - 200)
+  if not parts:
+    return ""
+  shown = ("…\n\n" if len(parts) > 1 else "") + parts[-1]
+  return f"{shown}\n\n{STILL_WORKING}"
 
 
 def resumes_by_itself(chat: dict) -> bool:

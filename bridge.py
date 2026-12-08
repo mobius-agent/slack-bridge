@@ -31,6 +31,8 @@ BOT_KEY = "slack-bot-token"
 APP_KEY = "slack-app-token"
 RUN_SECONDS = 100 * 60          # the job's app token lasts 2 hours
 POLL_SECONDS = 4
+STREAM_POLL_SECONDS = 1.5       # how often a running turn is read while it streams
+STREAM_EVERY_SECONDS = 2.5      # at most one edit of the in-progress message this often
 NO_ANSWER_SECONDS = 180         # idle with no answer this long: tell Slack
 GIVE_UP_SECONDS = 12 * 3600
 KEY_RETRY_SECONDS = 10 * 60
@@ -601,7 +603,9 @@ class Bridge:
       self.state.save()
       await self.publish_requests()
 
-  async def post(self, channel: str, thread_ts: str, markdown: str) -> None:
+  async def post(self, channel: str, thread_ts: str, markdown: str, replace_ts: str = "") -> None:
+    """Post an answer into the thread. With ``replace_ts`` its first message
+    takes the place of that one (the answer's in-progress message)."""
     for part in core.split_markdown(markdown) or ["(empty reply)"]:
       messages = core.message_blocks(part)
       if not any(b["type"] == "table" for blocks, _ in messages for b in blocks):
@@ -613,6 +617,10 @@ class Bridge:
         }
         if thread_ts:  # none for a scheduled post: it starts its own message
           message["thread_ts"] = thread_ts
+        if replace_ts:
+          ts, replace_ts = replace_ts, ""
+          if await self.replace(ts, message, source):
+            continue
         try:
           await self.slack("chat.postMessage", message, as_json=True)
         except SlackError as exc:
@@ -622,6 +630,60 @@ class Bridge:
           self.state.log(where=channel, outcome="table post refused", detail=str(exc)[:200])
           message["blocks"] = [{"type": "markdown", "text": source}]
           await self.slack("chat.postMessage", message, as_json=True)
+
+  async def replace(self, ts: str, message: dict, source: str) -> bool:
+    """Edit the in-progress message into ``message``. When Slack won't, the
+    in-progress message is removed and the caller posts ``message`` anew."""
+    update = {"channel": message["channel"], "ts": ts, "text": message["text"]}
+    tries = [message["blocks"]] + ([[{"type": "markdown", "text": source}]] if source else [])
+    for blocks in tries:
+      try:
+        await self.slack("chat.update", {**update, "blocks": blocks}, as_json=True)
+        return True
+      except SlackError as exc:
+        self.state.log(where=message["channel"], outcome="stream update refused",
+                       detail=str(exc)[:200])
+        if "ratelimited" in str(exc):
+          break
+    try:
+      await self.slack("chat.delete", {"channel": message["channel"], "ts": ts})
+    except SlackError:
+      pass  # the half-written message stays; the answer still follows it
+    return False
+
+  async def stream(self, thread: dict, chat: dict) -> None:
+    """Show what the agent has written so far in the thread's in-progress
+    message: posted when it first writes something, then edited as it goes."""
+    live = thread.get("stream") or {}
+    if live.get("off"):
+      return
+    text = core.live_text(chat, int(thread.get("since") or 0), set(thread.get("posted") or []))
+    shown = core.stream_preview(text)
+    if not shown or shown == live.get("text"):
+      return
+    if live.get("ts") and time.time() - float(live.get("at") or 0) < STREAM_EVERY_SECONDS:
+      return
+    message = {"channel": thread["channel"], "text": core.fallback_text(text),
+               "blocks": [{"type": "markdown", "text": shown}]}
+    try:
+      if live.get("ts"):
+        await self.slack("chat.update", {**message, "ts": live["ts"]}, as_json=True)
+      else:
+        if thread.get("thread_ts"):
+          message["thread_ts"] = thread["thread_ts"]
+        sent = await self.slack("chat.postMessage", {**message, "unfurl_links": False}, as_json=True)
+        live = {"ts": sent["ts"]}
+    except SlackError as exc:
+      if "ratelimited" not in str(exc):
+        # Stop streaming this answer; it is still posted in full when done.
+        live = {**live, "off": True}
+        self.state.log(where=thread["channel"], chat_id=thread["chat_id"],
+                       outcome="stream stopped", detail=str(exc)[:200])
+      thread["stream"] = live
+      self.state.save()
+      return
+    thread["stream"] = {**live, "text": shown, "at": time.time()}
+    self.state.save()
 
   async def post_files(self, thread: dict, files) -> None:
     """Upload the files an answer delivered into its thread, after its text.
@@ -1045,10 +1107,13 @@ class Bridge:
     started = float(thread["watch_started"])
     last_busy = time.time()
     failures = 0
+    running = False
     while time.time() - started < GIVE_UP_SECONDS:
-      await asyncio.sleep(POLL_SECONDS)
+      # Read more often while the agent is writing, so the thread streams.
+      await asyncio.sleep(min(POLL_SECONDS, STREAM_POLL_SECONDS) if running else POLL_SECONDS)
       try:
         chat = await asyncio.to_thread(self.api.read_chat, chat_id)
+        running = bool(chat.get("running"))
         failures = 0
       except Exception as exc:  # noqa: BLE001 - transient unless it persists
         failures += 1
@@ -1062,6 +1127,8 @@ class Bridge:
       if not core.chat_is_idle(chat) or chat.get("pending_question_id"):
         last_busy = time.time()  # working, or waiting on the owner's card
       if not core.chat_is_idle(chat):
+        if running:
+          await self.stream(thread, chat)
         continue
       posted = set(thread.get("posted") or [])
       reply = core.finished_reply(chat, int(thread.get("since") or 0), posted)
@@ -1083,7 +1150,9 @@ class Bridge:
                  + self.link_suffix(chat_id))
       thread["posted"] = (list(posted) + [reply.message_id])[-50:]
       if reply.asks_owner or chat.get("pending_question_id"):
-        await self.post(thread["channel"], thread["thread_ts"], text.strip())
+        live = thread.pop("stream", None) or {}
+        await self.post(thread["channel"], thread["thread_ts"], text.strip(),
+                        replace_ts=live.get("ts", ""))
         if reply.files:
           await self.post_files(thread, reply.files)
         await self.post_cards(thread, cards)
@@ -1100,11 +1169,17 @@ class Bridge:
 
   async def finish(self, scope: str, text: str, files=(), cards=()) -> None:
     thread = self.state.threads[scope]
+    live_ts = (thread.pop("stream", None) or {}).get("ts", "")
     if text:  # empty when the whole answer was a suggestion, posted as its card
       try:
-        await self.post(thread["channel"], thread["thread_ts"], text)
+        await self.post(thread["channel"], thread["thread_ts"], text, replace_ts=live_ts)
       except SlackError as exc:
         self.state.log(where=thread["channel"], outcome="reply failed", detail=str(exc)[:200])
+    elif live_ts:  # nothing written to keep: the in-progress message goes
+      try:
+        await self.slack("chat.delete", {"channel": thread["channel"], "ts": live_ts})
+      except SlackError:
+        pass
     if files:
       await self.post_files(thread, files)
     if cards:

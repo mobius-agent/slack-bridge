@@ -11,7 +11,11 @@ Replies in that thread continue the same conversation.
   ever runs one copy, so the bridge comes back by itself after a restart.
 - Each Slack thread becomes one agent chat on this Möbius, visible in your chat
   list. The person, channel and message are written at the top of each turn.
-- The agent's closing answer is posted back to the thread as Slack Markdown.
+- The answer streams into the thread while the agent works: as soon as it
+  writes something, one message appears (its progress note, then its answer
+  as written so far, marked ⏳ Still working…) and is edited every few
+  seconds. Suggestion, schedule and note blocks never show half-written.
+- When the agent finishes, that message becomes its closing answer, as Slack Markdown.
   Each Markdown table in it is sent as Slack's own table block with every
   column wrapping, so long cells continue on new lines instead of running off
   the side of the thread (one table a message; a table over Slack's limits of
