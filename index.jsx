@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Analytics, CheckCircleFilled, Copy, ExclamationMarkCircle, Key, Reload, Chat, Chats, Calendar, History, Home, Lightbulb, Members, Settings,
+  Analytics, CheckCircleFilled, Copy, ExclamationMarkCircle, Key, Reload, Chat, ChevronDown, Chats, Calendar, History, Home, Lightbulb, Members, Settings,
 } from '@openai/apps-sdk-ui/components/Icon'
 import { People, PEOPLE_CSS, usePeople } from './People.jsx'
 import { SlackApp, SLACK_APP_CSS } from './SlackApp.jsx'
@@ -11,6 +11,8 @@ import { Usage, USAGE_CSS } from './Usage.jsx'
 
 const BOT_KEY = 'slack-bot-token'
 const APP_KEY = 'slack-app-token'
+// Logs shows this many requests at first, and this many more per Show more.
+const LOG_PAGE = 20
 const KEY_REQUESTS = [
   {
     key: BOT_KEY,
@@ -453,6 +455,7 @@ export default function App({ token, appId }) {
   const [error, setError] = useState('')
   const [page, setPage] = useState('home')
   const [iconFailed, setIconFailed] = useState(false)
+  const [logShown, setLogShown] = useState(LOG_PAGE)
   const mainRef = useRef(null)
   const go = useCallback((id) => { setPage(id); mainRef.current?.scrollTo?.(0, 0) }, [])
   const people = usePeople()
@@ -708,7 +711,7 @@ export default function App({ token, appId }) {
           <section className="sb-card">
             <h2>Recent requests</h2>
             {activity.length === 0 && <p className="sb-empty">Nothing yet. @mention the bot in Slack to try it.</p>}
-            {activity.slice(0, 12).map((a, i) => (
+            {activity.slice(0, logShown).map((a, i) => (
               <div className="sb-row" key={`${a.at}-${i}`}>
                 {a.outcome === 'sent'
                   ? <CheckCircleFilled width={20} height={20} aria-hidden="true" />
@@ -728,6 +731,11 @@ export default function App({ token, appId }) {
               </div>
             ))}
             <div className="sb-actions">
+              {activity.length > logShown && (
+                <button type="button" className="sb-btn quiet" onClick={() => setLogShown((n) => n + LOG_PAGE)}>
+                  <ChevronDown width={16} height={16} />Show more ({activity.length - logShown} older)
+                </button>
+              )}
               <button type="button" className="sb-btn quiet" onClick={load}><Reload width={16} height={16} />Refresh</button>
             </div>
           </section>
