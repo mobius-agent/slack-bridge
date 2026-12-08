@@ -355,7 +355,8 @@ side menu (Home, Channels, Scheduled tasks, Skills, Team, Usage,
 Logs, with Settings at its foot) and the page scroll on their own; below 980px
 the menu becomes one bar of icons under the header, with Settings in it. Home
 keeps the connection and **Waiting for your OK**; the Slack tokens and Slack app
-setup are under Settings.
+setup are under Settings. Logs lists the latest requests, 20 at first and 20
+more per **Show more**; the bridge keeps the latest 100.
 
 **Your Möbius chat list** (under Settings) chooses which of the bridge's chats
 show in the owner's chat list: Slack conversations (threads, approved tasks and
