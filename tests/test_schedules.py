@@ -630,3 +630,91 @@ def test_a_reminder_for_someone_is_sent_to_them_once_and_then_ends(tmp_path):
   assert post["channel"] == "UBEN" and "thread_ts" not in post
   assert post["blocks"][0]["text"].endswith("_Sent by the Möbius bot for ana._")
   assert len(kept) == 1 and b.schedules == []  # listed for a day, then gone
+
+
+def reminder_for_ben(tmp_path):
+  """A Bridge with Full Ana's one-time reminder to Ben for 16:00 on 8 Dec."""
+  api = PeopleApi()
+  b = bridge.Bridge(api, bridge.State(tmp_path / "s.json"), origin="https://m.example")
+  b.bot_user, b.team_id = BOT, "T1"
+  _, schedules, _ = core.apply_schedule_blocks(
+    block({**ONCE, "to": "@Ben"}), FULL_ANA, [], lambda: "s1",
+    int(at("2026-12-08T12:00") * 1000), people={"@Ben": BEN})
+  b.state.data["schedules"] = schedules
+  return api, b
+
+
+BLOCKED_BEN = {"allowed": [{"id": "UANA", "name": "Ana Kovač"}],
+               "blocked": [{"id": "UBEN", "name": "Ben Novak"}]}
+
+
+def test_a_dm_to_someone_blocked_after_it_was_set_up_waits_and_is_never_sent(tmp_path):
+  api, b = reminder_for_ben(tmp_path)
+  api.access = BLOCKED_BEN
+
+  async def flow():
+    await b.tick_schedules(now=at("2026-12-08T16:00:10"))
+    await finish_runs(b)
+
+  asyncio.run(flow())
+  assert api.posts() == [] and not [p for m, p, _ in api.mobius if p == "/api/app-chats/start"]
+  last = b.schedule_run("s1")["last"]
+  assert last["outcome"] == "waiting" and "Ben Novak can't use the bot" in last["detail"]
+  assert len([p for p in api.pushes() if "didn't post" in p["title"]]) == 1
+
+
+def test_a_dm_whose_recipient_is_blocked_while_it_is_written_is_not_sent(tmp_path):
+  api, b = reminder_for_ben(tmp_path)
+
+  async def flow():
+    await b.tick_schedules(now=at("2026-12-08T16:00:10"))
+    await asyncio.sleep(0.02)
+    api.access = BLOCKED_BEN
+    api.answer("chat-1", "Hi Ben, PR 123 is still waiting for your review.")
+    await finish_runs(b)
+
+  asyncio.run(flow())
+  assert api.posts() == []
+  assert b.schedule_run("s1")["last"]["outcome"] == "waiting"
+
+
+@pytest.mark.parametrize("paused, told", [(False, 1), (True, 0)])
+def test_a_one_time_post_missed_by_too_long_shows_as_missed(tmp_path, paused, told):
+  api, b = reminder_for_ben(tmp_path)
+  api.owner_choices = {"paused": ["s1"]} if paused else {}
+
+  async def flow():
+    await b.tick_schedules(now=at("2026-12-08T17:00"))   # the bridge was off at 16:00
+    await b.tick_schedules(now=at("2026-12-08T17:05"))   # recorded once
+    listed = api.published()
+    await b.tick_schedules(now=at("2026-12-09T16:30"))
+    return listed
+
+  listed = asyncio.run(flow())
+  assert api.posts() == [] and not b.schedule_tasks
+  [item] = listed
+  assert item["last"]["outcome"] == "missed"
+  assert ("paused" if paused else "wasn't running") in item["last"]["detail"]
+  assert len([p for p in api.pushes() if "didn't post" in p["title"]]) == told
+  assert b.schedules == []  # still removed a day after its moment
+
+
+def test_a_recurring_post_missed_by_too_long_is_not_reported():
+  assert core.one_time_missed({**DAILY, "since": 0}, 0, at("2026-11-30T11:00")) is None
+
+
+def test_someone_without_full_access_can_only_look_up_themselves(tmp_path):
+  api = PeopleApi()
+  b = bridge.Bridge(api, bridge.State(tmp_path / "s.json"), origin="https://m.example")
+  b.bot_user, b.team_id = BOT, "T1"
+  ema = core.ScheduleOrigin(channel="DEMA", where="a direct message to the Möbius bot",
+                            user="UEMA", user_name="ema", level=core.LIMITED)
+
+  async def check():
+    return [await b.schedule_person(raw, ema) for raw in ("@Ben", "<@UBEN>", "@ema", "<@UEMA>")]
+
+  ben_name, ben_id, me_name, me_id = asyncio.run(check())
+  assert ben_name == ben_id == "only someone with full access can send direct messages to other people"
+  assert me_name == me_id == core.ScheduleTarget(
+    channel="UEMA", where="a direct message to Ema Ben", to={"id": "UEMA", "name": "Ema Ben"})
+  assert not any(m == "users.list" for m, _ in api.calls)  # nobody else's names were read

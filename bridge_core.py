@@ -177,7 +177,10 @@ is nothing worth posting.
 which must still be ahead, and then ends by itself. When it should happen only \
 if something is still true then (for example "remind Ben at 16:00 if he \
 hasn't reviewed PR 123 yet"), the instructions must say how to check that \
-(give exact links and names) and to answer "SKIP:" when it is no longer needed.
+(give exact links and names) and to answer "SKIP:" when it is no longer needed. \
+A run can only search the web and open public pages unless the owner gives \
+that schedule full access, so the condition must be checkable that way (a \
+public pull request page, for example); if it isn't, say so when you set it up.
 - Each post goes to the channel or direct message this thread is in, as a new \
 message. To post in another channel instead, add "channel": "#name" to the \
 block; the bridge accepts it only when the Möbius bot is in that channel and \
@@ -1393,6 +1396,21 @@ def schedule_due(schedule: dict, done_slot: float, now: float) -> float | None:
     return None
   since = float(schedule.get("since") or 0) / 1000
   if slot < since or slot <= done_slot or now - slot > SCHEDULE_CATCH_UP_SECONDS:
+    return None
+  return slot
+
+
+def one_time_missed(schedule: dict, done_slot: float, now: float) -> float | None:
+  """The moment of a one-time schedule that has gone by too long ago to post
+  and never ran (the bridge was off, or it was paused then), or None. It is
+  recorded as missed, so the owner sees it instead of it quietly ending."""
+  if _one_day(schedule) is None:
+    return None
+  slot = latest_slot(schedule, now)
+  if slot is None:
+    return None
+  since = float(schedule.get("since") or 0) / 1000
+  if slot < since or slot <= done_slot or now - slot <= SCHEDULE_CATCH_UP_SECONDS:
     return None
   return slot
 

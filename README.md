@@ -315,7 +315,14 @@ the date and its previous post.
   a channel. The bot only messages people who may use it, only someone with
   Full access can send to anyone but themselves, and each message says who set
   it up. A reminder with a condition checks it when it runs and posts nothing
-  if it no longer applies. The person it messages can also stop it.
+  if it no longer applies. Like every run it is web only (below), so it can
+  only check what public pages show, unless the owner gives it full access.
+  The person it messages can also stop it, and it waits instead of sending
+  while that person can't use the bot.
+- **Missed one-time posts.** If Slack Bridge isn't running at a one-time
+  post's moment (or it is paused then) and doesn't catch up within 30 minutes,
+  it is listed as missed for its last day, and the owner hears about it unless
+  they had paused it.
 - **Web only by default.** A scheduled run can only search the web and open
   public pages, whoever set it up, because nobody reads it before it posts. The
   owner can give one schedule full access under **Scheduled tasks** (it then
