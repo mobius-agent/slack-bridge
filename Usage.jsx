@@ -6,6 +6,10 @@ import React, { useMemo, useState } from 'react'
 // activity log on Logs keeps only the latest few); each day's people and
 // places it folds into `earlier` once the day is past the 90-day range, so
 // "All time" adds those back in. "All time" runs from the first counted day.
+// Each day also holds answered requests' reply times (replies, reply_s,
+// reply_max, reply_bands) and models, and the tokens and cost of every chat
+// the bot ran (tokens_in, tokens_out, cost, tokens_by and cost_by activity).
+// usage.spend_unavailable means this Möbius doesn't show apps that yet.
 const RANGES = [7, 30, 90, 'all']
 const TILES = [
   { id: 'requests', label: 'Requests', hint: 'messages people sent the bot' },
@@ -16,6 +20,21 @@ const TILES = [
   { id: 'refused', label: 'Turned away', hint: 'requests from people without access' },
 ]
 const DM = 'a direct message to the Möbius bot'
+// Reply-time bands the bridge counts (bridge.py REPLY_BANDS), fastest first.
+const BANDS = [['30s', 'Under 30 s'], ['1m', '30 s – 1 min'], ['2m', '1–2 min'], ['5m', '2–5 min'], ['more', 'Over 5 min']]
+// What the bot was doing when it spent tokens (bridge.py note_spend kinds).
+const ACTIVITIES = { requests: 'Requests', scheduled: 'Scheduled posts', reading: 'Reading along', learning: 'Learning' }
+const usd = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 2 })
+const usdSmall = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 4 })
+const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 })
+const money = (n) => (n > 0 && n < 0.01 ? usdSmall : usd).format(n)
+
+function duration(s) {
+  const t = Math.round(s)
+  if (t < 60) return `${t} s`
+  if (t < 3600) return `${Math.floor(t / 60)} min${t % 60 ? ` ${t % 60} s` : ''}`
+  return `${Math.floor(t / 3600)} h${Math.floor((t % 3600) / 60) ? ` ${Math.floor((t % 3600) / 60)} min` : ''}`
+}
 
 export const USAGE_CSS = `
   .sbu-ranges { display: flex; gap: 4px; padding: 3px; border: 1px solid var(--sb-edge); border-radius: 12px;
@@ -107,8 +126,8 @@ function niceMax(n) {
   return Math.ceil(n / step) * step
 }
 
-function Ranked({ title, rows, empty }) {
-  const top = rows[0]?.n || 1
+function Ranked({ title, rows, empty, format = (n) => n.toLocaleString(), note = null }) {
+  const top = Math.max(0, ...rows.map((r) => r.n)) || 1
   return (
     <section className="sb-card">
       <h2>{title}</h2>
@@ -118,13 +137,14 @@ function Ranked({ title, rows, empty }) {
             <li className="sbu-item" key={r.key}>
               <div className="sbu-item-row">
                 <span className="sbu-item-name">{r.label}</span>
-                <span className="sbu-item-n">{r.n}</span>
+                <span className="sbu-item-n">{format(r.n)}</span>
               </div>
               <div className="sbu-meter" aria-hidden="true"><span style={{ width: `${(r.n / top) * 100}%` }} /></div>
             </li>
           ))}
         </ul>
       )}
+      {note && <p className="sb-note">{note}</p>}
     </section>
   )
 }
@@ -138,13 +158,27 @@ export function Usage({ usage }) {
   const rangeText = range === 'all' ? 'all time' : `the last ${range} days`
 
   const summary = useMemo(() => {
-    const totals = { requests: 0, scheduled: 0, offers: 0, learning: 0, refused: 0, problems: 0 }
+    const totals = { requests: 0, scheduled: 0, offers: 0, learning: 0, refused: 0, problems: 0,
+      replies: 0, reply_s: 0, tokens_in: 0, tokens_out: 0, cost: 0 }
+    let slowest = 0
+    let spent = false
     const people = {}
     const places = {}
+    const bands = {}
+    const models = {}
+    const costBy = {}
+    const tokensBy = {}
+    const add = (into, from) => { for (const [k, n] of Object.entries(from || {})) into[k] = (into[k] || 0) + n }
     const folded = range === 'all' && usage?.earlier ? [usage.earlier] : []
     for (const d of [...folded, ...keys.map((k) => days[k])]) {
       if (!d) continue
       for (const t of Object.keys(totals)) totals[t] += d[t] || 0
+      slowest = Math.max(slowest, d.reply_max || 0)
+      if ('tokens_in' in d || 'cost' in d) spent = true
+      add(bands, d.reply_bands)
+      add(models, d.models)
+      add(costBy, d.cost_by)
+      add(tokensBy, d.tokens_by)
       for (const [uid, p] of Object.entries(d.people || {})) {
         const e = people[uid] || (people[uid] = { key: uid, label: p.name || 'Someone in Slack', n: 0 })
         e.n += p.n || 0
@@ -156,12 +190,41 @@ export function Usage({ usage }) {
       }
     }
     const byN = (a, b) => b.n - a.n || a.label.localeCompare(b.label)
+    const rows = (from, label) => Object.entries(from).filter(([, n]) => n > 0)
+      .map(([k, n]) => ({ key: k, label: label(k), n })).sort(byN)
     return {
       totals: { ...totals, people: Object.keys(people).length },
       people: Object.values(people).sort(byN),
       places: Object.values(places).sort(byN),
+      slowest,
+      spent,
+      bands: totals.replies ? BANDS.map(([k, label]) => ({ key: k, label, n: bands[k] || 0 })) : [],
+      models: rows(models, (k) => k),
+      costBy: rows(costBy, (k) => ACTIVITIES[k] || k),
+      tokensBy: rows(tokensBy, (k) => ACTIVITIES[k] || k),
     }
   }, [days, keys, range, usage])
+
+  const t = summary.totals
+  const tokens = t.tokens_in + t.tokens_out
+  const unavailable = !!usage?.spend_unavailable
+  const spendSince = usage?.spend_since ? dayLabel(dayKey(new Date(usage.spend_since * 1000)),
+    { month: 'short', day: 'numeric', year: 'numeric' }) : ''
+  const answerTiles = [
+    { id: 'avg', label: 'Average reply', value: t.replies ? duration(t.reply_s / t.replies) : '—',
+      hint: t.replies ? `from message to answer, over ${t.replies.toLocaleString()} answer${t.replies === 1 ? '' : 's'}`
+        : 'from message to answer' },
+    { id: 'slowest', label: 'Slowest reply', value: t.replies ? duration(summary.slowest) : '—',
+      hint: 'not counting waits for your answer in Möbius' },
+    { id: 'tokens', label: 'Tokens', value: summary.spent ? compact.format(tokens) : '—',
+      hint: summary.spent ? `${compact.format(t.tokens_in)} in · ${compact.format(t.tokens_out)} out`
+        : unavailable ? 'not shown to apps by this Möbius yet' : 'read and written by the AI' },
+    { id: 'cost', label: 'Estimated cost', value: summary.spent ? money(t.cost) : '—',
+      hint: unavailable && !summary.spent ? 'not shown to apps by this Möbius yet' : 'at the AI provider’s list prices' },
+  ]
+  const spendNote = unavailable
+    ? 'This Möbius doesn’t let apps read the tokens and cost of their chats yet. Counting starts by itself once Möbius is updated.'
+    : spendSince ? `Tokens and cost counted since ${spendSince}, for every chat the bot runs: requests, scheduled posts, reading along and learning.` : null
 
   const counts = buckets.map((b) => b.days.reduce((n, k) => n + (days[k]?.requests || 0), 0))
   const max = niceMax(Math.max(0, ...counts))
@@ -192,6 +255,16 @@ export function Usage({ usage }) {
             <div className="sbu-tile-label">{t.label}</div>
             <div className="sbu-tile-value">{summary.totals[t.id].toLocaleString()}</div>
             <div className="sbu-tile-hint">{t.hint}</div>
+          </div>
+        ))}
+      </div>
+
+      <div className="sbu-tiles">
+        {answerTiles.map((tile) => (
+          <div className="sbu-tile" key={tile.id}>
+            <div className="sbu-tile-label">{tile.label}</div>
+            <div className="sbu-tile-value">{tile.value}</div>
+            <div className="sbu-tile-hint">{tile.hint}</div>
           </div>
         ))}
       </div>
@@ -232,6 +305,21 @@ export function Usage({ usage }) {
           </p>
         )}
       </section>
+
+      <div className="sbu-split">
+        <Ranked title="Reply time" rows={summary.bands}
+          empty="No answers timed in this range." />
+        <Ranked title="Answered by model" rows={summary.models}
+          empty="No answers in this range." />
+      </div>
+
+      <div className="sbu-split">
+        <Ranked title="Cost by activity" rows={summary.costBy} format={money}
+          empty={unavailable ? 'Not shown to apps by this Möbius yet.' : 'No cost counted in this range.'}
+          note={spendNote} />
+        <Ranked title="Tokens by activity" rows={summary.tokensBy} format={(n) => compact.format(n)}
+          empty={unavailable ? 'Not shown to apps by this Möbius yet.' : 'No tokens counted in this range.'} />
+      </div>
 
       <div className="sbu-split">
         <Ranked title="Who uses it" rows={summary.people} empty="Nobody has sent a request in this range." />

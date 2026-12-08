@@ -369,6 +369,17 @@ requests and where is kept per day for the last 91 days; older days' people
 and places are folded into one running total that **All time** adds back, so
 the state doesn't grow with every person of every day.
 
+Each answered request also counts how long it took (from the message reaching
+Möbius to the answer in Slack; an answer that waited on the owner's card in
+Möbius is not timed) and which model wrote it, so the page shows the average
+and slowest reply, reply times in bands, and answers by model. Every chat the
+bot runs (requests, scheduled posts, reading along and learning) then has its
+finished runs' tokens and cost counted once each, read through that chat's
+embedded session from `GET /api/chats/{id}/usage`, and shown by activity. The
+cost is Möbius's list-price estimate. A Möbius that doesn't yet let an app read
+its own chats' usage answers 403: the page says so, and counting starts by
+itself once Möbius allows it (mobius-os/mobius#2451).
+
 ## Requirements
 
 From 0.17.0 the manifest declares the Google Calendar connection
