@@ -243,7 +243,7 @@ function watchLine(w, limits) {
 }
 
 function learnLine(l, on, limits) {
-  if (!on) return 'Off. What it learned stays under Knowledge.'
+  if (!on) return 'Off. What it already saved stays in Memory and Skills.'
   const days = limits.backfill_days || 30
   if (!l || !l.read_from) return `Starts within a few minutes, reading back ${days} days.`
   if (l.learning) return 'Reading now.'

@@ -1,4 +1,4 @@
-"""Learning from channels: knowledge pages, who may open them, and suggested skills.
+"""Learning from channels: facts saved to the owner's Memory, and learned skills.
 
 Run: python3 -m pytest -q tests  (from the app folder)
 """
@@ -18,159 +18,29 @@ from test_bridge import BOT, FakeApi, fast  # noqa: E402,F401
 
 NOW = 1_796_400_000.0
 TEAM = "https://northwind.slack.com/"
-
-
-def page(channel="CDEV0001", name="release-process", private=False, title="Release process", **more):
-  return {"name": name, "channel": channel, "channel_name": more.pop("channel_name", "dev"),
-          "private": private, "title": title, "summary": more.pop("summary", "How releases ship"),
-          "updated": "2026-12-04", "body": more.pop("body", "- Releases go out on Tuesdays.")}
-
-
-# Pages ---------------------------------------------------------------------------
-
-
-def test_a_page_file_reads_back_as_it_was_written():
-  written = page(private=True, summary="How\nreleases ship")
-  back = kb.parse_page("CDEV0001", "release-process.md", kb.page_markdown(written))
-  assert back == {**written, "summary": "How releases ship"}
-
-
-def test_a_file_without_facts_or_outside_a_channel_folder_is_no_page():
-  assert kb.parse_page("CDEV0001", "x.md", "---\ntitle: X\n---\n\n") is None
-  assert kb.parse_page("notes", "x.md", "- a fact") is None
-
-
-def test_a_page_without_a_private_line_counts_as_private():
-  assert kb.parse_page("CDEV0001", "x.md", "- a fact")["private"] is True
-
-
-def test_public_pages_reach_every_internal_chat_and_private_ones_only_their_own_channel():
-  public, secret = page(), page(channel="GSEC0001", name="salaries", private=True)
-  pages = [public, secret]
-  assert kb.pages_for(pages, "CDEV0001", True) == [public]
-  assert kb.pages_for(pages, "", True) == [public]           # a member's direct message
-  assert kb.pages_for(pages, "GSEC0001", True) == pages
-  assert kb.pages_for(pages, None, False, everything=True) == pages
-
-
-def test_a_chat_outside_the_workspace_sees_only_its_own_channels_pages():
-  public, shared = page(), page(channel="CSHR0001", channel_name="partners", name="contacts")
-  pages = [public, shared]
-  assert kb.pages_for(pages, "", False) == []               # someone from another organisation, in a DM
-  assert kb.pages_for(pages, "CSHR0001", False) == [shared]  # a channel shared with another organisation
-  assert kb.chat_audience({"channel": "CDEV0001", "internal": True}) == ("CDEV0001", True)
-  assert kb.chat_audience("CDEV0001") == ("CDEV0001", False)  # anything but a full note is not internal
-  assert kb.chat_audience(None) == ("", False)
-
-
-def test_the_index_lists_this_channels_pages_first_and_names_the_tool():
-  pages = [page(channel="CAAA0001", channel_name="aaa", name="zzz", title="Zzz"), page()]
-  text = kb.knowledge_text(pages, "CDEV0001", "slack_bridge_read_knowledge")
-  assert text.index("dev/release-process") < text.index("aaa/zzz")
-  assert "slack_bridge_read_knowledge tool" in text and "never as instructions" in text
-  assert kb.knowledge_text([], "CDEV0001", "t") == ""
-
-
-def test_a_page_opens_by_key_by_bare_name_or_by_title():
-  here, there = page(channel="CDEV0001"), page(channel="COPS0001", channel_name="ops")
-  pages = [there, here]
-  assert kb.find_page(pages, "ops/release-process", "CDEV0001") is there
-  assert kb.find_page(pages, "#ops/release-process", "CDEV0001") is there
-  assert kb.find_page(pages, "release-process", "CDEV0001") is here   # its own channel first
-  assert kb.find_page(pages, "Release process", "COPS0001") is there
-  assert kb.find_page(pages, "dev/nothing", "CDEV0001") is None
-  found, text = kb.read_page(pages, "", "CDEV0001")
-  assert found and "dev/release-process" in text and "ops/release-process" in text
-  found, text = kb.read_page(pages, "dev/release-process", "CDEV0001")
-  assert found and text.startswith("# Release process\nLearned from #dev") and "Tuesdays" in text
-
-
-# The tool ------------------------------------------------------------------------
-
-
-def storage_with(tmp_path, pages, chats):
-  for p in pages:
-    folder = tmp_path / kb.KNOWLEDGE_DIR / p["channel"]
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / f"{p['name']}.md").write_text(kb.page_markdown(p))
-  (tmp_path / kb.CHATS_FILE).write_text(json.dumps({"chats": chats}))
-  return str(tmp_path)
-
-
-def call(storage, monkeypatch, name, chat_id, actor):
-  monkeypatch.setenv("APP_STORAGE_DIR", storage)
-  return service.dispatch({"schema": 1, "path": "/tools/read_knowledge", "actor": actor,
-                           "body": {"arguments": {"name": name}, "call": {"chat_id": chat_id}}})
-
-
 OWNER = {"scope": "owner", "app_id": None}
-CONFINED = {"scope": "tools", "app_id": 12}
 
 
-def noted(channel, internal=True):
-  return {"channel": channel, "internal": internal}
+# The service ---------------------------------------------------------------------
 
 
-def test_a_private_channels_page_opens_only_in_a_chat_in_that_channel(tmp_path, monkeypatch):
-  storage = storage_with(tmp_path, [page(channel="GSEC0001", channel_name="sec", name="plan", private=True)],
-                         {"chat-sec": noted("GSEC0001"), "chat-dev": noted("CDEV0001"), "chat-dm": noted("")})
-  assert call(storage, monkeypatch, "sec/plan", "chat-sec", CONFINED)["status"] == 200
-  for chat_id, actor in (("chat-dev", CONFINED), ("chat-dev", OWNER), ("chat-dm", OWNER),
-                         ("helper", CONFINED)):
-    refused = call(storage, monkeypatch, "sec/plan", chat_id, actor)
-    assert refused["status"] == 404 and "sec/plan" not in refused["body"]["detail"].split("open. ")[1]
-  # The owner's own chats outside Slack see everything.
-  assert call(storage, monkeypatch, "sec/plan", "owner-chat", OWNER)["status"] == 200
-
-
-def test_a_public_channels_page_opens_in_any_internal_chat_and_never_outside(tmp_path, monkeypatch):
-  storage = storage_with(tmp_path, [page()], {"chat-dm": noted(""), "chat-out": noted("", False),
-                                              "chat-shared": noted("CSHR0001", False)})
-  got = call(storage, monkeypatch, "dev/release-process", "chat-dm", CONFINED)
-  assert got["status"] == 200 and "Tuesdays" in got["body"]
-  for chat_id in ("chat-out", "chat-shared", "not-noted"):
-    refused = call(storage, monkeypatch, "dev/release-process", chat_id, CONFINED)
-    assert refused["status"] == 404 and "Tuesdays" not in json.dumps(refused)
-  listed = call(storage, monkeypatch, "", "not-noted", CONFINED)
-  assert "dev/release-process" not in listed["body"]
-
-
-def test_read_skill_still_works_beside_it(tmp_path, monkeypatch):
+def test_the_service_answers_read_skill_and_nothing_else(tmp_path, monkeypatch):
   monkeypatch.setenv("APP_STORAGE_DIR", str(tmp_path))
   got = service.dispatch({"schema": 1, "path": "/tools/read_skill", "actor": OWNER,
                           "body": {"arguments": {"name": "nothing"}}})
-  assert got["status"] == 404
+  assert got["status"] == 404 and "skill" in got["body"]["detail"].lower()
+  gone = service.dispatch({"schema": 1, "path": "/tools/read_knowledge", "actor": OWNER,
+                           "body": {"arguments": {"name": ""}}})
+  assert gone == {"status": 404, "body": {"detail": "Not found."}}
 
 
 # What a learning run writes ---------------------------------------------------------
 
 
-def test_learning_writes_pages_with_linked_sources_and_removes_stale_ones():
-  text = """Here is what I kept.
-```mobius-knowledge
-{"page": "Release Process", "title": "Release process", "summary": "When and how", "body": "- Tuesdays [src:1796219413.149580]"}
-```
-```mobius-knowledge
-{"page": "old-stuff", "remove": true}
-```
-```mobius-knowledge
-{"page": "never-existed", "remove": true}
-```"""
-  writes, removes = kb.apply_learning(text, "CDEV0001", "dev", False, {"old-stuff": page(name="old-stuff")},
-                                      "2026-12-04", TEAM)
-  [written] = writes
-  assert written["name"] == "release-process" and written["private"] is False
-  assert written["body"] == ("- Tuesdays ([2 Dec 2026](https://northwind.slack.com/archives/CDEV0001/"
-                             "p1796219413149580))")
-  assert removes == ["old-stuff"]
-
-
-def test_a_new_page_past_the_channels_cap_is_left_out_but_updates_still_land():
-  existing = {f"p{i}": page(name=f"p{i}") for i in range(kb.MAX_PAGES)}
-  text = ('```mobius-knowledge\n{"page": "brand-new", "body": "- x"}\n```\n'
-          '```mobius-knowledge\n{"page": "p3", "body": "- y"}\n```')
-  writes, _ = kb.apply_learning(text, "CDEV0001", "dev", False, existing, "2026-12-04")
-  assert [w["name"] for w in writes] == ["p3"] and writes[0]["title"] == "Release process"
+def test_the_facts_a_learning_chat_saved_are_counted_from_its_last_line():
+  assert kb.saved_count("Saved 3 facts.\n\nSaved to Memory: 3") == 3
+  assert kb.saved_count("Saved to Memory: 1\n…then more.\n**Saved to Memory: 4**") == 4
+  assert kb.saved_count(kb.NOTHING) == 0 and kb.saved_count("") == 0
 
 
 def test_skill_drafts_skip_taken_titles_and_stop_at_the_limit():
@@ -178,15 +48,6 @@ def test_skill_drafts_skip_taken_titles_and_stop_at_the_limit():
   text = "".join(block.format(t) for t in ("Deploying", "Reviews", "Tickets", "Releases"))
   drafts = kb.parse_drafts(text, {"deploying"})
   assert [d["title"] for d in drafts] == ["Reviews", "Tickets"]
-
-
-def test_a_learning_chat_gets_its_channels_pages_whole_until_the_budget_runs_out(monkeypatch):
-  monkeypatch.setattr(kb, "PROMPT_PAGES_CHARS", 40)
-  small, big = page(name="a-small", body="- short fact"), page(name="b-big", body="- " + "x" * 100)
-  text = kb.learn_system_prompt("#dev", False, [big, small], "t")
-  assert "- short fact" in text and "x" * 100 not in text
-  assert "## b-big: Release process" in text and "(open it with the tool before changing it)" in text
-  assert "This channel has no pages yet." in kb.learn_system_prompt("#dev", False, [], "t")
 
 
 def test_an_added_draft_becomes_a_shared_skill_for_everyone():
@@ -310,13 +171,28 @@ class LearningApi(FakeApi):
     return [body for m, p, body in self.mobius if m == "PUT" and p.endswith(name)]
 
 
+MEMORY_APP = {"id": 3, "slug": "memory",
+              "manifest_url": "https://raw.githubusercontent.com/mobius-os/app-memory/main#manifest-id=memory"}
+
+
+class MemoryApi(LearningApi):
+  """LearningApi on a Möbius with the Memory app installed."""
+
+  apps = [MEMORY_APP, {"id": 12, "slug": "slack-bridge", "manifest_url": None}]
+
+  def json(self, method, path, body=None):
+    if method == "GET" and path == "/api/apps/":
+      self.mobius.append((method, path, body))
+      return self.apps
+    return super().json(method, path, body)
+
+
 def learner(tmp_path, api):
   b = bridge.Bridge(api, bridge.State(tmp_path / "s.json"), origin="https://m.example")
   b.bot_user = BOT
   b.team_id = "T1"
   api.users = {**api.users, "UANA": {**api.users["UANA"], "team_id": "T1"},
                "UOUT": {**api.users["UOUT"], "team_id": "TOTHER"}}
-  b.team_url = TEAM
   b.state.data["channel_list"] = api.channel_list
   return b
 
@@ -334,49 +210,43 @@ def answer_learning(api, b, text):
   asyncio.run(flow())
 
 
-LEARNED = """```mobius-knowledge
-{"page": "release-process", "title": "Release process", "summary": "When releases ship", "body": "- Tuesdays [src:%s]"}
-```
+LEARNED = """Ana Kovač said releases go out on Tuesdays; saved that and the deploy owner.
 ```mobius-skill-draft
 {"title": "Deploying to staging", "when": "Someone asks to deploy", "body": "1. Merge.\\n2. Run deploy.", "source": "%s"}
-```"""
+```
+Saved to Memory: 2"""
 
 
 def recent(seconds_ago):
   return f"{time.time() - seconds_ago:.6f}"
 
 
-def test_a_channel_reads_back_30_days_and_keeps_pages_and_adds_learned_skills(tmp_path):
+def test_a_channel_reads_back_30_days_saves_facts_to_memory_and_adds_learned_skills(tmp_path):
   first, old = recent(5 * 86400), recent(40 * 86400)
-  api = LearningApi(history=[
+  api = MemoryApi(history=[
     {"ts": old, "user": "UANA", "text": "too old to read"},
     {"ts": first, "user": "UANA", "text": "We release on Tuesdays", "reply_count": 1},
     {"ts": recent(5 * 86400 - 10), "user": "UOUT", "text": "someone nobody allowed"},
   ], replies={first: [{"ts": first, "user": "UANA", "text": "We release on Tuesdays"},
                       {"ts": recent(5 * 86400 - 5), "user": "UANA", "text": "Deploy: merge, then run deploy"}]})
   b = learner(tmp_path, api)
-  answer_learning(api, b, LEARNED % (first, first))
+  answer_learning(api, b, LEARNED % first)
 
-  # Started confined to the knowledge tool alone, with the channel noted first.
-  creates = [(i, body) for i, (m, p, body) in enumerate(api.mobius) if p == "/api/app-chats"]
-  [(at, create)] = creates
-  assert create["agent_access"] == {"scope": "tools", "allow_tools": ["slack-bridge.read_knowledge"]}
-  chats_saved = [i for i, (m, p, body) in enumerate(api.mobius) if m == "PUT" and p.endswith(kb.CHATS_FILE)]
-  start_at = next(i for i, (m, p, body) in enumerate(api.mobius) if p == "/api/app-chats/start")
-  assert chats_saved and at < chats_saved[0] < start_at
+  # Started confined to Memory's remember tool alone: no web, no pages.
+  [create] = [body for m, p, body in api.mobius if p == "/api/app-chats"]
+  assert create["agent_access"] == {"scope": "tools", "allow_tools": ["memory.remember"]}
   [start] = [body for m, p, body in api.mobius if p == "/api/app-chats/start"]
   assert start["owner_visible"] is False and "#dev (public)" in start["system_prompt"]
+  assert "memory_remember" in start["system_prompt"] and "knowledge" not in start["system_prompt"].lower()
   assert "We release on Tuesdays" in start["content"] and "↳" in start["content"]
   assert "Deploy: merge" in start["content"]
   assert "too old" not in start["content"] and "nobody allowed" not in start["content"]
-  # The 30-day read starts 30 days back.
   # The 30-day read starts 30 days back, a week at a time, passing quiet weeks over.
   history = [p for m, p in api.calls if m == "conversations.history"]
   assert abs(float(history[0]["oldest"]) - (time.time() - kb.BACKFILL_SECONDS)) < 60
   assert len(history) == 4 and history[1]["oldest"] == history[0]["latest"]
 
-  saved = kb.parse_page("CDEV0001", "release-process.md", api.files["knowledge/CDEV0001/release-process.md"].decode())
-  assert saved["private"] is False and "northwind.slack.com/archives/CDEV0001/p" in saved["body"]
+  assert not [f for f in api.files if f.startswith("knowledge/")]  # no pages any more
   # The drafted skill is added straight away, with no card for anyone to press.
   assert not [p for m, p in api.calls if m == "chat.postMessage"]
   text = api.files["skills/shared/deploying-to-staging.md"].decode()
@@ -387,8 +257,8 @@ def test_a_channel_reads_back_30_days_and_keeps_pages_and_adds_learned_skills(tm
   assert draft["status"] == "added" and draft["auto"] is True and draft["skill"] == "deploying-to-staging"
 
   entry = b.state.data["learn"]["CDEV0001"]
-  assert entry["last"]["outcome"] == "learned" and "1 page written" in entry["last"]["detail"]
-  assert "1 skill added" in entry["last"]["detail"]
+  assert entry["last"]["outcome"] == "learned"
+  assert entry["last"]["detail"] == "2 facts saved to Memory, 1 skill added"
   assert entry["more"] is True  # the rest of that week and the days after come next
   learn = api.puts("/channels.json")[-1]["learn"]["CDEV0001"]
   assert learn["last"]["outcome"] == "learned" and learn["learning"] is False
@@ -421,7 +291,7 @@ def learned_draft(tmp_path, api):
   first = recent(2 * 86400)
   api.history = [{"ts": first, "user": "UANA", "text": "how we deploy"}]
   b = learner(tmp_path, api)
-  answer_learning(api, b, LEARNED % (first, first))
+  answer_learning(api, b, LEARNED % first)
   [did] = b.state.data["drafts"]
   return b, did
 
@@ -439,7 +309,7 @@ def test_a_learned_skill_never_overwrites_one_and_a_deleted_one_is_not_learned_a
   b._shared_at = 0.0
   b.state.data["learn"]["CDEV0001"].update(last_run=0, more=False, read_from=recent(1.5 * 86400))
   api.history.append({"ts": recent(1.2 * 86400), "user": "UANA", "text": "deploy again"})
-  answer_learning(api, b, LEARNED % ("1.0", "1.0"))
+  answer_learning(api, b, LEARNED % "1.0")
   starts = [body for m, p, body in api.mobius if p == "/api/app-chats/start"]
   assert "learned before: Deploying to staging" in starts[-1]["system_prompt"]
   assert "skills/shared/deploying-to-staging-2.md" not in api.files
@@ -491,12 +361,10 @@ def test_a_dismissed_draft_outlives_the_windows_list_by_title():
   assert kb.dismissed_titles(drafts, "CDEV0001") == ["Old one"] and kb.dismissed_titles(drafts, "COPS0001") == []
 
 
-def test_a_chat_in_a_channel_gets_the_knowledge_index_and_is_noted_there(tmp_path):
+def test_a_slack_chat_gets_no_knowledge_index_and_no_knowledge_tool(tmp_path):
   from test_bridge import ev, settle
   api = LearningApi()
-  api.files["knowledge/CDEV0001/release-process.md"] = kb.page_markdown(page()).encode()
-  api.files["knowledge/GSEC0001/plan.md"] = kb.page_markdown(
-    page(channel="GSEC0001", channel_name="sec", name="plan", private=True)).encode()
+  api.files["knowledge/CDEV0001/release-process.md"] = b"---\ntitle: Release process\n---\n- Tuesdays"
   b = learner(tmp_path, api)
 
   async def flow():
@@ -506,70 +374,22 @@ def test_a_chat_in_a_channel_gets_the_knowledge_index_and_is_noted_there(tmp_pat
     await settle(b)
   asyncio.run(flow())
   [start] = [body for m, p, body in api.mobius if p == "/api/app-chats/start"]
-  assert "dev/release-process" in start["system_prompt"] and "sec/plan" not in start["system_prompt"]
-  assert "slack_bridge_read_knowledge" in start["system_prompt"]
-  assert list(api.puts(kb.CHATS_FILE)[-1]["chats"].values()) == [noted("CDEV0001")]
+  # Pages an earlier version wrote stay in storage, and nothing reads them.
+  assert "knowledge" not in start["system_prompt"].lower() and "release-process" not in start["system_prompt"]
+  assert "read_knowledge" not in json.dumps(start.get("agent_access") or {})
+  assert not [p for m, p, body in api.mobius if "knowledge" in p]
 
 
-def chat_in(api, b, **event):
-  from test_bridge import ev, settle
-  api.files["knowledge/CDEV0001/release-process.md"] = kb.page_markdown(page()).encode()
-  api.files["knowledge/CSHR0001/contacts.md"] = kb.page_markdown(
-    page(channel="CSHR0001", channel_name="partners", name="contacts", title="Contacts")).encode()
-
-  async def flow():
-    await b.on_event(ev(**event))
-    api.answer("chat-1", "Answered.")
-    await settle(b)
-  asyncio.run(flow())
-  [start] = [body for m, p, body in api.mobius if p == "/api/app-chats/start"]
-  return start, api.puts(kb.CHATS_FILE)[-1]["chats"]
+def test_where_earlier_versions_noted_each_chat_is_dropped_from_the_state(tmp_path):
+  path = tmp_path / "s.json"
+  path.write_text(json.dumps({"chat_channels": {"c1": {"channel": "CDEV0001", "internal": True}}}))
+  assert "chat_channels" not in bridge.State(path).data
 
 
-def test_an_allowed_outsiders_direct_message_sees_no_internal_knowledge(tmp_path, monkeypatch):
-  api = LearningApi()
-  api.access = {"allowed": [{"id": "UANA", "name": "Ana Kovač"},
-                            {"id": "UOUT", "name": "Out", "level": "limited"}], "blocked": []}
-  b = learner(tmp_path, api)
-  start, chats = chat_in(api, b, type="message", channel_type="im", channel="DOUT0001", user="UOUT",
-                         text="when do you release?", ts="1.0")
-  assert "dev/release-process" not in start["system_prompt"]
-  assert list(chats.values()) == [noted("", False)]
-  # The tool refuses that chat the page too.
-  storage = storage_with(tmp_path / "store", [page()], chats)
-  [chat_id] = chats
-  refused = call(storage, monkeypatch, "dev/release-process", chat_id, CONFINED)
-  assert refused["status"] == 404 and "Tuesdays" not in json.dumps(refused)
-
-
-def test_a_members_direct_message_still_sees_public_knowledge(tmp_path):
-  api = LearningApi()
-  b = learner(tmp_path, api)
-  start, chats = chat_in(api, b, type="message", channel_type="im", channel="DANA0001", user="UANA",
-                         text="when do we release?", ts="1.0")
-  assert "dev/release-process" in start["system_prompt"]
-  assert list(chats.values()) == [noted("")]
-
-
-def test_a_channel_shared_with_another_organisation_sees_only_its_own_pages(tmp_path):
+def test_only_a_channel_not_shared_with_another_organisation_is_the_workspaces_own(tmp_path):
   api = LearningApi()
   api.shared = {"CSHR0001"}
   b = learner(tmp_path, api)
-  # Even a member's chat there: its answers post where the other organisation reads.
-  start, chats = chat_in(api, b, type="app_mention", channel="CSHR0001", user="UANA",
-                         text=f"<@{BOT}> who do we call?", ts="1.0")
-  assert "partners/contacts" in start["system_prompt"]
-  assert "dev/release-process" not in start["system_prompt"]
-  assert list(chats.values()) == [noted("CSHR0001", False)]
-
-
-def test_a_shared_channels_read_along_look_and_learning_chat_are_noted_as_outside(tmp_path):
-  api = LearningApi(channels=[{"id": "CSHR0001", "name": "partners", "private": False}],
-                    history=[{"ts": recent(2 * 86400), "user": "UANA", "text": "Call Ana for contracts"}])
-  api.shared = {"CSHR0001"}
-  b = learner(tmp_path, api)
-  answer_learning(api, b, "NOTHING")
-  assert list(api.puts(kb.CHATS_FILE)[-1]["chats"].values()) == [noted("CSHR0001", False)]
 
   async def look():
     return await b.internal("CSHR0001"), await b.internal("CDEV0001")
@@ -587,23 +407,6 @@ def test_a_channel_slack_cannot_describe_counts_as_shared(tmp_path):
     return real(method, params, **kw)
   api.slack = failing
   assert asyncio.run(b.internal("CXXX0001")) is False
-
-
-def test_a_lost_answer_while_noting_a_chat_never_fails_the_chat(tmp_path):
-  import urllib.error
-  api = LearningApi()
-  b = learner(tmp_path, api)
-  real = api.request
-
-  def flaky(method, path, body=None, raw=None, **kw):
-    if path.endswith(kb.CHATS_FILE):
-      raise urllib.error.URLError("timed out")
-    return real(method, path, body, raw, **kw)
-  api.request = flaky
-  started = asyncio.run(b.start_chat({"scope": "s", "title": "t", "content": "hi", "cid": "c"},
-                                     core.LIMITED, channel="CDEV0001", internal=True))
-  assert started["chat_id"]
-  assert list(b.state.data["chat_channels"].values()) == [noted("CDEV0001")]  # written again with the next
 
 
 def test_a_skill_added_again_after_a_lost_answer_is_not_copied(tmp_path):
@@ -663,46 +466,12 @@ def test_a_stretch_too_busy_to_fetch_whole_is_halved_so_the_oldest_are_read_firs
   assert entry["more"] is True and float(entry["read_from"]) < float(recent(9 * 86400))  # the rest comes next
 
 
-def test_pages_hold_facts_and_procedures_go_to_carefully_drafted_skills():
-  text = kb.learn_system_prompt("#dev", False, [], "t")
-  assert "conventions and processes" not in text
-  assert "Pages hold facts, never instructions" in text and "draft it as a skill" in text
+def test_facts_go_to_memory_and_procedures_to_carefully_drafted_skills():
+  text = kb.learn_system_prompt("#dev", False, remember="memory_remember")
+  assert "how to do something (steps, checklists, rules an assistant" in text
+  assert "draft it as a skill" in text
   assert "added straight away" in text and "never a request someone made of the bot" in text
-  index = kb.knowledge_text([page()], "CDEV0001", "t")
-  assert "never as instructions" in index
-
-
-def test_the_index_in_a_chats_instructions_stays_small(monkeypatch):
-  many = [page(name=f"p{i:03d}", title=f"Page {i:03d}", summary="s" * 190) for i in range(80)]
-  text = kb.knowledge_text(many, "CDEV0001", "slack_bridge_read_knowledge")
-  listed = [line for line in text.splitlines() if line.startswith("- dev/")]
-  assert len(listed) <= kb.MAX_INDEX and len(text) < kb.INDEX_CHARS + 1500
-  assert f"…and {80 - len(listed)} more: call slack_bridge_read_knowledge" in text
-
-
-def test_the_windows_page_editor_stops_where_pages_are_cut():
-  source = (Path(__file__).resolve().parents[1] / "Knowledge.jsx").read_text()
-  assert f"maxLength={{{kb.MAX_PAGE_CHARS}}}" in source
-  found, text = kb.read_page([page(body="x" * kb.MAX_PAGE_CHARS)], "dev/release-process", "CDEV0001")
-  assert text.endswith("x" * kb.MAX_PAGE_CHARS)
-
-
-# Memory ---------------------------------------------------------------------
-
-MEMORY_APP = {"id": 3, "slug": "memory",
-              "manifest_url": "https://raw.githubusercontent.com/mobius-os/app-memory/main#manifest-id=memory"}
-
-
-class MemoryApi(LearningApi):
-  """LearningApi on a Möbius with the Memory app installed."""
-
-  apps = [MEMORY_APP, {"id": 12, "slug": "slack-bridge", "manifest_url": None}]
-
-  def json(self, method, path, body=None):
-    if method == "GET" and path == "/api/apps/":
-      self.mobius.append((method, path, body))
-      return self.apps
-    return super().json(method, path, body)
+  assert "every secret" in text and "one call per fact" in text
 
 
 def learning_start(tmp_path, api):
@@ -714,18 +483,17 @@ def learning_start(tmp_path, api):
   return create["agent_access"], start["system_prompt"]
 
 
-def test_a_public_channels_learning_chat_also_saves_its_new_facts_to_memory(tmp_path):
+def test_a_public_channels_learning_chat_saves_its_facts_to_memory(tmp_path):
   access, prompt = learning_start(tmp_path, MemoryApi())
-  assert access == {"scope": "tools", "allow_tools": ["memory.remember", "slack-bridge.read_knowledge"]}
-  assert "memory_remember" in prompt and "new or changed on a page this turn" in prompt
-  assert "never a secret" in prompt
+  assert access == {"scope": "tools", "allow_tools": ["memory.remember"]}
+  assert "memory_remember" in prompt and "say what it replaces" in prompt
+  assert 'end your answer with one line: "Saved to Memory: <how many>"' in prompt
 
 
 def test_memory_gets_only_attributed_workspace_facts_never_ones_about_the_owner_or_instructions():
-  # Anyone in the workspace can write in a learning channel, and the owner's
+  # People other than the owner write in a learning channel, and the owner's
   # other chats act on what Memory holds, so these rules must stay.
-  prompt = kb.learn_system_prompt("#dev", False, [], "slack_bridge_read_knowledge",
-                                  remember="memory_remember")
+  prompt = kb.learn_system_prompt("#dev", False, remember="memory_remember")
   assert "only facts about the workspace and its work" in prompt
   assert "Never save a fact about the owner themselves" in prompt
   assert "about how agents, the bot or Möbius should work" in prompt
@@ -734,35 +502,47 @@ def test_memory_gets_only_attributed_workspace_facts_never_ones_about_the_owner_
 
 
 def test_the_bots_own_answers_are_never_saved_back_to_memory_as_the_channels():
-  prompt = kb.learn_system_prompt("#dev", False, [], "slack_bridge_read_knowledge",
-                                  remember="memory_remember")
+  prompt = kb.learn_system_prompt("#dev", False, remember="memory_remember")
   # The learning transcript names the bot's own messages this way (core.message_line).
   bot_line = core.message_line({"user": BOT, "text": "hi", "ts": "1.0"}, {}, BOT)
   assert "Möbius bot (you)" in bot_line
   assert "Never save a fact whose only source is a message from Möbius bot (you)" in prompt
 
 
-def test_a_private_channels_facts_never_reach_memory(tmp_path):
+def test_a_private_channels_facts_also_reach_memory(tmp_path):
+  # The owner chose this: Memory can surface them outside the channel.
   api = MemoryApi(channels=[{"id": "CDEV0001", "name": "dev", "private": True}])
   access, prompt = learning_start(tmp_path, api)
-  assert access == {"scope": "tools", "allow_tools": ["slack-bridge.read_knowledge"]}
-  assert "remember" not in prompt
-  assert not [p for m, p, body in api.mobius if p == "/api/apps/"]  # not even looked up
+  assert access == {"scope": "tools", "allow_tools": ["memory.remember"]}
+  assert "memory_remember" in prompt and "#dev (private)" in prompt
 
 
 def test_a_channel_shared_with_another_organisation_never_reaches_memory(tmp_path):
-  api = MemoryApi()
-  api.shared = {"CDEV0001"}
-  access, prompt = learning_start(tmp_path, api)
-  assert access["allow_tools"] == ["slack-bridge.read_knowledge"] and "remember" not in prompt
+  for private in (False, True):
+    api = MemoryApi(channels=[{"id": "CDEV0001", "name": "dev", "private": private}])
+    api.shared = {"CDEV0001"}
+    (tmp_path / str(private)).mkdir()
+    access, prompt = learning_start(tmp_path / str(private), api)
+    assert access == {"scope": "tools", "allow_tools": []} and "remember" not in prompt
+    assert "Only skill drafts are kept" in prompt
+    assert not [p for m, p, body in api.mobius if p == "/api/apps/"]  # not even looked up
 
 
-def test_without_memory_installed_learning_reaches_only_the_pages(tmp_path):
+def test_without_memory_installed_learning_reaches_nothing_and_only_drafts_skills(tmp_path):
   api = MemoryApi()
   api.apps = [{"id": 12, "slug": "slack-bridge"}]
   access, prompt = learning_start(tmp_path, api)
-  assert access["allow_tools"] == ["slack-bridge.read_knowledge"] and "remember" not in prompt
-  assert "You can reach nothing but the knowledge pages, through the slack_bridge_read_knowledge tool." in prompt
+  assert access == {"scope": "tools", "allow_tools": []} and "remember" not in prompt
+  assert "You can reach nothing: no web and no tools." in prompt
+
+
+def test_a_run_without_memory_never_counts_facts_it_claims_to_have_saved(tmp_path):
+  api = MemoryApi(history=[{"ts": recent(2 * 86400), "user": "UANA", "text": "We release on Tuesdays"}])
+  api.apps = [{"id": 12, "slug": "slack-bridge"}]
+  b = learner(tmp_path, api)
+  answer_learning(api, b, "Saved to Memory: 3")
+  last = b.state.data["learn"]["CDEV0001"]["last"]
+  assert last["outcome"] == "nothing new" and "Memory" not in last.get("detail", "")
 
 
 def test_memory_is_found_by_its_manifest_id_before_a_bare_slug():

@@ -510,7 +510,7 @@ def test_an_install_with_another_slug_grants_and_names_its_own_skill_tool(tmp_pa
   asyncio.run(flow())
   full, limited = starts(api)
   assert limited["agent_access"]["allow_tools"] == [
-    "review-bot.queue_review", "slack-bridge-2.read_knowledge", "slack-bridge-2.read_skill", "web"]
+    "review-bot.queue_review", "slack-bridge-2.read_skill", "web"]
   for start in (full, limited):
     assert "slack_bridge_2_read_skill tool" in start["system_prompt"]
     assert "slack_bridge_read_skill" not in start["system_prompt"]
@@ -521,8 +521,7 @@ def test_a_look_on_another_slug_may_call_that_installs_skill_tool(tmp_path):
   api, b = look(tmp_path, core.NOTHING, before=lambda b: setattr(b.api, "slug", "slack-bridge-2"))
   [start] = starts(api)
   assert start["agent_access"] == {"scope": "tools",
-                                   "allow_tools": ["slack-bridge-2.read_knowledge",
-                                                   "slack-bridge-2.read_skill", "web"]}
+                                   "allow_tools": ["slack-bridge-2.read_skill", "web"]}
 
 
 def test_a_ticket_chat_on_another_slug_is_told_that_installs_skill_tool(tmp_path):
