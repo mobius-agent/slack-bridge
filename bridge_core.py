@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from datetime import datetime, time as clock, timedelta
+from datetime import date, datetime, time as clock, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -172,10 +172,24 @@ another. At most once a day per schedule.
 only them, the date, and its own previous post. Say what to research, what to \
 include and leave out, the format and length, and to answer "SKIP:" when there \
 is nothing worth posting.
+- For something that should happen once (a reminder, a follow-up), put \
+"date": "YYYY-MM-DD" in place of days: it runs once at that date and time, \
+which must still be ahead, and then ends by itself. When it should happen only \
+if something is still true then (for example "remind Ben at 16:00 if he \
+hasn't reviewed PR 123 yet"), the instructions must say how to check that \
+(give exact links and names) and to answer "SKIP:" when it is no longer needed. \
+A run can only search the web and open public pages unless the owner gives \
+that schedule full access, so the condition must be checkable that way (a \
+public pull request page, for example); if it isn't, say so when you set it up.
 - Each post goes to the channel or direct message this thread is in, as a new \
 message. To post in another channel instead, add "channel": "#name" to the \
 block; the bridge accepts it only when the Möbius bot is in that channel and \
-the person asking is a member of it. \
+the person asking is a member of it. To send it to one person as a direct \
+message from the bot instead, add "to": "@Name" (as they appear in the \
+conversation, or their Slack user id); the bridge accepts it only when that \
+person may use the bot, and only someone with full access may send to anyone \
+but themselves. The post itself should then speak to that person; the bridge \
+adds who set it up. \
 To stop one, use {{"action": "remove", "id": "<id>"}}, from where it posts or \
 where it was set up; only the person who set it up, or someone with full \
 access, can stop it. {schedule_list}
@@ -1067,6 +1081,8 @@ def fallback_text(markdown: str) -> str:
 MAX_SCHEDULES = 20
 MAX_INSTRUCTIONS = 6000
 SCHEDULE_CATCH_UP_SECONDS = 30 * 60   # a moment missed by more than this is skipped
+MAX_ONE_TIME_DAYS = 366
+ONE_TIME_KEEP_SECONDS = 24 * 3600      # a one-time schedule stays listed this long after its moment
 SCHEDULE_SKIP = "SKIP:"
 _SCHEDULE_FENCE = re.compile(r"```[ \t]*mobius-schedule[ \t]*\n([\s\S]*?)```", re.I)
 _TIME = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
@@ -1085,10 +1101,12 @@ class ScheduleOrigin:
 
 @dataclass(frozen=True)
 class ScheduleTarget:
-  """Another channel a schedule may post in: Slack confirmed the bot is in it
-  and the person asking is a member."""
+  """Another place a schedule may post in: a channel Slack confirmed the bot
+  is in and the person asking is a member of, or (with ``to``) one person's
+  direct message with the bot, for someone who may use the bot."""
   channel: str
-  where: str      # "#dev-team"
+  where: str      # "#dev-team" or "a direct message to Ben"
+  to: dict | None = None  # {"id", "name"} of the person it is sent to
 
 
 @dataclass(frozen=True)
@@ -1146,7 +1164,65 @@ def requested_channels(text: str) -> list[str]:
   return wanted
 
 
+def requested_people(text: str) -> list[str]:
+  """Every person an add block in this reply asks to send a direct message
+  to, as written; the bridge looks each one up with Slack before applying."""
+  wanted = []
+  for cmd in _blocks(text):
+    raw = str(cmd.get("to") or "").strip()
+    if cmd.get("action") == "add" and raw and raw not in wanted:
+      wanted.append(raw)
+  return wanted
+
+
+_PERSON_LINK = re.compile(r"<@([UW][A-Z0-9]+)(?:\|[^>]*)?>")
+_PERSON_ID = re.compile(r"[UW][A-Z0-9]{6,}")
+
+
+def person_ref(raw) -> tuple[str, str] | None:
+  """A requested person as ("id", U123) or ("name", "ben novak"), or None.
+
+  Accepts a Slack mention (<@U123>), a bare user id, or a name with or
+  without its @."""
+  text = str(raw or "").strip()
+  link = _PERSON_LINK.fullmatch(text)
+  if link:
+    return "id", link.group(1)
+  if _PERSON_ID.fullmatch(text):
+    return "id", text
+  name = " ".join(text.lstrip("@").split()).casefold()
+  return ("name", name) if name and len(name) <= 80 else None
+
+
+def people_named(users: list, name: str) -> list:
+  """Everyone (not deleted, not a bot) whose display name, full name or
+  handle is ``name``; failing that, whose full name starts with it as a
+  whole word (so "Ben" finds Ben Novak when nobody is just "Ben")."""
+  live = [u for u in users if isinstance(u, dict) and not u.get("deleted")
+          and not u.get("is_bot") and not u.get("is_app_user") and u.get("id") != "USLACKBOT"]
+
+  def names(u):
+    profile = u.get("profile") or {}
+    return {" ".join(str(n).split()).casefold() for n in (
+      profile.get("display_name"), profile.get("real_name"), u.get("real_name"), u.get("name"))
+      if n}
+  exact = [u for u in live if name in names(u)]
+  if exact:
+    return exact
+  return [u for u in live if any(n.startswith(name + " ") for n in names(u))]
+
+
+def _one_day(schedule: dict):
+  try:
+    return date.fromisoformat(str(schedule.get("date") or ""))
+  except ValueError:
+    return None
+
+
 def describe_when(schedule: dict) -> str:
+  day = _one_day(schedule)
+  if day is not None:
+    return f"once on {WEEKDAYS[day.isoweekday() - 1]} {day.day} {day:%b %Y} at {schedule.get('time')} ({schedule.get('tz')})"
   days = sorted(set(schedule.get("days") or []))
   if days == [1, 2, 3, 4, 5, 6, 7]:
     on = "every day"
@@ -1165,38 +1241,59 @@ def _zone(name) -> ZoneInfo | None:
 
 
 def _check_add(cmd: dict, origin: ScheduleOrigin, schedules: list, new_id: str,
-               now_ms: int, targets: dict) -> dict:
+               now_ms: int, targets: dict, people: dict) -> dict:
   """A complete schedule from an add request, or ValueError saying why not."""
-  channel, where = origin.channel, origin.where
+  channel, where, to = origin.channel, origin.where, None
   raw = str(cmd.get("channel") or "").strip()
+  raw_to = str(cmd.get("to") or "").strip()
+  if raw and raw_to:
+    raise ValueError("it can go to a channel or to a person, not both")
   if raw:
     target = targets.get(raw)
     if isinstance(target, ScheduleTarget):
       channel, where = target.channel, target.where
     else:
       raise ValueError(target or f"{raw} couldn't be checked with Slack")
+  if raw_to:
+    target = people.get(raw_to)
+    if not isinstance(target, ScheduleTarget) or not target.to:
+      raise ValueError(target or f"{raw_to} couldn't be checked with Slack")
+    if target.to.get("id") != origin.user and origin.level != FULL:
+      raise ValueError("only someone with full access can send direct messages to other people")
+    channel, where, to = target.channel, target.where, dict(target.to)
   instructions = str(cmd.get("instructions") or "").strip()
   if not instructions:
     raise ValueError("it has no instructions")
   if len(instructions) > MAX_INSTRUCTIONS:
     raise ValueError(f"its instructions are over {MAX_INSTRUCTIONS} characters")
-  raw_days = cmd.get("days") if cmd.get("days") is not None else [1, 2, 3, 4, 5, 6, 7]
-  if not isinstance(raw_days, list) or not raw_days:
-    raise ValueError("days must list weekdays 1 (Monday) to 7 (Sunday)")
-  days = set()
-  for d in raw_days:
-    if isinstance(d, bool) or not isinstance(d, int) or not 1 <= d <= 7:
-      raise ValueError("days must list weekdays 1 (Monday) to 7 (Sunday)")
-    days.add(d)
   match = _TIME.fullmatch(str(cmd.get("time") or "").strip())
   if not match:
     raise ValueError("time must be 24-hour HH:MM")
-  if _zone(cmd.get("tz")) is None:
+  tz = _zone(cmd.get("tz"))
+  if tz is None:
     raise ValueError("tz must be a time zone name such as Europe/Berlin")
+  days, once = set(), None
+  if cmd.get("date") is not None:
+    once = _one_day({"date": cmd.get("date")})
+    if once is None:
+      raise ValueError("date must be YYYY-MM-DD")
+    moment = datetime.combine(once, clock(int(match.group(1)), int(match.group(2))), tz).timestamp()
+    if moment <= now_ms / 1000:
+      raise ValueError("that time has already passed")
+    if moment - now_ms / 1000 > MAX_ONE_TIME_DAYS * 86400:
+      raise ValueError(f"a one-time post can be at most {MAX_ONE_TIME_DAYS} days ahead")
+  else:
+    raw_days = cmd.get("days") if cmd.get("days") is not None else [1, 2, 3, 4, 5, 6, 7]
+    if not isinstance(raw_days, list) or not raw_days:
+      raise ValueError("days must list weekdays 1 (Monday) to 7 (Sunday)")
+    for d in raw_days:
+      if isinstance(d, bool) or not isinstance(d, int) or not 1 <= d <= 7:
+        raise ValueError("days must list weekdays 1 (Monday) to 7 (Sunday)")
+      days.add(d)
   if len(schedules) >= MAX_SCHEDULES:
     raise ValueError(f"there are already {MAX_SCHEDULES} schedules; remove one first")
   title = " ".join(str(cmd.get("title") or "").split())[:80] or instructions.split("\n")[0][:60]
-  return {
+  schedule = {
     "id": new_id, "title": title, "instructions": instructions,
     "days": sorted(days), "time": f"{int(match.group(1)):02d}:{match.group(2)}",
     "tz": str(cmd["tz"]), "channel": channel, "where": where,
@@ -1204,10 +1301,16 @@ def _check_add(cmd: dict, origin: ScheduleOrigin, schedules: list, new_id: str,
     "created_by": {"id": origin.user, "name": origin.user_name},
     "created_at": now_ms // 1000, "since": now_ms,
   }
+  if once is not None:
+    schedule["date"] = once.isoformat()
+  if to:
+    schedule["to"] = to
+  return schedule
 
 
 def apply_schedule_blocks(text: str, origin: ScheduleOrigin, schedules: list,
-                          new_id, now_ms: int, targets: dict | None = None
+                          new_id, now_ms: int, targets: dict | None = None,
+                          people: dict | None = None
                           ) -> tuple[str, list, list[ScheduleChange]]:
   """Carry out every schedule block in an agent's reply.
 
@@ -1215,11 +1318,12 @@ def apply_schedule_blocks(text: str, origin: ScheduleOrigin, schedules: list,
   schedule list, and what changed. ``new_id`` makes a fresh schedule id.
   ``targets`` maps each of ``requested_channels(text)`` to the
   ``ScheduleTarget`` Slack confirmed, or to the reason it was refused; a block
-  naming a channel missing from it is refused. Someone can remove a schedule
-  only from where it posts or where it was set up, and only their own unless
-  they have full access.
+  naming a channel missing from it is refused. ``people`` does the same for
+  ``requested_people(text)``. Someone can remove a schedule only from where
+  it posts or where it was set up, and only their own unless they have full
+  access; the person a schedule sends direct messages to may always stop it.
   """
-  targets = targets or {}
+  targets, people = targets or {}, people or {}
   current = list(schedules)
   changes: list[ScheduleChange] = []
 
@@ -1231,7 +1335,7 @@ def apply_schedule_blocks(text: str, origin: ScheduleOrigin, schedules: list,
     action = cmd.get("action") if isinstance(cmd, dict) else None
     if action == "add":
       try:
-        schedule = _check_add(cmd, origin, current, new_id(), now_ms, targets)
+        schedule = _check_add(cmd, origin, current, new_id(), now_ms, targets, people)
       except ValueError as exc:
         return f"⚠️ Nothing was scheduled: {exc}."
       current.append(schedule)
@@ -1244,11 +1348,12 @@ def apply_schedule_blocks(text: str, origin: ScheduleOrigin, schedules: list,
       found = next((s for s in current if s.get("id") == wanted), None)
       if found is None:
         return f"⚠️ No schedule has the id `{wanted}`."
-      if origin.channel not in (found.get("channel"), found.get("asked_in")):
+      recipient = bool(origin.user) and origin.user == (found.get("to") or {}).get("id")
+      if not recipient and origin.channel not in (found.get("channel"), found.get("asked_in")):
         return (f"⚠️ *{found['title']}* posts in {found.get('where') or 'another channel'}; "
                 "remove it from there.")
       creator = found.get("created_by") or {}
-      if origin.level != FULL and origin.user != creator.get("id"):
+      if origin.level != FULL and origin.user != creator.get("id") and not recipient:
         return (f"⚠️ Only {creator.get('name') or 'the person who set it up'} or someone with "
                 f"full access can stop *{found['title']}*. The Möbius owner can also delete "
                 "it in Slack Bridge.")
@@ -1266,9 +1371,13 @@ def latest_slot(schedule: dict, now: float) -> float | None:
   tz = _zone(schedule.get("tz"))
   match = _TIME.fullmatch(str(schedule.get("time") or ""))
   days = {d for d in schedule.get("days") or [] if isinstance(d, int) and 1 <= d <= 7}
-  if tz is None or not match or not days:
+  once = _one_day(schedule)
+  if tz is None or not match or not (days or once):
     return None
   at = clock(int(match.group(1)), int(match.group(2)))
+  if once is not None:
+    slot = datetime.combine(once, at, tz).timestamp()
+    return slot if slot <= now else None
   today = datetime.fromtimestamp(now, tz).date()
   for back in range(8):
     day = today - timedelta(days=back)
@@ -1289,6 +1398,44 @@ def schedule_due(schedule: dict, done_slot: float, now: float) -> float | None:
   if slot < since or slot <= done_slot or now - slot > SCHEDULE_CATCH_UP_SECONDS:
     return None
   return slot
+
+
+def one_time_missed(schedule: dict, done_slot: float, now: float) -> float | None:
+  """The moment of a one-time schedule that has gone by too long ago to post
+  and never ran (the bridge was off, or it was paused then), or None. It is
+  recorded as missed, so the owner sees it instead of it quietly ending."""
+  if _one_day(schedule) is None:
+    return None
+  slot = latest_slot(schedule, now)
+  if slot is None:
+    return None
+  since = float(schedule.get("since") or 0) / 1000
+  if slot < since or slot <= done_slot or now - slot <= SCHEDULE_CATCH_UP_SECONDS:
+    return None
+  return slot
+
+
+def one_time_over(schedule: dict, run: dict, now: float) -> bool:
+  """A one-time schedule whose run (or its miss) has been shown for a day,
+  so it is dropped from the list. One whose moment was never run or recorded
+  (``run``'s slot is before it) is not over yet: it is recorded as missed
+  first, however long the bridge was off, and then shown for a day."""
+  if _one_day(schedule) is None:
+    return False
+  slot = latest_slot(schedule, now)
+  if slot is None or float(run.get("slot") or 0) < slot:
+    return False
+  shown = max(slot, float((run.get("last") or {}).get("at") or 0))
+  return now - shown > ONE_TIME_KEEP_SECONDS
+
+
+def post_text(schedule: dict, text: str) -> str:
+  """A scheduled post as it goes out: a direct message to someone other than
+  the person who set it up says who did."""
+  to, creator = schedule.get("to") or {}, schedule.get("created_by") or {}
+  if to and to.get("id") != creator.get("id"):
+    text += f"\n\n_Sent by the Möbius bot for {creator.get('name') or 'a teammate'}._"
+  return text
 
 
 SCHEDULED_SYSTEM_PROMPT = f"""\

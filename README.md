@@ -303,10 +303,28 @@ and Möbius gives it to the bridge's Full chats only.
 ## Scheduled posts
 
 Anyone allowed can ask the bot for a recurring post ("every weekday at 9, post
-what's new in AI here"). The agent sets it up and the owner gets a
+what's new in AI here") or a one-time reminder. The agent sets it up and the owner gets a
 notification. Each run starts a fresh chat that sees only the instructions,
 the date and its previous post.
 
+- **Once, or every week.** A schedule can also run just once, on a date
+  ("remind me tomorrow at 10"). It is listed for a day after its moment, then
+  removed.
+- **To one person.** A post can go to one person as a direct message from the
+  bot ("remind Ben at 4pm to review PR 123 if he hasn't yet"), instead of to
+  a channel. The bot only messages people who may use it, only someone with
+  Full access can send to anyone but themselves, and each message says who set
+  it up. A reminder with a condition checks it when it runs and posts nothing
+  if it no longer applies. Like every run it is web only (below), so it can
+  only check what public pages show, unless the owner gives it full access.
+  The person it messages can also stop it. While that person can't use the
+  bot, a recurring post waits instead of sending; a one-time post isn't sent
+  and shows as missed.
+- **Missed one-time posts.** If a one-time post can't go out at its moment
+  (Slack Bridge isn't running and doesn't catch up within 30 minutes, however
+  long it was off; it is paused then; or someone it needs lost access), it is
+  listed as missed for a day, and the owner hears about it unless they had
+  paused it at that moment.
 - **Web only by default.** A scheduled run can only search the web and open
   public pages, whoever set it up, because nobody reads it before it posts. The
   owner can give one schedule full access under **Scheduled tasks** (it then

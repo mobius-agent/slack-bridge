@@ -107,7 +107,9 @@ class _Done(Exception):
 
 
 class ScheduleHeld(Exception):
-  """A schedule whose creator lost access: it waits instead of posting."""
+  """A schedule whose creator, or the person it messages, can't use the bot:
+  a recurring one waits instead of posting, a one-time one isn't sent. The
+  message is the reason, without a verdict: "Ben can't use the bot any more"."""
 
 
 class Mobius:
@@ -463,6 +465,7 @@ class Bridge:
     self.inflight: set[asyncio.Task] = set()
     self.schedule_tasks: dict[str, asyncio.Task] = {}
     self._users: dict[str, tuple[float, dict]] = {}
+    self._people: tuple[float, list] | None = None  # (when, users.list members)
     self._channels: dict[str, tuple[float, str, bool]] = {}  # id -> (read at, name, shared outside)
     self.channel_choices: dict = {}   # the owner's channels-owner.json, refreshed each watch tick
     self.look_tasks: dict[str, asyncio.Task] = {}
@@ -1335,9 +1338,10 @@ class Bridge:
       level=core.LIMITED if thread.get("approval") else thread.get("level") or core.FULL)
     targets = {raw: await self.schedule_target(raw, origin.user)
                for raw in core.requested_channels(text)}
+    people = {raw: await self.schedule_person(raw, origin) for raw in core.requested_people(text)}
     text, schedules, changes = core.apply_schedule_blocks(
       text, origin, self.schedules, lambda: uuid.uuid4().hex[:8], int(time.time() * 1000),
-      targets)
+      targets, people)
     if not changes:
       return text
     self.state.data["schedules"] = schedules
@@ -1421,6 +1425,63 @@ class Bridge:
       return f"Slack couldn't confirm {raw} right now; try again shortly"
     return core.ScheduleTarget(channel=channel, where=f"#{channels[channel]}")
 
+  async def schedule_person(self, raw: str, origin: core.ScheduleOrigin | None = None):
+    """The person a schedule block sends direct messages to, checked with
+    Slack: a ScheduleTarget when exactly one person matches and they may use
+    the bot, else the reason it can't go to them. Someone without full access
+    may only send to themselves, so for them only their own name is looked
+    up: the reply never lists, or says anything about, anyone else."""
+    ref = core.person_ref(raw)
+    if ref is None:
+      return f"{raw} isn't a Slack person; name them like @Ben"
+    own_only = origin is not None and origin.level != core.FULL
+    try:
+      kind, value = ref
+      if own_only:
+        me = await self.user(origin.user) if origin.user else {}
+        mine = value == origin.user if kind == "id" else bool(core.people_named([me], value))
+        if not origin.user or not mine:
+          return "only someone with full access can send direct messages to other people"
+        found = [me]
+      elif kind == "id":
+        found = [await self.user(value)]
+      else:
+        found = core.people_named(await self.workspace_people(), value)
+      decisions = await self.access()
+    except SlackError as exc:
+      self.state.log(outcome="schedule person check failed", detail=str(exc)[:200])
+      return f"Slack couldn't confirm who {raw} is right now; try again shortly"
+    if decisions is None:
+      return "Möbius couldn't check who may use the bot right now; try again shortly"
+    if not found or not found[0].get("id"):
+      return f"nobody in this Slack workspace is called {raw}"
+    if len(found) > 1:
+      names = ", ".join(core.person(u)["name"] for u in found[:5])
+      return f"more than one person matches {raw} ({names}); use their full name"
+    user = found[0]
+    if not core.decide_access(user, decisions, False, team=self.team_id).allowed:
+      return f"{core.person(user)['name']} can't use the Möbius bot, so it can't message them"
+    who = core.person(user)
+    return core.ScheduleTarget(channel=who["id"], where=f"a direct message to {who['name']}",
+                               to={"id": who["id"], "name": who["name"]})
+
+  async def workspace_people(self) -> list:
+    """Everyone in the bot's Slack workspace, kept for a while."""
+    if self._people and time.time() - self._people[0] < CACHE_SECONDS:
+      return self._people[1]
+    found, cursor = [], ""
+    for _ in range(50):
+      params = {"limit": "200"}
+      if cursor:
+        params["cursor"] = cursor
+      data = await self.slack("users.list", params)
+      found.extend(data.get("members") or [])
+      cursor = (data.get("response_metadata") or {}).get("next_cursor") or ""
+      if not cursor:
+        break
+    self._people = (time.time(), found)
+    return found
+
   async def publish_schedules(self) -> None:
     """The window's copy: every schedule with how its last run went."""
     runs = self.state.data["schedule_runs"]
@@ -1503,6 +1564,12 @@ class Bridge:
       return  # can't tell what the owner paused, so post nothing this round
     deleted = set(choices.get("deleted") or [])
     paused = set(choices.get("paused") or [])
+    now = time.time() if now is None else now
+    for item in self.schedules:  # a one-time post a day after its moment is over
+      task = self.schedule_tasks.get(item["id"])
+      if (core.one_time_over(item, self.schedule_run(item["id"]), now) and not (task and not task.done())
+          and not self.schedule_run(item["id"]).get("pending")):
+        deleted.add(item["id"])
     if any(s["id"] in deleted for s in self.schedules):
       self.state.data["schedules"] = [s for s in self.schedules if s["id"] not in deleted]
       for sid in deleted:
@@ -1510,14 +1577,21 @@ class Bridge:
         self.stop_schedule_task(sid)  # a post being written is never posted
       self.state.save()
       await self.publish_schedules()
-    now = time.time() if now is None else now
     for item in self.schedules:
       sid = item["id"]
       task = self.schedule_tasks.get(sid)
       if task and not task.done():
         continue  # it checks the owner's choices again just before posting
+      missed = core.one_time_missed(item, float(self.schedule_run(sid).get("slot") or 0), now)
+      if missed is not None and not self.schedule_run(sid).get("pending"):
+        await self.schedule_missed(item, missed, now=now)
+        continue
       if sid in paused:
         run = self.schedule_run(sid)
+        owed = core.schedule_due(item, float(run.get("slot") or 0), now)
+        if owed is not None and run.get("paused_slot") != owed:
+          run["paused_slot"] = owed  # paused at its moment: a miss is the owner's own choice
+          self.state.save()
         if run.pop("pending", None):  # owed from an earlier run: drop it, never post it late
           run["last"] = {"outcome": "stopped", "detail": "Paused before the post went out.",
                          "at": int(now)}
@@ -1535,25 +1609,57 @@ class Bridge:
       self.state.save()
       self.start_schedule_task(item)
 
+  async def schedule_missed(self, item: dict, slot: float, now: float) -> None:
+    """Record a one-time post whose moment went by without it running, so it
+    shows as missed for a day. The owner hears about it unless it was paused
+    at its moment (noted then by ``tick_schedules``): that was their choice."""
+    run = self.schedule_run(item["id"])
+    paused = run.pop("paused_slot", None) == slot
+    run["slot"] = slot
+    detail = ("It was paused at its time, so it wasn't sent." if paused else
+              "Slack Bridge wasn't running at its time, so it wasn't sent.")
+    run["last"] = {"outcome": "missed", "detail": detail, "at": int(now)}
+    self.state.log(where=item.get("where"), outcome="scheduled post missed",
+                   detail=f"{item['title']}: {detail}")
+    self.state.save()
+    await self.publish_schedules()
+    if not paused:
+      await asyncio.to_thread(self.api.request, "POST", "/api/notifications/send", {
+        "title": f"“{item['title']}” didn't post",
+        "body": f"One-time post for {item.get('where')}: {detail}"[:900],
+        "source_type": "app", "source_id": str(self.api.app_id),
+        "target": f"/shell/?app={self.api.app_id}", "tag": f"slack-schedule.{item['id']}",
+      })
+
   def schedule_access(self, item: dict, choices: dict) -> dict | None:
     """What a run may reach: the web only, unless the owner gave this schedule
     full access in the window (None: the bridge's own access)."""
     return None if item["id"] in (choices.get("full") or []) else core.SCHEDULE_ACCESS
 
-  async def check_creator(self, item: dict) -> None:
-    """A schedule waits while the person who set it up can't use the bot (blocked,
-    or no longer let in): it posts again once they can."""
-    uid = (item.get("created_by") or {}).get("id") or ""
+  async def may_use_bot(self, uid: str, who: str) -> bool:
+    """Whether this Slack person may use the bot now (blocked, or no longer
+    let in, means no). ``who`` names them in the problem when it can't be told."""
     decisions = await self.access()
     if decisions is None:
       raise ScheduleProblem("Möbius couldn't check who may use the bot right now.")
     try:
       user = await self.user(uid) if uid else {}
     except SlackError:
-      raise ScheduleProblem("Slack couldn't confirm that its creator still has access.") from None
-    if not uid or not core.decide_access(user, decisions, False, team=self.team_id).allowed:
-      raise ScheduleHeld("Waiting: the person who set it up no longer has access. It posts "
-                         "again if they get access back; delete it if it should stop.")
+      raise ScheduleProblem(f"Slack couldn't confirm that {who} still has access.") from None
+    return bool(uid) and core.decide_access(user, decisions, False, team=self.team_id).allowed
+
+  async def check_creator(self, item: dict) -> None:
+    """A schedule waits while the person who set it up can't use the bot (blocked,
+    or no longer let in): it posts again once they can."""
+    if not await self.may_use_bot((item.get("created_by") or {}).get("id") or "", "its creator"):
+      raise ScheduleHeld("the person who set it up no longer has access")
+
+  async def check_recipient(self, item: dict) -> None:
+    """A direct-message schedule waits while the person it messages can't use
+    the bot: the bot never messages someone the owner blocked."""
+    to = item.get("to") or {}
+    if to and not await self.may_use_bot(to.get("id") or "", to.get("name") or "the person it messages"):
+      raise ScheduleHeld(f"{to.get('name') or 'the person it messages'} can't use the bot any more")
 
   async def schedule_stopped(self, item: dict) -> str:
     """Why a post that is ready must not go out ('' when it may): the owner
@@ -1585,6 +1691,7 @@ class Bridge:
     try:
       if not run.get("pending"):
         await self.check_creator(item)
+        await self.check_recipient(item)
         choices = await self.owner_schedule_choices()
         if choices is None:
           raise ScheduleProblem("Möbius couldn't read your schedule choices right now.")
@@ -1618,13 +1725,19 @@ class Bridge:
       elif text.upper().startswith(core.SCHEDULE_SKIP):
         record.update(outcome="skipped", detail=text[len(core.SCHEDULE_SKIP):].strip()[:200])
       else:
-        await self.post(item["channel"], "", text)
+        await self.check_recipient(item)  # again: writing the post takes a while
+        await self.post(item["channel"], "", core.post_text(item, text))
         record["outcome"] = "posted"
         run["last_text"] = text[:6000]
     except asyncio.CancelledError:
       raise  # the bridge is handing over (or the schedule was deleted)
     except ScheduleHeld as exc:
-      record.update(outcome="waiting", detail=str(exc))
+      reason = str(exc)
+      if core._one_day(item) is not None:  # its moment is claimed: it can't come back later
+        record.update(outcome="missed", detail=f"{reason[:1].upper()}{reason[1:]}, so it wasn't sent.")
+      else:
+        record.update(outcome="waiting", detail=f"Waiting: {reason}. It posts again if they get "
+                      "access back; delete it if it should stop.")
     except ScheduleProblem as exc:
       record.update(outcome="failed", detail=str(exc))
     except SlackError as exc:
@@ -1641,7 +1754,7 @@ class Bridge:
                    detail=f"{item['title']}" + (f": {record['detail']}" if record.get("detail") else ""))
     self.state.save()
     await self.publish_schedules()
-    if record["outcome"] == "failed" or (record["outcome"] == "waiting" and not held_before):
+    if record["outcome"] in ("failed", "missed") or (record["outcome"] == "waiting" and not held_before):
       await asyncio.to_thread(self.api.request, "POST", "/api/notifications/send", {
         "title": f"“{item['title']}” didn't post",
         "body": f"Scheduled post for {item.get('where')}: {record['detail']}"[:900],
