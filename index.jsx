@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Analytics, CheckCircleFilled, Copy, ExclamationMarkCircle, Key, Reload, Chat, ChevronDown, Chats, Calendar, History, Home, Lightbulb, Members, Settings,
+  Analytics, CheckCircleFilled, Copy, ExclamationMarkCircle, Key, Reload, Chat, ChevronDown, ChevronRight, Chats, Calendar, Clock, History, Home, Lightbulb, Members, Settings,
 } from '@openai/apps-sdk-ui/components/Icon'
 import { People, PEOPLE_CSS, usePeople } from './People.jsx'
 import { SlackApp, SLACK_APP_CSS } from './SlackApp.jsx'
@@ -163,7 +163,7 @@ const CSS = `
     color: var(--muted); font: inherit; font-size: 14.5px; font-weight: 500; cursor: pointer;
     display: inline-flex; align-items: center; gap: 8px; transition: background .15s, color .15s; }
   @media (hover: hover) { .sb-pill:hover { color: var(--text); background: color-mix(in srgb, var(--surface-2) 60%, transparent); } }
-  .sb-pill[aria-current="page"], .sb-pill[aria-selected="true"] { background: var(--surface-2); color: var(--text); font-weight: 600; }
+  .sb-pill[aria-current="page"], .sb-pill[aria-selected="true"], .sb-pill[aria-pressed="true"] { background: var(--surface-2); color: var(--text); font-weight: 600; }
   .sb-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .sb-pill-count { font-size: 12px; font-weight: 600; min-width: 22px; padding: 1px 7px; border-radius: 99px;
     background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--muted); text-align: center; }
@@ -217,15 +217,41 @@ const CSS = `
   .sb-link { border: 0; background: none; color: var(--accent-text); font: inherit; font-size: 13px;
     cursor: pointer; padding: 6px 0; min-height: 44px; display: inline-flex; align-items: center; gap: 4px; }
   .sb-note { font-size: 13px; color: var(--muted); line-height: 1.5; margin: 12px 0 0; }
-  .sb-sched { padding: 12px 0; border-top: 1px solid var(--border); }
-  .sb-sched:first-of-type { border-top: 0; }
-  .sb-sched-head { display: flex; gap: 12px; align-items: flex-start; }
-  .sb-sched-head > svg { flex: none; margin-top: 2px; color: var(--muted); }
-  .sb-sched details { margin-top: 6px; font-size: 13px; color: var(--muted); }
-  .sb-sched summary { cursor: pointer; min-height: 32px; display: flex; align-items: center; }
-  .sb-sched pre { white-space: pre-wrap; font: inherit; margin: 4px 0 0; color: var(--text);
-    background: var(--surface-2); border-radius: 8px; padding: 8px 10px; }
-  .sb-sched-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .sb-sched-list { display: flex; flex-direction: column; gap: 10px; }
+  .sb-sched { border: 1px solid var(--border); border-radius: 12px; background: var(--bg);
+    transition: background .15s, border-color .15s; }
+  .sb-sched.open { border-color: var(--sb-edge); }
+  .sb-sched-toggle { width: 100%; display: flex; align-items: center; gap: 14px; min-height: 76px; padding: 16px 20px 16px 16px;
+    border: 0; border-radius: 12px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  @media (hover: hover) { .sb-sched:not(.open):hover { background: var(--surface); } }
+  .sb-sched-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .sb-sched-chev { flex: none; color: var(--muted); transition: transform .18s ease; }
+  .sb-sched.open .sb-sched-chev { transform: rotate(90deg); }
+  .sb-sched-text { flex: 1; min-width: 0; }
+  .sb-sched-title { display: block; font-size: var(--sb-body); font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; }
+  .sb-sched.paused .sb-sched-title { color: var(--muted); }
+  .sb-sched-when { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px;
+    color: var(--muted); font-size: var(--sb-meta); }
+  .sb-sched-when > span { display: inline-flex; align-items: center; gap: 6px; }
+  .sb-tag { font-size: 12px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; padding: 1px 7px;
+    border-radius: 5px; background: var(--surface-2); color: var(--muted); }
+  .sb-tag.busy { color: var(--accent-text, var(--accent)); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  .sb-tag.bad { color: var(--danger-text); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+  .sb-sched-body { padding: 4px 20px 18px 54px; display: flex; flex-direction: column; gap: 14px; }
+  .sb-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 18px; margin: 0; font-size: 14px; }
+  .sb-facts dt { color: var(--muted); }
+  .sb-facts dd { margin: 0; overflow-wrap: anywhere; }
+  .sb-sched-label { font-size: 12px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 0 0 6px; }
+  .sb-sched pre { white-space: pre-wrap; font: 14px/1.5 var(--font); margin: 0; color: var(--text);
+    background: var(--surface-2); border-radius: 10px; padding: 10px 12px; max-height: 320px; overflow: auto; }
+  .sb-sched-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  @media (max-width: 680px) {
+    .sb-sched-toggle { padding: 14px 14px 14px 10px; gap: 10px; min-height: 68px; }
+    .sb-sched-body { padding: 2px 14px 16px 14px; }
+    .sb-facts { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+    .sb-facts dd { margin-bottom: 8px; }
+  }
+  @media (prefers-reduced-motion: reduce) { .sb-sched, .sb-sched-chev { transition: none; } }
   .sb-small { min-height: 44px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--border);
     background: transparent; color: var(--text); font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer;
     display: inline-flex; align-items: center; gap: 6px; }
@@ -355,10 +381,58 @@ function useSchedules() {
   return { list, choices, error, reload, save }
 }
 
+// "Every day at 3:00 PM" in the viewer's own words and clock, from the schedule's
+// days/date/time; the bridge's English `when` stays the fallback. The zone is
+// named only when it differs from the viewer's.
+function scheduleWhen(s) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(s.time || '')
+  if (!m) return s.when ? s.when[0].toUpperCase() + s.when.slice(1) : ''
+  const at = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' })
+    .format(new Date(Date.UTC(2024, 0, 1, +m[1], +m[2])))
+  // 2024-01-01 was a Monday, so day d (1 = Monday) is Jan d.
+  const dayName = (d, width) => new Intl.DateTimeFormat(undefined, { weekday: width, timeZone: 'UTC' })
+    .format(new Date(Date.UTC(2024, 0, d)))
+  let on
+  if (s.date && /^\d{4}-\d{2}-\d{2}$/.test(s.date)) {
+    const [y, mo, d] = s.date.split('-').map(Number)
+    on = 'Once on ' + new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+      .format(new Date(Date.UTC(y, mo - 1, d)))
+  } else {
+    const days = [...new Set(s.days || [])].sort()
+    if (days.length === 7) on = 'Every day'
+    else if (days.join() === '1,2,3,4,5') on = 'Every weekday'
+    else if (days.join() === '6,7') on = 'Every weekend'
+    else if (days.length === 1) on = `Every ${dayName(days[0], 'long')}`
+    else on = 'Every ' + new Intl.ListFormat(undefined, { type: 'conjunction' }).format(days.map((d) => dayName(d, 'short')))
+  }
+  const here = Intl.DateTimeFormat().resolvedOptions().timeZone
+  return `${on} at ${at}${s.tz && s.tz !== here ? ` (${s.tz.replace(/_/g, ' ')})` : ''}`
+}
+
+// Where a post lands. A direct message is sent by the bot to a person (the one
+// named in `to`, or whoever set it up in their own DM with the bot), so the
+// bridge's "a direct message to the Möbius bot" would read backwards here.
+function scheduleDestination(s) {
+  const to = s.to?.name || (String(s.channel || '').startsWith('D')
+    ? (s.created_by?.name || 'the person who set it up') : '')
+  return to ? `Direct message from the Möbius bot to ${to}` : s.where
+}
+
+const SCHEDULE_TABS = [
+  { id: 'all', label: 'All tasks', keep: () => true },
+  { id: 'active', label: 'Active', keep: (s, paused) => !paused },
+  { id: 'paused', label: 'Paused', keep: (s, paused) => paused },
+]
+
 function Schedules({ state }) {
   const { list, choices, error, save } = state
   const [confirming, setConfirming] = useState('')
-  const shown = list.filter((s) => !choices.deleted.includes(s.id))
+  const [tab, setTab] = useState('all')
+  const [open, setOpen] = useState('')
+  const live = list.filter((s) => !choices.deleted.includes(s.id))
+  const counts = Object.fromEntries(SCHEDULE_TABS.map((t) => [t.id, live.filter((s) => t.keep(s, choices.paused.includes(s.id))).length]))
+  const current = SCHEDULE_TABS.find((t) => t.id === tab) || SCHEDULE_TABS[0]
+  const shown = live.filter((s) => current.keep(s, choices.paused.includes(s.id)))
   const toggle = (id) => {
     const paused = choices.paused.includes(id)
       ? choices.paused.filter((x) => x !== id) : [...choices.paused, id]
@@ -377,72 +451,102 @@ function Schedules({ state }) {
   }
   return (
     <>
+      <div className="sb-pills" role="group" aria-label="Show scheduled tasks">
+        {SCHEDULE_TABS.map((t) => (
+          <button key={t.id} type="button" className="sb-pill" aria-pressed={tab === t.id}
+            onClick={() => setTab(t.id)}>
+            {t.label}<span className="sb-pill-count">{counts[t.id]}</span>
+          </button>
+        ))}
+      </div>
       {shown.length === 0 && (
         <p className="sb-empty">
-          None yet. Anyone you allow can ask the bot, for example “every morning at 9, post
-          what’s new in AI here”, and it appears here.
+          {live.length === 0
+            ? 'None yet. Anyone you allow can ask the bot, for example “every morning at 9, post what’s new in AI here”, and it appears here.'
+            : tab === 'paused' ? 'Nothing is paused.' : 'Every scheduled task is paused.'}
         </p>
       )}
-      {shown.map((s) => {
-        const paused = choices.paused.includes(s.id)
-        const full = choices.full.includes(s.id)
-        const last = s.last
-        return (
-          <div className="sb-sched" key={s.id}>
-            <div className="sb-sched-head">
-              <Calendar width={20} height={20} aria-hidden="true" />
-              <div className="sb-row-main">
-                <div className="sb-row-title">{s.title}</div>
-                <div className="sb-row-hint">
-                  {s.when} · {s.where} · set up by {s.created_by?.name || 'someone'}{s.asked_in && s.asked_in !== s.channel ? ` from ${s.asked_where || 'elsewhere'}` : ''}
-                </div>
-                <div className="sb-row-hint">
-                  {full ? 'Full access: runs as you, with everything your agent can reach'
-                    : 'Web only: searches the web and opens public pages'}
-                </div>
-                <div className="sb-row-hint">
-                  {s.running ? 'Writing a post now…'
-                    : last ? `${LAST_RUN[last.outcome] || last.outcome} ${ago(last.at)}${last.detail ? `: ${last.detail}` : ''}`
-                      : 'Hasn’t posted yet'}
-                </div>
-              </div>
-              {paused ? <span className="sb-badge warn">Paused</span> : <span className="sb-badge ok">On</span>}
-            </div>
-            <details>
-              <summary>Instructions</summary>
-              <pre>{s.instructions}</pre>
-            </details>
-            <div className="sb-sched-actions">
-              <button type="button" className="sb-small" onClick={() => toggle(s.id)}>
-                {paused ? 'Resume' : 'Pause'}
+      <div className="sb-sched-list">
+        {shown.map((s) => {
+          const paused = choices.paused.includes(s.id)
+          const full = choices.full.includes(s.id)
+          const last = s.last
+          const isOpen = open === s.id
+          const bodyId = `sb-sched-${s.id}`
+          return (
+            <div className={`sb-sched${isOpen ? ' open' : ''}${paused ? ' paused' : ''}`} key={s.id}>
+              <button type="button" className="sb-sched-toggle" aria-expanded={isOpen} aria-controls={bodyId}
+                onClick={() => { setOpen(isOpen ? '' : s.id); setConfirming('') }}>
+                <ChevronRight className="sb-sched-chev" width={18} height={18} aria-hidden="true" />
+                <span className="sb-sched-text">
+                  <span className="sb-sched-title">{s.title}</span>
+                  <span className="sb-sched-when">
+                    {paused && <span className="sb-tag">Paused</span>}
+                    {s.running && <span className="sb-tag busy">Posting now</span>}
+                    {!s.running && last?.outcome === 'failed' && <span className="sb-tag bad">Didn’t post</span>}
+                    <span><Clock width={15} height={15} aria-hidden="true" />{scheduleWhen(s)}</span>
+                  </span>
+                </span>
               </button>
-              {full ? (
-                <button type="button" className="sb-small" onClick={() => setFull(s.id, false)}>Back to web only</button>
-              ) : confirming === `full:${s.id}` ? (
-                <>
-                  <button type="button" className="sb-small" onClick={() => setFull(s.id, true)}>Yes, run it as me</button>
-                  <button type="button" className="sb-small" onClick={() => setConfirming('')}>Keep web only</button>
-                </>
-              ) : (
-                <button type="button" className="sb-small" onClick={() => setConfirming(`full:${s.id}`)}>Give full access</button>
-              )}
-              {confirming === s.id ? (
-                <>
-                  <button type="button" className="sb-small danger" onClick={() => remove(s.id)}>Delete for good</button>
-                  <button type="button" className="sb-small" onClick={() => setConfirming('')}>Keep it</button>
-                </>
-              ) : (
-                <button type="button" className="sb-small danger" onClick={() => setConfirming(s.id)}>Delete</button>
-              )}
-              {last?.chat_id && (
-                <button type="button" className="sb-link" onClick={() => openChat(last.chat_id)}>
-                  <Chat width={16} height={16} />Last run
-                </button>
+              {isOpen && (
+                <div className="sb-sched-body" id={bodyId}>
+                  <dl className="sb-facts">
+                    <dt>Posts to</dt>
+                    <dd>{scheduleDestination(s)}</dd>
+                    <dt>Set up by</dt>
+                    <dd>
+                      {s.created_by?.name || 'someone'}
+                      {s.asked_where && s.asked_in !== s.channel ? `, from ${s.asked_where}` : ''}
+                      {s.created_at ? ` · ${ago(s.created_at)}` : ''}
+                    </dd>
+                    <dt>Access</dt>
+                    <dd>{full ? 'Full access: runs as you, with everything your agent can reach'
+                      : 'Web only: searches the web and opens public pages'}</dd>
+                    <dt>Last run</dt>
+                    <dd>
+                      {s.running ? 'Writing a post now…'
+                        : last ? `${LAST_RUN[last.outcome] || last.outcome} ${ago(last.at)}${last.detail ? `: ${last.detail}` : ''}`
+                          : 'Hasn’t posted yet'}
+                    </dd>
+                  </dl>
+                  <div>
+                    <p className="sb-sched-label">Instructions</p>
+                    <pre>{s.instructions}</pre>
+                  </div>
+                  <div className="sb-sched-actions">
+                    <button type="button" className="sb-small" onClick={() => toggle(s.id)}>
+                      {paused ? 'Resume' : 'Pause'}
+                    </button>
+                    {full ? (
+                      <button type="button" className="sb-small" onClick={() => setFull(s.id, false)}>Back to web only</button>
+                    ) : confirming === `full:${s.id}` ? (
+                      <>
+                        <button type="button" className="sb-small" onClick={() => setFull(s.id, true)}>Yes, run it as me</button>
+                        <button type="button" className="sb-small" onClick={() => setConfirming('')}>Keep web only</button>
+                      </>
+                    ) : (
+                      <button type="button" className="sb-small" onClick={() => setConfirming(`full:${s.id}`)}>Give full access</button>
+                    )}
+                    {confirming === s.id ? (
+                      <>
+                        <button type="button" className="sb-small danger" onClick={() => remove(s.id)}>Delete for good</button>
+                        <button type="button" className="sb-small" onClick={() => setConfirming('')}>Keep it</button>
+                      </>
+                    ) : (
+                      <button type="button" className="sb-small danger" onClick={() => setConfirming(s.id)}>Delete</button>
+                    )}
+                    {last?.chat_id && (
+                      <button type="button" className="sb-link" onClick={() => openChat(last.chat_id)}>
+                        <Chat width={16} height={16} />Last run
+                      </button>
+                    )}
+                  </div>
+                </div>
               )}
             </div>
-          </div>
-        )
-      })}
+          )
+        })}
+      </div>
       {error && <p className="sbp-error" role="alert">{error}</p>}
     </>
   )
@@ -644,9 +748,7 @@ export default function App({ token, appId }) {
               can’t use the bot. You get a notification when one is added or fails.
             </p>
           </header>
-          <section className="sb-card">
-            <Schedules state={schedules} />
-          </section>
+          <Schedules state={schedules} />
         </div>
       ) : page === 'channels' ? (
         <div className="sb-wrap">

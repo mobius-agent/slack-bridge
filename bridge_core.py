@@ -1450,8 +1450,19 @@ followed by the reason, and nothing is posted.
 """
 
 
+def schedule_destination(schedule: dict) -> str:
+  """Where a scheduled post lands, as its writer should picture it. A schedule
+  set up in someone's direct message with the bot posts back there, so it is a
+  message from the bot to them, not the "direct message to the Möbius bot" the
+  request came from."""
+  if str(schedule.get("channel") or "").startswith("D"):
+    to = (schedule.get("created_by") or {}).get("name") or "the person who set it up"
+    return f"a direct message from the Möbius bot to {to}"
+  return schedule.get("where") or "Slack"
+
+
 def scheduled_request(schedule: dict, when: str, previous: str = "") -> str:
-  text = (f"Write the post for {when}. It goes to {schedule.get('where') or 'Slack'}.\n\n"
+  text = (f"Write the post for {when}. It goes to {schedule_destination(schedule)}.\n\n"
           f"Instructions from {(schedule.get('created_by') or {}).get('name') or 'the team'}:\n\n"
           f"{schedule['instructions']}")
   if previous.strip():

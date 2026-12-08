@@ -777,3 +777,11 @@ def test_someone_without_full_access_can_only_look_up_themselves(tmp_path):
   assert me_name == me_id == core.ScheduleTarget(
     channel="UEMA", where="a direct message to Ema Ben", to={"id": "UEMA", "name": "Ema Ben"})
   assert not any(m == "users.list" for m, _ in api.calls)  # nobody else's names were read
+
+
+def test_a_post_set_up_in_a_dm_is_described_as_sent_by_the_bot_to_its_creator():
+  dm = {"channel": "DANA", "where": "a direct message to the Möbius bot",
+        "created_by": {"id": "UANA", "name": "Ana"}, "instructions": "x"}
+  assert core.schedule_destination(dm) == "a direct message from the Möbius bot to Ana"
+  assert core.schedule_destination({"channel": "C1", "where": "#dev"}) == "#dev"
+  assert "It goes to a direct message from the Möbius bot to Ana" in core.scheduled_request(dm, "today")
