@@ -6,6 +6,7 @@ Run: python3 -m pytest -q tests  (from the app folder)
 import asyncio
 import json
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -459,3 +460,173 @@ def test_a_dm_schedule_for_a_channel_saves_quietly_and_tells_only_the_owner(tmp_
   assert api.posts() == []  # nothing is announced in the channel it posts in
   [push] = [p for p in api.pushes() if p["title"] == "Slack schedule added"]
   assert "from a direct message" in push["body"]
+
+
+# One-time posts and direct messages to one person --------------------------------
+
+ONCE = {**{k: v for k, v in DAILY.items() if k != "days"},
+        "title": "Review reminder", "date": "2026-12-08", "time": "16:00",
+        "instructions": "Check whether Ben has reviewed PR 123; if he has, answer SKIP:."}
+BEN = core.ScheduleTarget(channel="UBEN", where="a direct message to Ben Novak",
+                            to={"id": "UBEN", "name": "Ben Novak"})
+FULL_ANA = core.ScheduleOrigin(channel="DANA", where="a direct message to the Möbius bot",
+                               user="UANA", user_name="ana", level=core.FULL)
+
+
+def test_a_one_time_post_runs_once_at_its_moment_and_then_ends():
+  text, [item], _ = core.apply_schedule_blocks(
+    block(ONCE), ORIGIN, [], lambda: "s1", int(at("2026-12-08T12:00") * 1000))
+  assert item["date"] == "2026-12-08" and item["days"] == []
+  assert "once on Tue 8 Dec 2026 at 16:00 (Europe/Berlin)" in text
+  four = at("2026-12-08T16:00")
+  assert core.schedule_due(item, 0, at("2026-12-08T15:59")) is None
+  assert core.schedule_due(item, 0, at("2026-12-08T16:00:20")) == four
+  assert core.schedule_due(item, four, at("2026-12-09T16:00:20")) is None  # never again
+  assert not core.one_time_over(item, at("2026-12-09T15:00"))
+  assert core.one_time_over(item, at("2026-12-09T16:30"))
+  assert not core.one_time_over({**DAILY, "since": 0}, at("2026-12-20T16:30"))
+
+
+@pytest.mark.parametrize("change, reason", [
+  ({"date": "8.12.2026"}, "date must be YYYY-MM-DD"),
+  ({"time": "11:00"}, "already passed"),
+  ({"date": "2028-01-01"}, "at most 366 days ahead"),
+])
+def test_an_unusable_one_time_post_is_refused(change, reason):
+  text, schedules, _ = core.apply_schedule_blocks(
+    block({**ONCE, **change}), ORIGIN, [], lambda: "s1", int(at("2026-12-08T12:00") * 1000))
+  assert schedules == [] and reason in text
+
+
+def test_a_post_to_a_person_goes_to_their_direct_message_and_names_who_set_it_up():
+  cmd = {**ONCE, "to": "@Ben"}
+  assert core.requested_people(block(cmd)) == ["@Ben"]
+  text, [item], [change] = core.apply_schedule_blocks(
+    block(cmd), FULL_ANA, [], lambda: "s1", int(at("2026-12-08T12:00") * 1000), people={"@Ben": BEN})
+  assert item["channel"] == "UBEN" and item["to"] == {"id": "UBEN", "name": "Ben Novak"}
+  assert "posting in a direct message to Ben Novak" in text and change.elsewhere
+  assert core.post_text(item, "Please review PR 123.") == (
+    "Please review PR 123.\n\n_Sent by the Möbius bot for ana._")
+  mine = {**item, "to": {"id": "UANA", "name": "ana"}}
+  assert core.post_text(mine, "Hi.") == "Hi."
+
+
+def test_only_full_access_may_message_someone_else_but_anyone_may_message_themselves():
+  limited = core.ScheduleOrigin(channel="CDEV", where="#dev-team", user="UANA", user_name="ana")
+  now = int(at("2026-12-08T12:00") * 1000)
+  text, schedules, _ = core.apply_schedule_blocks(
+    block({**ONCE, "to": "@Ben"}), limited, [], lambda: "s1", now, people={"@Ben": BEN})
+  assert schedules == [] and "only someone with full access" in text
+  me = core.ScheduleTarget(channel="UANA", where="a direct message to ana", to={"id": "UANA", "name": "ana"})
+  _, [item], _ = core.apply_schedule_blocks(
+    block({**ONCE, "to": "@ana"}), limited, [], lambda: "s1", now, people={"@ana": me})
+  assert item["channel"] == "UANA"
+
+
+def test_a_person_slack_refused_or_both_targets_is_refused():
+  now = int(at("2026-12-08T12:00") * 1000)
+  text, schedules, _ = core.apply_schedule_blocks(
+    block({**ONCE, "to": "@Nobody"}), FULL_ANA, [], lambda: "s1", now,
+    people={"@Nobody": "nobody in this Slack workspace is called @Nobody"})
+  assert schedules == [] and "nobody in this Slack workspace" in text
+  text, schedules, _ = core.apply_schedule_blocks(
+    block({**ONCE, "to": "@Ben", "channel": "#dev-team"}), FULL_ANA, [], lambda: "s1", now,
+    {"#dev-team": DEV}, {"@Ben": BEN})
+  assert schedules == [] and "not both" in text
+
+
+def test_the_person_it_messages_may_stop_it_from_their_own_direct_message():
+  _, schedules, _ = core.apply_schedule_blocks(
+    block({**ONCE, "to": "@Ben"}), FULL_ANA, [], lambda: "s1",
+    int(at("2026-12-08T12:00") * 1000), people={"@Ben": BEN})
+  ben = core.ScheduleOrigin(channel="DBEN", where="a direct message to the Möbius bot",
+                              user="UBEN", user_name="ben")
+  _, kept, changes = core.apply_schedule_blocks(
+    block({"action": "remove", "id": "s1"}), ben, schedules, lambda: "x", 0)
+  assert kept == [] and changes[0].kind == "removed"
+
+
+def test_person_refs_and_name_matching():
+  assert core.person_ref("<@U0BEN123|ben>") == ("id", "U0BEN123")
+  assert core.person_ref("U0BEN123") == ("id", "U0BEN123")
+  assert core.person_ref("@Ben  Novak") == ("name", "ben novak")
+  users = [
+    {"id": "U1", "real_name": "Ben Novak", "profile": {"display_name": "", "real_name": "Ben Novak"}},
+    {"id": "U2", "real_name": "Ben Bot", "is_bot": True},
+    {"id": "U3", "real_name": "Ana Ben", "profile": {"display_name": "ana"}},
+    {"id": "U4", "name": "ben.old", "deleted": True},
+  ]
+  assert [u["id"] for u in core.people_named(users, "ben")] == ["U1"]
+  assert [u["id"] for u in core.people_named(users, "ana")] == ["U3"]
+  twins = users + [{"id": "U5", "real_name": "Ben Horvat"}]
+  assert [u["id"] for u in core.people_named(twins, "ben")] == ["U1", "U5"]
+
+
+class PeopleApi(ScheduleApi):
+  workspace = [
+    {"id": "UBEN", "team_id": "T1", "real_name": "Ben Novak",
+     "profile": {"display_name": "Ben", "real_name": "Ben Novak"}},
+    {"id": "UEMA", "team_id": "T1", "real_name": "Ema Ben", "profile": {"display_name": "ema"}},
+    {"id": "UOUT", "team_id": "TOTHER", "real_name": "Olga Out", "profile": {"display_name": "olga"}},
+    {"id": "UGST", "team_id": "T1", "is_restricted": True, "real_name": "Gus Guest", "profile": {}},
+  ]
+
+  def slack(self, method, params=None, **kw):
+    if method == "users.list":
+      self.calls.append((method, params or {}))
+      return {"ok": True, "members": self.workspace}
+    if method == "users.info" and params["user"] not in self.users:
+      self.calls.append((method, params or {}))
+      return {"ok": True, "user": next(u for u in self.workspace if u["id"] == params["user"])}
+    return super().slack(method, params, **kw)
+
+
+def test_the_bridge_finds_the_person_and_only_messages_people_who_may_use_the_bot(tmp_path):
+  api = PeopleApi()
+  b = bridge.Bridge(api, bridge.State(tmp_path / "s.json"), origin="https://m.example")
+  b.bot_user, b.team_id = BOT, "T1"
+
+  async def check():
+    return [await b.schedule_person(raw) for raw in ("@Ben", "<@UBEN>", "@Olga", "@Gus Guest", "@Zed")]
+
+  by_name, by_id, outsider, guest, nobody = asyncio.run(check())
+  assert by_name == by_id == core.ScheduleTarget(
+    channel="UBEN", where="a direct message to Ben Novak", to={"id": "UBEN", "name": "Ben Novak"})
+  assert "can't use the Möbius bot" in outsider and "can't use the Möbius bot" in guest
+  assert "nobody in this Slack workspace" in nobody
+  assert sum(1 for m, _ in api.calls if m == "users.list") == 1  # looked up once, then kept
+
+
+def test_a_reminder_for_someone_is_sent_to_them_once_and_then_ends(tmp_path):
+  api = PeopleApi()
+  b = bridge.Bridge(api, bridge.State(tmp_path / "s.json"), origin="https://m.example")
+  b.bot_user, b.team_id = BOT, "T1"
+  thread = {"channel": "DANA", "where": "a direct message to the Möbius bot", "level": core.FULL,
+            "asker": {"id": "UANA", "name": "ana"}}
+  b.state.data["schedules"] = []
+
+  async def flow():
+    # Set up at 12:00, as a Full-access person would from their DM with the bot.
+    real = time.time
+    bridge.time.time = lambda: at("2026-12-08T12:00")
+    try:
+      text = await b.apply_schedule_blocks(thread, block({**ONCE, "to": "@Ben"}))
+    finally:
+      bridge.time.time = real
+    await b.tick_schedules(now=at("2026-12-08T16:00:10"))
+    await asyncio.sleep(0.02)
+    api.answer("chat-1", "Hi Ben, PR 123 is still waiting for your review.")
+    await finish_runs(b)
+    await b.tick_schedules(now=at("2026-12-08T16:05"))
+    kept = list(b.schedules)
+    await b.tick_schedules(now=at("2026-12-09T16:30"))
+    return text, kept
+
+  text, kept = asyncio.run(flow())
+  assert "once on Tue 8 Dec 2026 at 16:00" in text and "Ben Novak" in text
+  [start] = [body for m, p, body in api.mobius if p == "/api/app-chats/start"]
+  assert "It goes to a direct message to Ben Novak" in start["content"]
+  [post] = api.posts()
+  assert post["channel"] == "UBEN" and "thread_ts" not in post
+  assert post["blocks"][0]["text"].endswith("_Sent by the Möbius bot for ana._")
+  assert len(kept) == 1 and b.schedules == []  # listed for a day, then gone

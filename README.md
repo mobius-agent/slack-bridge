@@ -303,10 +303,19 @@ and Möbius gives it to the bridge's Full chats only.
 ## Scheduled posts
 
 Anyone allowed can ask the bot for a recurring post ("every weekday at 9, post
-what's new in AI here"). The agent sets it up and the owner gets a
+what's new in AI here") or a one-time reminder. The agent sets it up and the owner gets a
 notification. Each run starts a fresh chat that sees only the instructions,
 the date and its previous post.
 
+- **Once, or every week.** A schedule can also run just once, on a date
+  ("remind me tomorrow at 10"). It is listed for a day after its moment, then
+  removed.
+- **To one person.** A post can go to one person as a direct message from the
+  bot ("remind Ben at 4pm to review PR 123 if he hasn't yet"), instead of to
+  a channel. The bot only messages people who may use it, only someone with
+  Full access can send to anyone but themselves, and each message says who set
+  it up. A reminder with a condition checks it when it runs and posts nothing
+  if it no longer applies. The person it messages can also stop it.
 - **Web only by default.** A scheduled run can only search the web and open
   public pages, whoever set it up, because nobody reads it before it posts. The
   owner can give one schedule full access under **Scheduled tasks** (it then

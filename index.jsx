@@ -633,8 +633,10 @@ export default function App({ token, appId }) {
             <h1>Scheduled tasks</h1>
             <p className="sb-sub">
               People you allow can ask the bot to post on a schedule. Each post is written fresh by
-              your Möbius on your AI plan and goes to the channel where it was asked for, or to another
-              channel the bot is in that the person asking belongs to. Every schedule can only search
+              your Möbius on your AI plan and goes to the channel where it was asked for, to another
+              channel the bot is in that the person asking belongs to, or as a direct message to one
+              person who may use the bot (only people with full access can message someone else). A
+              schedule can also run just once, like a reminder. Every schedule can only search
               the web until you give it full access below. It waits while the person who set it up
               can’t use the bot. You get a notification when one is added or fails.
             </p>
