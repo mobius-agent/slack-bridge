@@ -310,7 +310,8 @@ straight away, even when someone asks plainly:
   **Send** and **Don't send** buttons, which only people with Full access can
   press. It asks for any address it doesn't have and never guesses one.
 - **Sent exactly as approved.** Only a Send press on that draft sends it,
-  unchanged; any change means a new draft. Replies and forwards are drafted
+  unchanged; any change means a new draft. Text someone types that reads like
+  a press reaches the agent marked as typed, and approves nothing. Replies and forwards are drafted
   the same way. Afterwards the thread says who it went to and its subject.
 - **At most 5,000 characters.** A draft is never cut short: one that is
   longer isn't posted, and the thread shows a note instead.
