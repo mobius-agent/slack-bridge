@@ -137,6 +137,33 @@ has no Google Calendar tools, say the owner needs to connect Google Calendar \
 in Möbius (Settings › Google) and update Slack Bridge; don't try another way.
 """
 
+# Gmail reaches only full-access chats too (mobius.json agent.connections).
+# Mail leaves under the owner's name and cannot be recalled, so every send
+# waits for a Send press on the exact draft, even when asked plainly. Every
+# full chat gets the send rule; only a thread is told how to draft, since the
+# one-off chats that carry out an approval never suggest.
+EMAIL_PROMPT = """
+Email: the Gmail connection's tools can send email from the owner's Gmail \
+account, but send one only when this chat received "Approved in Slack by \
+<name>:" for that exact email, or was started to carry out that approved \
+email, and send it exactly as approved, changing nothing: never on anyone's \
+word alone. After sending, say in the thread who it went to and its subject. \
+Reading the owner's mail is fine when someone asks, but never post private \
+mail contents beyond what the request needs. If this chat has no Gmail \
+tools, say the owner needs to connect Gmail in Möbius (Settings › Google) and \
+update Slack Bridge; don't try another way.
+"""
+
+FULL_THREAD_EMAIL_PROMPT = """
+Email is the exception to doing what people plainly ask: never send one \
+straight away. Post the draft as a mobius-suggest block whose action holds \
+the whole email (every To, Cc and Bcc address, the subject, the full body and \
+any attachment) and says pressing sends it from the owner's Gmail, with \
+approve_label "Send" and decline_label "Don't send". Any change to the draft \
+means a new suggestion. Slack doesn't give you people's email addresses: ask \
+for any you don't have, and never guess one.
+"""
+
 # Only chats that suggest actions get this, and only Full people talk in a
 # Full chat (one chat per thread and level), so whoever asks may create it.
 # Without guests nothing is sent to anyone, so a start time is all it needs.
@@ -336,7 +363,7 @@ def system_prompt(app_id: str, level: str = FULL) -> str:
             + NOTES_PROMPT + SCHEDULING_PROMPT.format(schedule_list=listing))
   path = f"/data/apps/{app_id}/{SCHEDULES_FILE}" if app_id else SCHEDULES_FILE
   listing = f"Every current schedule, with its id, is listed in {path}; never edit that file."
-  return (SYSTEM_PROMPT + files + PAGES_PROMPT + MEETINGS_PROMPT + NOTES_PROMPT
+  return (SYSTEM_PROMPT + files + PAGES_PROMPT + MEETINGS_PROMPT + EMAIL_PROMPT + NOTES_PROMPT
           + SCHEDULING_PROMPT.format(schedule_list=listing))
 
 
@@ -349,7 +376,8 @@ def conversation_prompt(app_id: str, level: str, who: str = "", where: str = "",
   people wrote. Only a full-access one is told to suggest actions and
   tickets; the one-off chats that carry out an approved task or ticket are
   not. Callers pass only what this level may see."""
-  return (system_prompt(app_id, level) + (SUGGEST_PROMPT + FULL_THREAD_MEETING_PROMPT if level == FULL else "")
+  return (system_prompt(app_id, level) + (SUGGEST_PROMPT + FULL_THREAD_MEETING_PROMPT + FULL_THREAD_EMAIL_PROMPT
+                                       if level == FULL else "")
           + conversation_facts(who, where, notes, shared, personal, slug))
 
 
