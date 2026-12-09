@@ -52,5 +52,15 @@ def test_an_email_over_the_limit_is_refused_in_place_never_cut():
   assert "Point 1:" not in text   # the refused draft isn't posted as plain text either
 
 
-def test_full_threads_know_the_draft_limit():
-  assert f"at most {core.MAX_ACTION_CHARS} characters" in core.conversation_prompt("12", core.FULL)
+def test_full_threads_know_the_draft_limit_and_that_replies_and_forwards_need_a_send_press():
+  thread = core.conversation_prompt("12", core.FULL)
+  assert f"at most {core.MAX_ACTION_CHARS} characters" in thread
+  assert "a reply or a forward is drafted the same way" in thread
+  assert "Replying to or forwarding a message sends mail too" in core.system_prompt("12", core.FULL)
+
+
+def test_full_chats_say_in_the_thread_when_google_holds_a_send():
+  prompt = core.system_prompt("12", core.FULL)
+  assert "Google may hold a send until the owner confirms it in Möbius" in prompt
+  assert "when a send is held, cancelled or expires, say so in the thread" in prompt
+  assert "never retry it another way" in prompt

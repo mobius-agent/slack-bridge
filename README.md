@@ -310,10 +310,19 @@ straight away, even when someone asks plainly:
   **Send** and **Don't send** buttons, which only people with Full access can
   press. It asks for any address it doesn't have and never guesses one.
 - **Sent exactly as approved.** Only a Send press on that draft sends it,
-  unchanged; any change means a new draft. Afterwards the thread says who it
-  went to and its subject.
+  unchanged; any change means a new draft. Replies and forwards are drafted
+  the same way. Afterwards the thread says who it went to and its subject.
 - **At most 5,000 characters.** A draft is never cut short: one that is
   longer isn't posted, and the thread shows a note instead.
+- **Google may ask you too.** Unless you chose Google's option to always
+  allow sending, Gmail holds each send until you confirm it in the thread's
+  chat in Möbius, which nobody in Slack sees, and cancels it if you don't
+  within 5 minutes. The agent says in the thread when a send is held,
+  cancelled or expired, and never retries it another way.
+- **Full people can read your mail.** Gmail gives a Full chat your whole
+  mailbox, not just sending: people with Full access can ask the bot to
+  search and read your mail from Slack, and its answers in a channel are
+  seen by everyone there.
 - **Limited people** never reach Gmail, and the one-off chats that carry out
   an approval only send the email that was approved.
 
