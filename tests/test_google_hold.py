@@ -129,3 +129,15 @@ def test_following_a_thread_reports_the_hold_while_its_turn_waits_on_the_card(tm
   assert "holding “Delete meeting”" in texts[0]
   assert texts[-1] == "Google cancelled it: nobody approved it in time."
   assert len(texts) == 2
+
+
+def test_an_answer_after_an_allowed_hold_does_not_say_it_waits_on_the_owner():
+  card = {"type": "question", "question_id": "q9",
+          "questions": [{"header": "Gmail needs your OK", "owner_only": True,
+                         "question": "**Allow Möbius to use send_message?**",
+                         "options": [{"label": "Allow once"}, {"label": "Don't allow"}]}],
+          "answers": {"**Allow Möbius to use send_message?**": "Allow once"}}
+  chat = {"messages": [{"role": "assistant", "id": "a1", "ts": 5,
+                        "blocks": [card, {"type": "tool"}, {"type": "text", "content": "Sent."}]}]}
+  reply = core.finished_reply(chat, 0, set())
+  assert reply.text == "Sent." and not reply.asks_owner

@@ -826,7 +826,8 @@ def finished_reply(chat: dict, since_ms: int, posted: set[str]) -> Reply | None:
     return None
   mid, message = found
   blocks = message.get("blocks") or []
-  asks = any(b.get("type") == "question" for b in blocks)
+  # A card already answered (a Google hold the owner allowed) no longer waits.
+  asks = any(b.get("type") == "question" and not b.get("answers") for b in blocks)
   tail = [
     b.get("content") or "" for b in blocks[_last_tool(blocks) + 1:]
     if b.get("type") == "text"
