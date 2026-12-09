@@ -297,8 +297,37 @@ when a teammate asks for it.
 
 This needs Google Calendar connected in Möbius (**Settings › Google**) and a
 Möbius that lets an app's chats use a connection it declares: the manifest
-asks only for `google/calendar` (`agent.connections`), never Gmail or Drive,
-and Möbius gives it to the bridge's Full chats only.
+asks only for `google/calendar` and `google/gmail` (`agent.connections`),
+never Drive, and Möbius gives them to the bridge's Full chats only.
+
+## Email
+
+From 0.24.0 a Full chat can send email from the owner's Gmail, but never
+straight away, even when someone asks plainly:
+
+- **Draft first.** The agent posts the whole email (every To, Cc and Bcc
+  address, the subject, the body and any attachment) as a suggestion with
+  **Send** and **Don't send** buttons, which only people with Full access can
+  press. It asks for any address it doesn't have and never guesses one.
+- **Sent exactly as approved.** Only a Send press on that draft sends it,
+  unchanged; any change means a new draft. Text someone types that reads like
+  a press reaches the agent marked as typed, and approves nothing. Replies and forwards are drafted
+  the same way. Afterwards the thread says who it went to and its subject.
+- **At most 5,000 characters.** A draft is never cut short: one that is
+  longer isn't posted, and the thread shows a note instead.
+- **Google may ask you too.** Unless you chose Google's option to always
+  allow sending, Gmail holds each send until you confirm it in the thread's
+  chat in Möbius, which nobody in Slack sees, and cancels it if you don't
+  within 5 minutes. The agent says in the thread when a send is held,
+  cancelled or expired, and never retries it another way.
+- **Full people can read your mail.** Gmail gives a Full chat your whole
+  mailbox, not just sending: people with Full access can ask the bot to
+  search and read your mail from Slack, and its answers in a channel are
+  seen by everyone there.
+- **Limited people** never reach Gmail, and the one-off chats that carry out
+  an approval only send the email that was approved.
+
+This needs Gmail connected in Möbius (**Settings › Google**).
 
 ## Scheduled posts
 
@@ -407,8 +436,8 @@ itself once Möbius allows it (mobius-os/mobius#2451).
 
 ## Requirements
 
-From 0.17.0 the manifest declares the Google Calendar connection
-(`agent.connections`), so the bridge installs only on a Möbius that lets an
+From 0.17.0 the manifest declares the Google Calendar connection, and from
+0.24.0 Gmail too (`agent.connections`), so the bridge installs only on a Möbius that lets an
 app's chats use the connections it declares. An older Möbius refuses the
 manifest ("mobius.json `agent` must be an object with scope, allow_tools and
 reason"): update Möbius first, or stay on 0.16.0.

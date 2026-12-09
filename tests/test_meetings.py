@@ -39,10 +39,30 @@ def test_limited_chats_are_not_told_about_the_calendar_they_cannot_reach():
   assert "Create meeting" not in core.conversation_prompt("12", core.LIMITED)
 
 
-def test_the_manifest_asks_only_for_google_calendar():
+def test_the_manifest_asks_only_for_google_calendar_and_gmail():
   agent = json.loads((ROOT / "mobius.json").read_text())["agent"]
   assert agent["scope"] == "admin"
-  assert agent["connections"] == ["google/calendar"]
+  assert agent["connections"] == ["google/calendar", "google/gmail"]   # never Drive
+
+
+def test_full_chats_send_email_only_after_an_approved_draft():
+  prompt = core.system_prompt("12", core.FULL)
+  assert "Email:" in prompt
+  assert '"Approved in Slack by <name>:" for that exact email' in prompt
+  assert "exactly as approved, changing nothing" in prompt
+  assert "mobius-suggest" not in prompt   # one-off chats that send it never suggest
+
+
+def test_full_threads_draft_every_email_behind_a_send_button():
+  thread = core.conversation_prompt("12", core.FULL)
+  assert "never send one straight away" in thread
+  assert 'approve_label "Send"' in thread
+  assert "every To, Cc and Bcc address" in thread
+
+
+def test_limited_chats_are_not_told_about_the_gmail_they_cannot_reach():
+  assert "Email:" not in core.system_prompt("12", core.LIMITED)
+  assert 'approve_label "Send"' not in core.conversation_prompt("12", core.LIMITED)
 
 
 def test_every_chat_says_in_slack_how_to_answer_a_card_left_in_mobius():

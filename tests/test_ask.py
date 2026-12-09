@@ -64,6 +64,15 @@ def test_only_limited_chats_can_ask_and_waiting_requests_are_capped():
   assert made == []
 
 
+def test_a_task_over_the_limit_is_refused_never_cut():
+  text, made = core.apply_ask_blocks(ask_block(task="x" * (core.MAX_TASK_CHARS + 1)), core.LIMITED, 0,
+                                     counter(), 1, ORIGIN)
+  assert made == [] and "nothing was asked rather than ask a cut-short version" in text
+  _, [item] = core.apply_ask_blocks(ask_block(task="x" * core.MAX_TASK_CHARS), core.LIMITED, 0,
+                                    counter(), 1, ORIGIN)
+  assert item["task"] == "x" * core.MAX_TASK_CHARS
+
+
 def test_requests_expire_after_a_day():
   item = {"status": "pending", "asked_at": 1000}
   assert not core.approval_expired(item, 1000 + core.APPROVAL_EXPIRE_SECONDS - 1)

@@ -585,6 +585,18 @@ def test_a_choice_block_becomes_one_pending_suggestion_with_its_options():
   assert len(made) == 3                       # a choice counts as one suggestion
 
 
+def test_an_option_or_a_choice_too_long_to_show_whole_is_refused_never_cut():
+  long = [{"label": "Long", "action": "x" * (core.MAX_ACTION_CHARS + 1)}, {"label": "Short", "action": "y"}]
+  text, made = core.apply_suggest_blocks(choice_block(long), core.FULL, lambda: "s1", 9)
+  assert made == [] and "wasn't posted rather than be cut short" in text
+  wide = [{"label": f"Way {n}", "action": "x" * core.MAX_ACTION_CHARS} for n in range(1, 4)]
+  text, made = core.apply_suggest_blocks(choice_block(wide), core.FULL, lambda: "s1", 9)
+  assert made == [] and "longer than one Slack card" in text
+  fits = [{"label": f"Way {n}", "action": "x" * core.MAX_ACTION_CHARS} for n in range(1, 3)]
+  _, [item] = core.apply_suggest_blocks(choice_block(fits), core.FULL, lambda: "s1", 9)
+  assert core.suggestion_verdict(item, "choose:2", "Ana").endswith("x" * core.MAX_ACTION_CHARS)
+
+
 def test_long_option_labels_fit_a_slack_button():
   long = [{"label": "L" * 200, "action": "x"}, {"label": "Short", "action": "y"}]
   _, [item] = core.apply_suggest_blocks(choice_block(long), core.FULL, lambda: "s1", 9)
