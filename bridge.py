@@ -1161,6 +1161,7 @@ class Bridge:
         continue
       if not core.chat_is_idle(chat) or chat.get("pending_question_id"):
         last_busy = time.time()  # working, or waiting on the owner's card
+      await self.tell_google_hold(thread, chat)
       if not core.chat_is_idle(chat):
         if running:
           await self.stream(thread, chat)
@@ -2643,6 +2644,30 @@ class Bridge:
     if seen.get("problem") != problem:  # log a new problem once, not every tick
       self.state.log(outcome="release watch problem", detail=f"{watch['name']}: {problem}")
     seen["problem"] = problem
+
+  async def tell_google_hold(self, thread: dict, chat: dict) -> None:
+    """Say in the thread, once per card, that Google is holding an action
+    until the owner answers its card in Möbius, and push the owner to it.
+    Slack can't answer the card; the turn just looks busy until then."""
+    try:
+      hold = core.google_hold(chat)
+      told = thread.setdefault("google_holds", [])
+      if not hold or hold["question_id"] in told:
+        return
+      told.append(hold["question_id"])
+      del told[:-20]
+      self.state.save()
+      await self.post(thread["channel"], thread["thread_ts"],
+                      core.google_hold_text(hold) + self.link_suffix(thread["chat_id"]))
+      await asyncio.to_thread(self.api.request, "POST", "/api/notifications/send", {
+        "title": f"{hold['service']} needs your OK",
+        "body": f"A Slack request wants to {hold['action'].lower()}. Open the chat and answer the card "
+                "within 5 minutes.",
+        "source_type": "app", "source_id": str(self.api.app_id),
+        "target": f"/shell/?chat={thread['chat_id']}", "tag": f"slack-google-hold.{hold['question_id']}",
+      })
+    except Exception as exc:  # noqa: BLE001 - the reply itself carries on
+      print(f"google hold not told: {type(exc).__name__}: {exc}", file=sys.stderr)
 
   async def publish_releases(self, watches: list[dict]) -> None:
     names = {c["id"]: c["name"] for c in self.state.data.get("channel_list") or []}

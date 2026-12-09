@@ -315,11 +315,14 @@ straight away, even when someone asks plainly:
   the same way. Afterwards the thread says who it went to and its subject.
 - **At most 5,000 characters.** A draft is never cut short: one that is
   longer isn't posted, and the thread shows a note instead.
-- **Google may ask you too.** Unless you chose Google's option to always
-  allow sending, Gmail holds each send until you confirm it in the thread's
-  chat in Möbius, which nobody in Slack sees, and cancels it if you don't
-  within 5 minutes. The agent says in the thread when a send is held,
-  cancelled or expired, and never retries it another way.
+- **Google may ask you too.** Gmail holds each send until you confirm it in
+  the thread's chat in Möbius, which nobody in Slack sees, and cancels it if
+  you don't within 5 minutes. The thread says when a send is held, and the
+  agent never retries it another way.
+- **Allow it ahead of time.** In Möbius **Settings › Google › Automatic
+  approval**, tick the actions (send, reply, forward; create, change, delete
+  meeting), or **Allow all**, that Möbius may approve for Slack Bridge
+  without asking you. Its chat still shows the answered card.
 - **Full people can read your mail.** Gmail gives a Full chat your whole
   mailbox, not just sending: people with Full access can ask the bot to
   search and read your mail from Slack, and its answers in a channel are

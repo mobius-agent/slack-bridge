@@ -835,6 +835,69 @@ def finished_reply(chat: dict, since_ms: int, posted: set[str]) -> Reply | None:
   return Reply(mid, text, asks, reply_files(blocks))
 
 
+# Google's hold ---------------------------------------------------------------------
+# Google can hold a Gmail or Calendar action until the owner answers its
+# "needs your OK" card in Möbius (unless the owner's automatic approval in
+# Möbius Settings › Google answers it). The bridge tells the thread while a
+# card waits, so people in Slack know why nothing happened yet.
+
+
+def _hold_question(block: dict) -> str | None:
+  """The question text of a Google "needs your OK" card, else None."""
+  questions = block.get("questions") or []
+  if block.get("type") != "question" or len(questions) != 1:
+    return None
+  q = questions[0] if isinstance(questions[0], dict) else {}
+  if not q.get("owner_only") or not str(q.get("header") or "").endswith("needs your OK"):
+    return None
+  return str(q.get("question") or "")
+
+
+GOOGLE_LABELS = {
+  "send_message": "Send email", "reply": "Reply to email", "forward": "Forward email",
+  "create_event": "Create meeting", "update_event": "Change meeting", "delete_event": "Delete meeting",
+}
+_USES_TOOL = re.compile(r"\buse (\w+)")
+
+
+def google_hold(chat: dict) -> dict | None:
+  """The Google "needs your OK" card the chat is waiting on, or None.
+
+  {question_id, service, action, allow}: ``allow`` lists the card's
+  approving options (Google's refusals left out), in the card's order.
+  Only the chat's open question counts: a card closed by Stop or by
+  Google's time limit is never reported as waiting.
+  """
+  open_id = chat.get("pending_question_id")
+  if not open_id:
+    return None
+  for message in reversed(chat.get("messages") or []):
+    for block in message.get("blocks") or []:
+      if not isinstance(block, dict) or block.get("question_id") != open_id:
+        continue
+      question = _hold_question(block)
+      if question is None:
+        return None
+      q = block["questions"][0]
+      m = _USES_TOOL.search(question)
+      tool = m.group(1) if m else ""
+      allow = [str(o.get("label")) for o in q.get("options") or []
+               if isinstance(o, dict) and o.get("label")
+               and not str(o["label"]).lower().startswith(("don", "deny"))]
+      return {"question_id": open_id, "service": str(q["header"]).removesuffix(" needs your OK"),
+              "action": GOOGLE_LABELS.get(tool) or tool or "an action", "allow": allow}
+  return None
+
+
+def google_hold_text(hold: dict) -> str:
+  """The thread's notice that Google is holding an action for the owner."""
+  press = " or ".join(f"**{label}**" for label in hold["allow"]) or "**Allow once**"
+  return (f"⏸️ **{hold['service']} is holding “{hold['action']}” until the Möbius owner approves it.** "
+          "Nobody can approve it from Slack: Google takes the answer only from the owner in Möbius.\n\n"
+          f"Owner: tap the Möbius push notification, or open this conversation in Möbius, then press {press}. "
+          "Google cancels the action if nobody answers within 5 minutes.")
+
+
 # Streaming ------------------------------------------------------------------------
 # While a turn runs, Möbius's chat read carries the answer as written so far.
 # The bridge shows it in one thread message it keeps editing, then replaces
