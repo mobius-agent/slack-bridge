@@ -839,10 +839,9 @@ def finished_reply(chat: dict, since_ms: int, posted: set[str]) -> Reply | None:
 
 # Google's hold ---------------------------------------------------------------------
 # Google can hold a Gmail or Calendar action until the owner answers its
-# "needs your OK" card in Möbius (unless, on a Möbius that has it, the owner's
-# automatic approval in Settings › Google answers it). The bridge tells the
-# thread while a card waits, so people in Slack know why nothing happened yet,
-# and edits that notice to say how the card ended.
+# "needs your OK" card in Möbius. The bridge tells the thread while a card
+# waits, so people in Slack know why nothing happened yet, and edits that
+# notice to say how the card ended.
 
 
 def _hold_question(block: dict) -> str | None:
