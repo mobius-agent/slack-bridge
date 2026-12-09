@@ -284,14 +284,17 @@ tomorrow at 10") and a Full chat creates it on **your** Google Calendar with a
 Google Meet link. Your connected Google account organizes every meeting, even
 when a teammate asks for it.
 
-- **Created at once.** Only people with Full access talk in a Full chat, so
-  the agent creates the meeting straight away and posts the Meet link, with
-  no button to press. A meeting without guests needs only a start time; the
+- **No Slack button.** Only people with Full access talk in a Full chat, so
+  the agent creates the meeting without suggesting it first and posts the
+  Meet link. A meeting without guests needs only a start time; the
   agent fills in the rest (title "Meeting", 30 minutes, your time zone). For a
   meeting with guests it first asks for any email address it doesn't have:
   Slack doesn't share them with the bot, so it never guesses one.
-- **Google may ask you too.** Google can hold invitations to other people
-  until you confirm them; that confirmation appears in the chat in Möbius.
+- **Google may ask you too.** Unless you chose Google's **Always allow this
+  tool**, Google Calendar can hold creating, changing or deleting a meeting
+  until you confirm it in the thread's chat in Möbius, and cancels it if you
+  don't within 5 minutes. The thread says while it is held and then how it
+  ended.
 - **Limited people** can't reach your calendar. Their meeting requests go to
   you for approval like any other task.
 
@@ -315,14 +318,15 @@ straight away, even when someone asks plainly:
   the same way. Afterwards the thread says who it went to and its subject.
 - **At most 5,000 characters.** A draft is never cut short: one that is
   longer isn't posted, and the thread shows a note instead.
-- **Google may ask you too.** Gmail holds each send until you confirm it in
-  the thread's chat in Möbius, which nobody in Slack sees, and cancels it if
-  you don't within 5 minutes. The thread says when a send is held, and the
-  agent never retries it another way.
-- **Allow it ahead of time.** In Möbius **Settings › Google › Automatic
-  approval**, tick the actions (send, reply, forward; create, change, delete
-  meeting), or **Allow all**, that Möbius may approve for Slack Bridge
-  without asking you. Its chat still shows the answered card.
+- **Google may ask you too.** Unless you chose Google's **Always allow this
+  tool** for sending, Gmail holds each send until you confirm it in the
+  thread's chat in Möbius, which nobody in Slack sees, and cancels it if you
+  don't within 5 minutes. The thread says while a send is held and then how
+  it ended, and the agent never retries it another way.
+- **Allow it ahead of time.** On a Möbius that has **Settings › Google ›
+  Automatic approval**, you can tick the actions there (send, reply, forward;
+  create, change, delete meeting), or **Allow all**, that Möbius may approve
+  for Slack Bridge without asking you.
 - **Full people can read your mail.** Gmail gives a Full chat your whole
   mailbox, not just sending: people with Full access can ask the bot to
   search and read your mail from Slack, and its answers in a channel are

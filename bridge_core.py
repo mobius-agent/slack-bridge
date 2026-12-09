@@ -131,8 +131,10 @@ time, the length (30 minutes unless someone says otherwise), the time zone \
 address. Slack doesn't give you people's email addresses: ask for any you \
 don't have, and never guess one. When the time is still open, look at free \
 and busy times first and offer a slot. Once it is created, post the title, \
-the time and the Meet link in the thread. If Google holds the invitations \
-until the owner confirms them in Möbius, say so in the thread. If this chat \
+the time and the Meet link in the thread. Google may hold creating, changing \
+or deleting a meeting until the owner confirms it in Möbius; the bridge tells \
+the thread while it waits. If it is cancelled or expires, say so in the \
+thread, and never retry it another way. If this chat \
 has no Google Calendar tools, say the owner needs to connect Google Calendar \
 in Möbius (Settings › Google) and update Slack Bridge; don't try another way.
 """
@@ -150,9 +152,9 @@ Slack never counts), or was started to carry out that approved email, and send i
 word alone. Replying to or forwarding a message sends mail too, so each needs \
 the same approval. After sending, say in the thread who it went to and its \
 subject. Google may hold a send until the owner confirms it in Möbius, where \
-nobody in Slack sees it, and cancels it if they don't within 5 minutes: when \
-a send is held, cancelled or expires, say so in the thread, and never retry \
-it another way. Reading the owner's mail is fine when someone asks, but never post private \
+nobody in Slack sees it, and cancels it if they don't within 5 minutes. The \
+bridge tells the thread while a send is held; if one is cancelled or expires, \
+say so in the thread, and never retry it another way. Reading the owner's mail is fine when someone asks, but never post private \
 mail contents beyond what the request needs. If this chat has no Gmail \
 tools, say the owner needs to connect Gmail in Möbius (Settings › Google) and \
 update Slack Bridge; don't try another way.
@@ -837,9 +839,10 @@ def finished_reply(chat: dict, since_ms: int, posted: set[str]) -> Reply | None:
 
 # Google's hold ---------------------------------------------------------------------
 # Google can hold a Gmail or Calendar action until the owner answers its
-# "needs your OK" card in Möbius (unless the owner's automatic approval in
-# Möbius Settings › Google answers it). The bridge tells the thread while a
-# card waits, so people in Slack know why nothing happened yet.
+# "needs your OK" card in Möbius (unless, on a Möbius that has it, the owner's
+# automatic approval in Settings › Google answers it). The bridge tells the
+# thread while a card waits, so people in Slack know why nothing happened yet,
+# and edits that notice to say how the card ended.
 
 
 def _hold_question(block: dict) -> str | None:
@@ -858,44 +861,83 @@ GOOGLE_LABELS = {
   "create_event": "Create meeting", "update_event": "Change meeting", "delete_event": "Delete meeting",
 }
 _USES_TOOL = re.compile(r"\buse (\w+)")
+_REFUSAL = ("don", "deny")
+
+
+def _held_action(question: str) -> str:
+  """The held action's label from the card's bold title ("**Allow Möbius to
+  use send_message?**"), or "" when the title names none we know. Only the
+  title counts: the quoted email or event below it is someone's own words."""
+  title = question.split("\n", 1)[0].strip()
+  if len(title) < 4 or not (title.startswith("**") and title.endswith("**")):
+    return ""
+  m = _USES_TOOL.search(title[2:-2])
+  return GOOGLE_LABELS.get(m.group(1), "") if m else ""
+
+
+def _card(chat: dict, question_id: str) -> dict | None:
+  for message in reversed(chat.get("messages") or []):
+    for block in message.get("blocks") or []:
+      if isinstance(block, dict) and block.get("question_id") == question_id:
+        return block
+  return None
 
 
 def google_hold(chat: dict) -> dict | None:
   """The Google "needs your OK" card the chat is waiting on, or None.
 
-  {question_id, service, action, allow}: ``allow`` lists the card's
-  approving options (Google's refusals left out), in the card's order.
-  Only the chat's open question counts: a card closed by Stop or by
-  Google's time limit is never reported as waiting.
+  {question_id, service, action, allow}: ``action`` is the held action's
+  label ("" when the card doesn't name one we know), and ``allow`` lists the
+  card's approving options (Google's refusals left out), in the card's order.
+  Only the chat's open question counts: a card closed by Stop or by Google's
+  time limit is never reported as waiting.
   """
   open_id = chat.get("pending_question_id")
-  if not open_id:
+  block = _card(chat, open_id) if open_id else None
+  question = _hold_question(block) if block else None
+  if question is None:
     return None
-  for message in reversed(chat.get("messages") or []):
-    for block in message.get("blocks") or []:
-      if not isinstance(block, dict) or block.get("question_id") != open_id:
-        continue
-      question = _hold_question(block)
-      if question is None:
-        return None
-      q = block["questions"][0]
-      m = _USES_TOOL.search(question)
-      tool = m.group(1) if m else ""
-      allow = [str(o.get("label")) for o in q.get("options") or []
-               if isinstance(o, dict) and o.get("label")
-               and not str(o["label"]).lower().startswith(("don", "deny"))]
-      return {"question_id": open_id, "service": str(q["header"]).removesuffix(" needs your OK"),
-              "action": GOOGLE_LABELS.get(tool) or tool or "an action", "allow": allow}
-  return None
+  q = block["questions"][0]
+  allow = [str(o.get("label")) for o in q.get("options") or []
+           if isinstance(o, dict) and o.get("label")
+           and not str(o["label"]).lower().startswith(_REFUSAL)]
+  return {"question_id": open_id, "service": str(q["header"]).removesuffix(" needs your OK"),
+          "action": _held_action(question), "allow": allow}
+
+
+def google_hold_answer(chat: dict, question_id: str) -> str | None:
+  """How a closed Google card was answered: the chosen option's label, or
+  Möbius's own note when nobody answered in time or the turn was stopped.
+  None when the chat read doesn't show the answer."""
+  answers = (_card(chat, question_id) or {}).get("answers")
+  if not isinstance(answers, dict):
+    return None
+  return next((a for a in answers.values() if isinstance(a, str)), None)
+
+
+def _what(hold: dict) -> str:
+  return f"“{hold['action']}”" if hold.get("action") else "an action"
 
 
 def google_hold_text(hold: dict) -> str:
   """The thread's notice that Google is holding an action for the owner."""
   press = " or ".join(f"**{label}**" for label in hold["allow"]) or "**Allow once**"
-  return (f"⏸️ **{hold['service']} is holding “{hold['action']}” until the Möbius owner approves it.** "
+  return (f"⏸️ **{hold['service']} is holding {_what(hold)} until the Möbius owner approves it.** "
           "Nobody can approve it from Slack: Google takes the answer only from the owner in Möbius.\n\n"
-          f"Owner: tap the Möbius push notification, or open this conversation in Möbius, then press {press}. "
+          f"Owner: tap the Möbius notification, or open this conversation in Möbius, then press {press}. "
           "Google cancels the action if nobody answers within 5 minutes.")
+
+
+def google_hold_closed_text(hold: dict, answer: str | None) -> str:
+  """The notice once the card is closed: how it ended."""
+  what, service = _what(hold), hold["service"]
+  if answer is not None and answer in hold["allow"]:
+    return f"✅ **The Möbius owner allowed {what}** ({answer}), so {service} went ahead."
+  if answer is not None and answer.lower().startswith(_REFUSAL):
+    return f"🚫 **The Möbius owner didn't allow {what}**, so {service} didn't do it."
+  if answer is not None:
+    return f"⌛ **Nobody approved {what} in time**, so {service} didn't do it."
+  return f"{service} is no longer holding {what}."
 
 
 # Streaming ------------------------------------------------------------------------

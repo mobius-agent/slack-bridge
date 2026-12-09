@@ -2647,9 +2647,20 @@ class Bridge:
 
   async def tell_google_hold(self, thread: dict, chat: dict) -> None:
     """Say in the thread, once per card, that Google is holding an action
-    until the owner answers its card in Möbius, and push the owner to it.
-    Slack can't answer the card; the turn just looks busy until then."""
+    until the owner answers its card in Möbius, and edit that notice to say
+    how the card ended. Slack can't answer the card; the turn just looks busy
+    until then. Möbius itself pushes the owner to every card it saves."""
     try:
+      notice = thread.get("google_notice")
+      if notice and chat.get("pending_question_id") != notice["question_id"]:
+        thread.pop("google_notice")
+        self.state.save()
+        if notice.get("ts"):
+          text = core.google_hold_closed_text(notice, core.google_hold_answer(chat, notice["question_id"]))
+          await self.slack("chat.update", {
+            "channel": thread["channel"], "ts": notice["ts"], "text": core.fallback_text(text),
+            "blocks": [{"type": "markdown", "text": text}],
+          }, as_json=True)
       hold = core.google_hold(chat)
       told = thread.setdefault("google_holds", [])
       if not hold or hold["question_id"] in told:
@@ -2657,15 +2668,13 @@ class Bridge:
       told.append(hold["question_id"])
       del told[:-20]
       self.state.save()
-      await self.post(thread["channel"], thread["thread_ts"],
-                      core.google_hold_text(hold) + self.link_suffix(thread["chat_id"]))
-      await asyncio.to_thread(self.api.request, "POST", "/api/notifications/send", {
-        "title": f"{hold['service']} needs your OK",
-        "body": f"A Slack request wants to {hold['action'].lower()}. Open the chat and answer the card "
-                "within 5 minutes.",
-        "source_type": "app", "source_id": str(self.api.app_id),
-        "target": f"/shell/?chat={thread['chat_id']}", "tag": f"slack-google-hold.{hold['question_id']}",
-      })
+      text = core.google_hold_text(hold) + self.link_suffix(thread["chat_id"])
+      sent = await self.slack("chat.postMessage", {
+        "channel": thread["channel"], "thread_ts": thread["thread_ts"], "text": core.fallback_text(text),
+        "blocks": [{"type": "markdown", "text": text}], "unfurl_links": False,
+      }, as_json=True)
+      thread["google_notice"] = {**hold, "ts": (sent or {}).get("ts", "")}
+      self.state.save()
     except Exception as exc:  # noqa: BLE001 - the reply itself carries on
       print(f"google hold not told: {type(exc).__name__}: {exc}", file=sys.stderr)
 
