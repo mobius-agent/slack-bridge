@@ -312,6 +312,8 @@ straight away, even when someone asks plainly:
 - **Sent exactly as approved.** Only a Send press on that draft sends it,
   unchanged; any change means a new draft. Afterwards the thread says who it
   went to and its subject.
+- **At most 5,000 characters.** A draft is never cut short: one that is
+  longer isn't posted, and the thread shows a note instead.
 - **Limited people** never reach Gmail, and the one-off chats that carry out
   an approval only send the email that was approved.
 
