@@ -1161,6 +1161,7 @@ class Bridge:
         continue
       if not core.chat_is_idle(chat) or chat.get("pending_question_id"):
         last_busy = time.time()  # working, or waiting on the owner's card
+      await self.tell_google_hold(thread, chat)
       if not core.chat_is_idle(chat):
         if running:
           await self.stream(thread, chat)
@@ -2643,6 +2644,39 @@ class Bridge:
     if seen.get("problem") != problem:  # log a new problem once, not every tick
       self.state.log(outcome="release watch problem", detail=f"{watch['name']}: {problem}")
     seen["problem"] = problem
+
+  async def tell_google_hold(self, thread: dict, chat: dict) -> None:
+    """Say in the thread, once per card, that Google is holding an action
+    until the owner answers its card in Möbius, and edit that notice to say
+    how the card ended. Slack can't answer the card; the turn just looks busy
+    until then. Möbius itself pushes the owner to every card it saves."""
+    try:
+      notice = thread.get("google_notice")
+      if notice and chat.get("pending_question_id") != notice["question_id"]:
+        thread.pop("google_notice")
+        self.state.save()
+        if notice.get("ts"):
+          text = core.google_hold_closed_text(notice, core.google_hold_answer(chat, notice["question_id"]))
+          await self.slack("chat.update", {
+            "channel": thread["channel"], "ts": notice["ts"], "text": core.fallback_text(text),
+            "blocks": [{"type": "markdown", "text": text}],
+          }, as_json=True)
+      hold = core.google_hold(chat)
+      told = thread.setdefault("google_holds", [])
+      if not hold or hold["question_id"] in told:
+        return
+      told.append(hold["question_id"])
+      del told[:-20]
+      self.state.save()
+      text = core.google_hold_text(hold) + self.link_suffix(thread["chat_id"])
+      sent = await self.slack("chat.postMessage", {
+        "channel": thread["channel"], "thread_ts": thread["thread_ts"], "text": core.fallback_text(text),
+        "blocks": [{"type": "markdown", "text": text}], "unfurl_links": False,
+      }, as_json=True)
+      thread["google_notice"] = {**hold, "ts": (sent or {}).get("ts", "")}
+      self.state.save()
+    except Exception as exc:  # noqa: BLE001 - the reply itself carries on
+      print(f"google hold not told: {type(exc).__name__}: {exc}", file=sys.stderr)
 
   async def publish_releases(self, watches: list[dict]) -> None:
     names = {c["id"]: c["name"] for c in self.state.data.get("channel_list") or []}

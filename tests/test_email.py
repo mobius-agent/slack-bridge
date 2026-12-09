@@ -59,10 +59,10 @@ def test_full_threads_know_the_draft_limit_and_that_replies_and_forwards_need_a_
   assert "Replying to or forwarding a message sends mail too" in core.system_prompt("12", core.FULL)
 
 
-def test_full_chats_say_in_the_thread_when_google_holds_a_send():
+def test_full_chats_say_in_the_thread_when_google_cancels_a_held_send():
   prompt = core.system_prompt("12", core.FULL)
   assert "Google may hold a send until the owner confirms it in Möbius" in prompt
-  assert "when a send is held, cancelled or expires, say so in the thread" in prompt
+  assert "if one is cancelled or expires, say so in the thread" in prompt
   assert "never retry it another way" in prompt
 
 
