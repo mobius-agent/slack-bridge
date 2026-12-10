@@ -487,8 +487,17 @@ also installs the app. Only the app-level token is still pasted. The bridge
 job picks its bot key once per run: the recorded sign-in when it is signed in,
 otherwise `slack-bot-token`, so existing setups are unchanged. A borrow the
 vault refuses with `not_signed_in` or `reauth_required` shows as waiting for
-keys, and Home and Settings offer Add to Slack. On an older Möbius, or one
-without an HTTPS address, Create new app works as before.
+keys, and Home and Settings offer Add to Slack. On an older Möbius, Create
+new app works as before.
+
+On a Möbius without an HTTPS address (the redirect answers `null`), the app is
+made the same way but returns to `https://localhost/slack-bridge-signed-in`,
+which Slack accepts and nothing answers. Add to Slack makes its own `state`
+(kept in `signin-pending.json` for 15 minutes) and opens Slack's consent page;
+after Allow the browser shows a page that can't load, and the owner pastes its
+address into Settings and presses Finish. The window checks the address and
+`state`, then hands the code to the vault's `oauth2/exchange`; the code stays on
+the owner's machine and is never stored.
 
 To set up an existing app by hand instead:
 

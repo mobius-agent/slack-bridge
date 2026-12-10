@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { CheckCircleFilled, ExternalLink, Key, Plus, Reload } from '@openai/apps-sdk-ui/components/Icon'
 import { CONFIG_KEY, Problem, askForConfigKey, configRequest, slackCall } from './SlackApp.jsx'
-import { AddToSlack, KEEP_HEADER, SIGNIN_FILE, askForSignin, signinRedirect } from './SignIn.jsx'
+import { AddToSlack, KEEP_HEADER, LOCAL_RETURN, SIGNIN_FILE, askForSignin, signinRedirect } from './SignIn.jsx'
 
 // Create new app: makes the bridge's own Slack app in one step through
 // Slack's app manifest API, the way Slack Bot Maker creates its bots from
@@ -15,7 +15,9 @@ import { AddToSlack, KEEP_HEADER, SIGNIN_FILE, askForSignin, signinRedirect } fr
 // On a Möbius that can finish a Slack sign-in itself (SignIn.jsx), the app is
 // made for Add to Slack instead of a pasted bot token: the vault keeps its
 // client id and secret from Slack's answer, the owner approves that key once
-// and signs it in. Only the app-level token is still pasted.
+// and signs it in. Only the app-level token is still pasted. Without an HTTPS
+// address the app returns to SignIn.jsx's LOCAL_RETURN, and the owner pastes
+// the address Slack's tab ends on.
 
 const CREATED = 'created-app.json' // { appId, name, at, replacing?, signin?, keepFailed? }: the app made here, until it connects
 const SAVED = 'slack-app.json' // SlackApp.jsx's remembered app id
@@ -73,6 +75,11 @@ export const CREATE_APP_CSS = `
   .sbc-fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .sbc-fold[open] > summary { margin-bottom: 10px; }
   .sbs-msg { flex-basis: 100%; }
+  .sbs-msg.bad { color: var(--danger-text); }
+  .sbs-paste { flex-basis: 100%; display: flex; flex-direction: column; gap: 8px; max-width: 520px; }
+  .sbs-paste-row { display: flex; gap: 8px; align-items: center; }
+  .sbs-paste-row .sbc-input { flex: 1; min-width: 0; }
+  .sbs-paste-row .sb-btn.small { min-height: 44px; }
   .sbc-spin { animation: sbc-spin 1s linear infinite; }
   @keyframes sbc-spin { to { transform: rotate(360deg) } }
   @media (prefers-reduced-motion: reduce) { .sbc-spin { animation: none; } }
@@ -81,7 +88,8 @@ export const CREATE_APP_CSS = `
 // The bridge's Slack app as a manifest: Bot Maker's "Möbius agent" template
 // plus what only the bridge uses (files, Interactivity for its buttons).
 // With a sign-in address it is made for Add to Slack: Slack sends the owner
-// back there, and rotating tokens let the vault renew the bot's token.
+// back there (LOCAL_RETURN without an HTTPS address), and rotating tokens let
+// the vault renew the bot's token.
 export function bridgeManifest(name, { scopes, events }, redirectUri = null) {
   const n = name.trim()
   return {
@@ -142,7 +150,8 @@ export function CreateApp({ token, needs, keysReady, connected, asking, onAddTok
   const [message, setMessage] = useState('')
   const [created, setCreated] = useState(null) // { appId, name, at, replacing?, signin?, keepFailed? }
   const [loaded, setLoaded] = useState(false)
-  // Add to Slack's return address; null: paste tokens as before; undefined: still asking.
+  // Add to Slack's return address (LOCAL_RETURN: the owner pastes it back);
+  // null: paste tokens as before; undefined: still asking.
   const [redirect, setRedirect] = useState(undefined)
   const [allow, setAllow] = useState('') // the sign-in key's request: granted | pending | denied | paused | error
   const [allowing, setAllowing] = useState(false)
@@ -225,7 +234,11 @@ export function CreateApp({ token, needs, keysReady, connected, asking, onAddTok
       try {
         await window.mobius.storage.set(CREATED, entry)
         // The bridge job reads this to sign its bot in with the new key.
-        if (entry.signin) await window.mobius.storage.set(SIGNIN_FILE, { key: entry.signin, appId: result.app_id, at: entry.at })
+        if (entry.signin) {
+          await window.mobius.storage.set(SIGNIN_FILE, {
+            key: entry.signin, appId: result.app_id, at: entry.at, ...(redirectUri === LOCAL_RETURN ? { paste: true } : {}),
+          })
+        }
         // The permissions check follows the connected app until the new one takes over.
         if (!connected) await window.mobius.storage.set(SAVED, { appId: result.app_id })
       } catch { /* the steps still show until this window closes */ }
@@ -292,7 +305,7 @@ export function CreateApp({ token, needs, keysReady, connected, asking, onAddTok
             </div>
           </Step>
           <Step n={2} title="Add to Slack" done={signedIn} now={current === 2}>
-            <p className="sbc-step-how">Press <b>Add to Slack</b>, pick your workspace and press <b>Allow</b>. That installs {created.name} and signs the bridge in, with no bot token to copy.</p>
+            <p className="sbc-step-how">Press <b>Add to Slack</b>, pick your workspace and press <b>Allow</b>.{mine && signin.paste ? ' Then paste the address of the page that can’t load back here.' : ''} That installs {created.name} and signs the bridge in, with no bot token to copy.</p>
             {current === 2 && mine && (
               <div className="sbc-step-actions">
                 <AddToSlack token={token} signin={signin} scopes={needs.scopes} small />
@@ -393,8 +406,10 @@ export function CreateApp({ token, needs, keysReady, connected, asking, onAddTok
   // Only where Add to Slack is available: the one setting that can't be undone.
   const oneClick = redirect ? (
     <p className="sbc-hint" style={{ margin: '0 0 14px' }}>
-      You then add it to Slack with one click, with no bot token to copy. It renews its Slack token by itself,
-      which Slack can’t switch off for that app later.
+      {redirect === LOCAL_RETURN
+        ? 'You then add it to Slack from here, with no bot token to copy: Slack ends on a page that can’t load, and you paste its address back. '
+        : 'You then add it to Slack with one click, with no bot token to copy. '}
+      It renews its Slack token by itself, which Slack can’t switch off for that app later.
     </p>
   ) : null
   // A plain function, not a component, so typing never remounts the field.

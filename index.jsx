@@ -664,7 +664,7 @@ export default function App({ token, appId }) {
   if (stateName === 'connected') {
     sub = `Answering as @${status.bot?.name || 'bot'} in ${status.bot?.team || 'your workspace'}${status.since ? `, since ${ago(status.since)}` : ''}.`
   } else if (stateName === 'needs_keys' && signinNeeded) {
-    sub = 'Press Add to Slack to sign the bridge in to your Slack workspace. It connects within a few minutes.'
+    sub = `Press Add to Slack${signin.paste ? ' in Settings' : ''} to sign the bridge in to your Slack workspace. It connects within a few minutes.`
   } else if (stateName === 'needs_keys' && signin.key) {
     sub = 'Add the app-level token in Settings. The bridge connects within a few minutes of approval.'
   } else if (stateName === 'needs_keys') {
@@ -956,7 +956,8 @@ export default function App({ token, appId }) {
             {status?.version && <p className="sb-version">Running version {status.version}</p>}
             {(['needs_keys', 'error', 'offline'].includes(stateName) || imagesWaiting || signinNeeded) && (
               <div className="sb-actions">
-                {signinNeeded && <AddToSlack token={token} signin={signin} scopes={BOT_SCOPES} />}
+                {/* Pasting the address back happens in Settings. */}
+                {signinNeeded && !signin.paste && <AddToSlack token={token} signin={signin} scopes={BOT_SCOPES} />}
                 <button type="button" className="sb-btn quiet" onClick={() => go('settings')}>
                   <Settings width={16} height={16} aria-hidden="true" />Open Settings
                 </button>
