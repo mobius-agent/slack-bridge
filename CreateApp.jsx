@@ -422,26 +422,9 @@ export function CreateApp({ token, needs, keysReady, connected, asking, onAddTok
     )
   }
 
-  const intro = (
-    <p className="sbc-sub">
-      No Slack app yet? Möbius creates the bridge’s app in your Slack workspace in one step, already set up:
-      Socket Mode, Interactivity, the Messages tab, and every permission and event it needs.
-    </p>
-  )
-  // Only where Add to Slack is available: the one setting that can't be undone.
-  const oneClick = redirect ? (
-    <p className="sbc-hint" style={{ margin: '0 0 14px' }}>
-      {redirect === LOCAL_RETURN
-        ? 'You then add it to Slack from here, with no bot token to copy: Slack ends on a page that can’t load, and you paste its address back. '
-        : 'You then add it to Slack with one click, with no bot token to copy. '}
-      It renews its Slack token by itself, which Slack can’t switch off for that app later.
-    </p>
-  ) : null
   return (
     <section className="sb-card sbc" aria-labelledby="sbc-title">
       <div className="sbc-head"><h2 id="sbc-title">Create new app</h2></div>
-      {intro}
-      {oneClick}
       <label className="sbc-field">
         <span className="sbc-label">App name</span>
         <input className="sbc-input" value={name} onChange={(e) => { setName(e.target.value); if (phase === 'checked') setPhase('idle') }}
