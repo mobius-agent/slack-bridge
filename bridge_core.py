@@ -826,7 +826,8 @@ def finished_reply(chat: dict, since_ms: int, posted: set[str]) -> Reply | None:
     return None
   mid, message = found
   blocks = message.get("blocks") or []
-  asks = any(b.get("type") == "question" for b in blocks)
+  # A card already answered (a Google hold the owner allowed) no longer waits.
+  asks = any(b.get("type") == "question" and not b.get("answers") for b in blocks)
   tail = [
     b.get("content") or "" for b in blocks[_last_tool(blocks) + 1:]
     if b.get("type") == "text"
@@ -839,10 +840,9 @@ def finished_reply(chat: dict, since_ms: int, posted: set[str]) -> Reply | None:
 
 # Google's hold ---------------------------------------------------------------------
 # Google can hold a Gmail or Calendar action until the owner answers its
-# "needs your OK" card in Möbius (unless, on a Möbius that has it, the owner's
-# automatic approval in Settings › Google answers it). The bridge tells the
-# thread while a card waits, so people in Slack know why nothing happened yet,
-# and edits that notice to say how the card ended.
+# "needs your OK" card in Möbius. The bridge tells the thread while a card
+# waits, so people in Slack know why nothing happened yet, and edits that
+# notice to say how the card ended.
 
 
 def _hold_question(block: dict) -> str | None:

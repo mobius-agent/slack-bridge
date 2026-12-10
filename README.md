@@ -323,10 +323,6 @@ straight away, even when someone asks plainly:
   thread's chat in Möbius, which nobody in Slack sees, and cancels it if you
   don't within 5 minutes. The thread says while a send is held and then how
   it ended, and the agent never retries it another way.
-- **Allow it ahead of time.** On a Möbius that has **Settings › Google ›
-  Automatic approval**, you can tick the actions there (send, reply, forward;
-  create, change, delete meeting), or **Allow all**, that Möbius may approve
-  for Slack Bridge without asking you.
 - **Full people can read your mail.** Gmail gives a Full chat your whole
   mailbox, not just sending: people with Full access can ask the bot to
   search and read your mail from Slack, and its answers in a channel are
