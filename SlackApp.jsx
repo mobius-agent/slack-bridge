@@ -11,18 +11,20 @@ import { CheckCircleFilled, ExclamationMarkCircle, ExternalLink, Reload } from '
 // export and update methods and never sees it.
 
 export const CONFIG_KEY = 'slack-config-token'
-const BOT_KEY = 'slack-bot-token'
+export const BOT_KEY = 'slack-bot-token'
 const SAVED = 'slack-app.json' // { appId, checkedAt }
 const CONFIG_TOKEN_PAGE = 'https://api.slack.com/apps'
 
-const CONFIG_REQUEST = {
+// What each use of the configuration token asks the vault for. Each asks
+// only for the manifest methods it calls; a grant that lacks some waits for
+// the owner to widen it, and keeps working for what it already covers.
+export const configRequest = (methods, reason) => ({
   key: CONFIG_KEY,
-  reason: 'Reads and updates the Slack Bridge app\'s own permissions and events through Slack\'s app manifest API.',
-  sites: [{
-    host: 'slack.com', methods: ['POST'],
-    paths: ['/api/apps.manifest.export', '/api/apps.manifest.update'],
-  }],
-}
+  reason,
+  sites: [{ host: 'slack.com', methods: ['POST'], paths: methods.map((m) => `/api/apps.manifest.${m}`) }],
+})
+const CONFIG_REQUEST = configRequest(['export', 'update'],
+  'Reads and updates the Slack Bridge app\'s own permissions and events through Slack\'s app manifest API.')
 
 export const SLACK_APP_CSS = `
   .sba-list { margin: 4px 0 0; padding: 0; list-style: none; }
@@ -92,7 +94,7 @@ export function planUpdate(manifest, { scopes, events }) {
   return { missing, next }
 }
 
-class Problem extends Error {
+export class Problem extends Error {
   constructor(kind, message) { super(message); this.kind = kind }
 }
 
@@ -103,18 +105,32 @@ const SLACK_WORDS = {
   app_not_found: 'Slack can\'t find the bridge\'s app, or your configuration token can\'t manage it. The token must come from someone who can manage this Slack app.',
   no_permission: 'Your configuration token isn\'t allowed to manage the bridge\'s Slack app.',
   ratelimited: 'Slack asked us to slow down. Try again in a minute.',
+  too_many_apps: 'This Slack workspace has reached its limit of apps.',
+  missing_scope: 'This configuration token lacks a permission Slack needs. Generate a fresh one on api.slack.com/apps.',
 }
 
-async function slackCall(token, key, method, params) {
+// headers: extra request headers (Create's X-Vault-Keep); onHeaders gets the
+// answer's headers, before Slack's verdict is read.
+export async function slackCall(token, key, method, params, { headers = {}, onHeaders } = {}) {
   let res
   try {
     res = await fetch(`/api/keys/use/${key}/slack.com/api/${method}`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/x-www-form-urlencoded', ...headers },
       body: new URLSearchParams(params).toString(),
     })
   } catch {
     throw new Problem('network', 'Couldn\'t reach Slack. Check the connection and try again.')
+  }
+  onHeaders?.(res.headers)
+  if (res.status === 409) {
+    const refused = await res.clone().json().catch(() => null)
+    const code = refused?.code || refused?.detail?.code
+    if (code === 'not_signed_in' || code === 'reauth_required') {
+      throw new Problem('signin', code === 'reauth_required'
+        ? 'Slack signed Slack Bridge out. Press Add to Slack to sign in again.'
+        : 'Slack Bridge isn\'t added to Slack yet. Press Add to Slack first.')
+    }
   }
   if (res.headers.get('X-Vault-Denied')) throw new Problem('vault', 'Slack Bridge isn\'t allowed to use that token yet.')
   const body = await res.json().catch(() => null)
@@ -123,27 +139,33 @@ async function slackCall(token, key, method, params) {
   const code = body.error || 'unknown_error'
   if (code === 'invalid_manifest') {
     const details = (body.errors || []).map((e) => e.message).join('; ')
-    throw new Problem('slack', `Slack refused the change${details ? `: ${details}` : '.'}`)
+    throw new Problem('slack', `Slack refused these settings${details ? `: ${details}` : '.'}`)
   }
   throw new Problem('slack', SLACK_WORDS[code] || `Slack said: ${code}.`)
 }
 
-// The bridge's own Slack app, found from its bot token.
-async function findAppId(token) {
-  const who = await slackCall(token, BOT_KEY, 'auth.test', {})
-  const info = await slackCall(token, BOT_KEY, 'bots.info', { bot: who.bot_id })
+// The bridge's own Slack app, found from its bot token (or its Add to Slack sign-in).
+async function findAppId(token, botKey) {
+  const who = await slackCall(token, botKey, 'auth.test', {})
+  const info = await slackCall(token, botKey, 'bots.info', { bot: who.bot_id })
   if (!info.bot?.app_id) throw new Problem('slack', 'Slack didn\'t say which app the bot belongs to.')
   return info.bot.app_id
 }
 
-async function askForConfigKey(token) {
+// Answers granted, pending, denied or paused. A grant that doesn't cover
+// every method asked for waits on the owner's answer to widening it.
+export async function askForConfigKey(token, request = CONFIG_REQUEST) {
   const res = await fetch('/api/keys/requests', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(CONFIG_REQUEST),
+    body: JSON.stringify(request),
   })
   if (!res.ok) throw new Problem('network', 'Möbius couldn\'t reach your key vault.')
-  return (await res.json()).status
+  const body = await res.json()
+  if (body.status === 'granted' && body.sites_not_allowed?.length) {
+    return body.sites_request === 'denied' ? 'denied' : 'pending'
+  }
+  return body.status
 }
 
 const LABEL = {
@@ -152,7 +174,7 @@ const LABEL = {
   messages: 'App Home Messages tab on, and people may send messages',
 }
 
-export function SlackApp({ token, needs, botReady }) {
+export function SlackApp({ token, needs, botReady, botKey = BOT_KEY }) {
   // phase: idle | checking | needs-key | ready | saving | saved | error
   const [phase, setPhase] = useState('idle')
   const [message, setMessage] = useState('')
@@ -174,7 +196,7 @@ export function SlackApp({ token, needs, botReady }) {
             : 'Allow Slack Bridge to use your Slack configuration token in the dialog, then check again. If you don’t have one, create it under “Your App Configuration Tokens” on api.slack.com/apps and save it as slack-config-token.')
         return
       }
-      const id = appId || await findAppId(token)
+      const id = appId || await findAppId(token, botKey)
       setAppId(id)
       const exported = await slackCall(token, CONFIG_KEY, 'apps.manifest.export', { app_id: id })
       setManifest(exported.manifest)
@@ -184,7 +206,7 @@ export function SlackApp({ token, needs, botReady }) {
     } catch (err) {
       setPhase('error'); setMessage(err.message || 'Couldn’t check the Slack app.')
     }
-  }, [token, appId, needs])
+  }, [token, appId, needs, botKey])
 
   // Remember the app found last time, so a check skips that lookup. Checking
   // itself waits for a tap: configuration tokens last 12 hours, so checking on

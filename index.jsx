@@ -4,10 +4,12 @@ import {
 } from '@openai/apps-sdk-ui/components/Icon'
 import { People, PEOPLE_CSS, usePeople } from './People.jsx'
 import { SlackApp, SLACK_APP_CSS } from './SlackApp.jsx'
+import { CreateApp, CREATE_APP_CSS } from './CreateApp.jsx'
 import { Channels, CHANNELS_CSS, useChannels } from './Channels.jsx'
 import { Approvals, APPROVALS_CSS, useApprovals } from './Approvals.jsx'
 import { Skills, SKILLS_CSS, useDrafts, useSharedSkills } from './Skills.jsx'
 import { Usage, USAGE_CSS } from './Usage.jsx'
+import { AddToSlack, BOT_SITES, useBotSignin } from './SignIn.jsx'
 
 const BOT_KEY = 'slack-bot-token'
 const APP_KEY = 'slack-app-token'
@@ -19,10 +21,7 @@ const KEY_REQUESTS = [
     label: 'Bot token',
     hint: 'Starts with xoxb-. Slack › OAuth & Permissions › Bot User OAuth Token.',
     reason: 'Reads and answers Slack messages sent to the Möbius bot, and downloads the images people send it.',
-    sites: [
-      { host: 'slack.com', methods: ['POST'], paths: ['/api/*'] },
-      { host: 'files.slack.com', methods: ['GET'], paths: ['/files-pri/*'] },
-    ],
+    sites: BOT_SITES,
   },
   {
     key: APP_KEY,
@@ -556,6 +555,10 @@ export default function App({ token, appId }) {
   const [status, setStatus] = useState(null)
   const [keys, setKeys] = useState({})
   const [asking, setAsking] = useState(false)
+  // An app made for Add to Slack signs its bot in instead of a pasted bot
+  // token: then only the app-level token is asked for.
+  const signin = useBotSignin(token)
+  const keyRequests = signin.key ? KEY_REQUESTS.filter((r) => r.key !== BOT_KEY) : KEY_REQUESTS
   const [error, setError] = useState('')
   const [page, setPage] = useState('home')
   const [iconFailed, setIconFailed] = useState(false)
@@ -598,7 +601,7 @@ export default function App({ token, appId }) {
     setAsking(true)
     setError('')
     const next = {}
-    for (const request of KEY_REQUESTS) {
+    for (const request of keyRequests) {
       try {
         const res = await api(token, '/api/keys/requests', {
           method: 'POST',
@@ -619,15 +622,19 @@ export default function App({ token, appId }) {
     setKeys(next)
     setAsking(false)
     try { await window.mobius.storage.set('keys-asked.json', { at: Date.now() }) } catch { /* only a hint */ }
-  }, [token])
+  }, [token, signin.key]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     load()
-    window.mobius.storage.get('keys-asked.json').then((asked) => { if (asked) askForKeys() }).catch(() => {})
     const timer = setInterval(() => { if (window.mobius.visible !== false) load() }, 10000)
     const off = window.mobius.onVisibilityChange?.((visible) => { if (visible) load() })
     return () => { clearInterval(timer); off?.() }
-  }, [load, askForKeys])
+  }, [load])
+  // Re-check the keys asked for before, once it's known which ones they are.
+  useEffect(() => {
+    if (!signin.loaded) return
+    window.mobius.storage.get('keys-asked.json').then((asked) => { if (asked) askForKeys() }).catch(() => {})
+  }, [signin.loaded, askForKeys])
 
   const fresh = status && Date.now() / 1000 - (status.updated_at || 0) < STALE_SECONDS
   // The bridge rewrites its status at least once a minute; stale means stopped.
@@ -638,9 +645,10 @@ export default function App({ token, appId }) {
   // A declined site is settled: asking again only gets the same refusal, so
   // it counts as ready and the owner changes it in Settings › Keys.
   const imagesDeclined = (value) => value === 'sites-denied'
-  const imagesWaiting = KEY_REQUESTS.some((r) => widening(keys[r.key]) && !imagesDeclined(keys[r.key]))
-  const keysReady = (KEY_REQUESTS.every((r) => keys[r.key] === 'granted' || imagesDeclined(keys[r.key]))
-    || stateName === 'connected') && !imagesWaiting
+  const imagesWaiting = keyRequests.some((r) => widening(keys[r.key]) && !imagesDeclined(keys[r.key]))
+  const signinNeeded = !!signin.key && signin.signedIn === false
+  const keysReady = ((keyRequests.every((r) => keys[r.key] === 'granted' || imagesDeclined(keys[r.key]))
+    && !(signin.key && signin.signedIn !== true)) || stateName === 'connected') && !imagesWaiting
   const activity = status?.activity || []
   // The menu's numbers: Team's waiting people ask for the owner (accent), the
   // others are quiet totals, as in Contribute.
@@ -655,6 +663,10 @@ export default function App({ token, appId }) {
   let sub = 'Möbius checks for the connection every minute.'
   if (stateName === 'connected') {
     sub = `Answering as @${status.bot?.name || 'bot'} in ${status.bot?.team || 'your workspace'}${status.since ? `, since ${ago(status.since)}` : ''}.`
+  } else if (stateName === 'needs_keys' && signinNeeded) {
+    sub = 'Press Add to Slack to sign the bridge in to your Slack workspace. It connects within a few minutes.'
+  } else if (stateName === 'needs_keys' && signin.key) {
+    sub = 'Add the app-level token in Settings. The bridge connects within a few minutes of approval.'
   } else if (stateName === 'needs_keys') {
     sub = 'Add the two Slack tokens in Settings. The bridge connects within a few minutes of approval.'
   } else if (stateName === 'error') {
@@ -677,7 +689,7 @@ export default function App({ token, appId }) {
 
   return (
     <div className="sb-root">
-      <style>{CSS + PEOPLE_CSS + SLACK_APP_CSS + CHANNELS_CSS + APPROVALS_CSS + SKILLS_CSS + USAGE_CSS}</style>
+      <style>{CSS + PEOPLE_CSS + SLACK_APP_CSS + CREATE_APP_CSS + CHANNELS_CSS + APPROVALS_CSS + SKILLS_CSS + USAGE_CSS}</style>
       <header className="sb-header">
         <div className="sb-brand">
           {appId && !iconFailed
@@ -850,13 +862,32 @@ export default function App({ token, appId }) {
           <header className="sb-page-head">
             <h1>Settings</h1>
             <p className="sb-sub">
-              The Slack tokens the bridge connects with, which of its chats show in your Möbius chat list,
-              and how your Slack app needs to be set up.
+              Create the bridge’s Slack app, the Slack tokens it connects with, which of its chats show in
+              your Möbius chat list, and how your Slack app needs to be set up.
             </p>
           </header>
+          <CreateApp token={token} needs={NEEDS} keysReady={keysReady} connected={stateName === 'connected'}
+            asking={asking} onAddTokens={askForKeys} signin={signin} appKey={keys[APP_KEY]} />
+
           <section className="sb-card">
             <h2>Slack tokens</h2>
-            {KEY_REQUESTS.map((r) => (
+            {signin.key && (
+              <div className="sb-row">
+                <Key width={20} height={20} aria-hidden="true" />
+                <div className="sb-row-main">
+                  <div className="sb-row-title">Slack sign-in</div>
+                  <div className="sb-row-hint">
+                    {signinNeeded
+                      ? 'The bot’s access comes from Add to Slack. Press it to sign the bridge in to your workspace.'
+                      : 'The bot’s access comes from Add to Slack, and Möbius renews it by itself.'}
+                  </div>
+                  {signinNeeded && <div className="sb-actions"><AddToSlack token={token} signin={signin} scopes={BOT_SCOPES} small /></div>}
+                </div>
+                {signin.signedIn === true ? <span className="sb-badge ok">Signed in</span>
+                  : signinNeeded ? <span className="sb-badge warn">Not signed in</span> : <span className="sb-badge">Checking…</span>}
+              </div>
+            )}
+            {keyRequests.map((r) => (
               <div className="sb-row" key={r.key}>
                 <Key width={20} height={20} aria-hidden="true" />
                 <div className="sb-row-main">
@@ -877,10 +908,10 @@ export default function App({ token, appId }) {
                 {badge(widening(keys[r.key]) || stateName !== 'connected' ? keys[r.key] : 'granted')}
               </div>
             ))}
-            {!keysReady && (
+            {!keysReady && !keyRequests.every((r) => keys[r.key] === 'granted' || imagesDeclined(keys[r.key])) && (
               <div className="sb-actions">
                 <button type="button" className="sb-btn" onClick={askForKeys} disabled={asking}>
-                  <Key width={18} height={18} />{asking ? 'Asking…' : imagesWaiting ? 'Allow image downloads' : 'Add Slack tokens'}
+                  <Key width={18} height={18} />{asking ? 'Asking…' : imagesWaiting ? 'Allow image downloads' : signin.key ? 'Add app-level token' : 'Add Slack tokens'}
                 </button>
               </div>
             )}
@@ -894,6 +925,10 @@ export default function App({ token, appId }) {
 
           <section className="sb-card">
             <h2>Slack app settings</h2>
+            <p className="sb-sub" style={{ marginBottom: 12 }}>
+              Already have a Slack app, or set one up by hand? It needs these settings. An app made with
+              Create new app has them all.
+            </p>
             <ol className="sb-steps">
               <li><b>Socket Mode</b>: turn it on, and create an app-level token with <span className="sb-chip">connections:write</span>.</li>
               <li><b>OAuth &amp; Permissions</b>: add these bot token scopes.
@@ -907,8 +942,8 @@ export default function App({ token, appId }) {
               <li><b>Reinstall</b> the app to the workspace, then copy the Bot User OAuth Token.</li>
               <li>In Slack, <b>invite the bot</b> to the channels where you want to use it: <span className="sb-chip">/invite @Möbius</span>. Only people with access on the <b>Team</b> page get answers there.</li>
             </ol>
-            <SlackApp token={token} needs={NEEDS}
-              botReady={stateName === 'connected' || keys[BOT_KEY] === 'granted'} />
+            <SlackApp token={token} needs={NEEDS} botKey={signin.signedIn === true ? signin.key : BOT_KEY}
+              botReady={stateName === 'connected' || keys[BOT_KEY] === 'granted' || signin.signedIn === true} />
           </section>
         </div>
       ) : (
@@ -919,8 +954,9 @@ export default function App({ token, appId }) {
             <h1>{view.title}</h1>
             <p className="sb-sub">{sub}</p>
             {status?.version && <p className="sb-version">Running version {status.version}</p>}
-            {(['needs_keys', 'error', 'offline'].includes(stateName) || imagesWaiting) && (
+            {(['needs_keys', 'error', 'offline'].includes(stateName) || imagesWaiting || signinNeeded) && (
               <div className="sb-actions">
+                {signinNeeded && <AddToSlack token={token} signin={signin} scopes={BOT_SCOPES} />}
                 <button type="button" className="sb-btn quiet" onClick={() => go('settings')}>
                   <Settings width={16} height={16} aria-hidden="true" />Open Settings
                 </button>

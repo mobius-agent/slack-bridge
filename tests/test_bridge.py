@@ -38,6 +38,11 @@ class FakeApi:
 
   vault_attempts = 0
   old_moebius = False
+  bot_key = bridge.BOT_KEY   # what resolve_bot_key chose; tests change it
+  signin_key = ""
+
+  def resolve_bot_key(self):
+    return self.bot_key
 
   def slack(self, method, params=None, *, key=bridge.BOT_KEY, as_json=False):
     self.vault_attempts += 1

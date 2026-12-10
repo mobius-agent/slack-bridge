@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -29,6 +30,15 @@ import knowledge as kb  # noqa: E402
 
 BOT_KEY = "slack-bot-token"
 APP_KEY = "slack-app-token"
+# An app made with Create new app on a Möbius that can sign in to Slack has no
+# pasted bot token: the window records the vault key its Add to Slack sign-in
+# fills here, {"key": name, "app_id": Slack app id}. Written only by the window.
+BOT_SIGNIN_FILE = "bot-key.json"
+# A borrow with that key answers 409 with one of these until it is signed in (again).
+SIGNIN_NEEDED = {
+  "not_signed_in": "Slack Bridge isn't added to Slack yet. Press Add to Slack in Slack Bridge's Settings.",
+  "reauth_required": "Slack signed Slack Bridge out. Press Add to Slack in Slack Bridge's Settings to sign in again.",
+}
 RUN_SECONDS = 100 * 60          # the job's app token lasts 2 hours
 POLL_SECONDS = 4
 STREAM_POLL_SECONDS = 1.5       # how often a running turn is read while it streams
@@ -112,6 +122,21 @@ class ScheduleHeld(Exception):
   message is the reason, without a verdict: "Ben can't use the bot any more"."""
 
 
+def signin_needed(status: int, payload: bytes) -> str:
+  """The owner-facing reason when a borrow was refused because the key's
+  Slack sign-in is missing or was revoked; empty for any other answer."""
+  if status != 409:
+    return ""
+  try:
+    body = json.loads(payload)
+  except ValueError:
+    return ""
+  code = body.get("code") if isinstance(body, dict) else None
+  if code is None and isinstance(body, dict) and isinstance(body.get("detail"), dict):
+    code = body["detail"].get("code")
+  return SIGNIN_NEEDED.get(code, "") if isinstance(code, str) else ""
+
+
 class Mobius:
   """This Möbius's API with the job's app token."""
 
@@ -121,6 +146,33 @@ class Mobius:
     self.app_id = app_id
     self.slug = slug  # this install's slug, which names its tools (learn_slug)
     self._readers: dict[str, tuple[float, str]] = {}  # chat_id -> (expiry, session)
+    self.bot_key = BOT_KEY  # what sends the bot's Slack calls; see resolve_bot_key
+    self.signin_key = ""    # the Add to Slack sign-in the window recorded, signed in or not
+
+  def resolve_bot_key(self) -> str:
+    """Choose the key the bot's Slack calls borrow, once per run: the Add to
+    Slack sign-in the window recorded, when it is signed in, otherwise the
+    pasted slack-bot-token. A Möbius without sign-ins, a missing record or
+    any failed read keeps slack-bot-token, so setups made by pasting tokens
+    work exactly as before."""
+    self.bot_key, self.signin_key = BOT_KEY, ""
+    try:
+      status, _, payload = self.request("GET", f"/api/storage/apps/{self.app_id}/{BOT_SIGNIN_FILE}")
+      record = json.loads(payload) if status == 200 else None
+    except Exception:  # noqa: BLE001 - no record: the pasted token
+      record = None
+    name = record.get("key") if isinstance(record, dict) else None
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", name):
+      return self.bot_key
+    self.signin_key = name
+    try:
+      status, _, payload = self.request("GET", f"/api/keys/{name}/oauth2")
+      signed_in = status == 200 and json.loads(payload).get("signed_in") is True
+    except Exception:  # noqa: BLE001 - unknown: the pasted token
+      signed_in = False
+    if signed_in:
+      self.bot_key = name
+    return self.bot_key
 
   def request(self, method: str, path: str, body=None, raw: bytes | None = None,
               content_type: str = "application/json", timeout: float = 30,
@@ -229,8 +281,10 @@ class Mobius:
     """One private Slack file of the type Slack described, with the bot
     token added by the vault. Returns its content type and bytes."""
     status, headers, payload = self.request(
-      "GET", f"/api/keys/use/{BOT_KEY}/{core.SLACK_FILES_HOST}{path}", timeout=120)
+      "GET", f"/api/keys/use/{self.bot_key}/{core.SLACK_FILES_HOST}{path}", timeout=120)
     lower = {k.lower(): v for k, v in headers.items()}
+    if signin_needed(status, payload):
+      raise VaultDenied(signin_needed(status, payload))
     if lower.get("x-vault-denied") or status in (401, 403) and b"vault" in payload.lower():
       raise VaultDenied("the owner hasn't allowed the bot token to download Slack files yet")
     # Without files:read Slack redirects to its sign-in page (the vault hands
@@ -267,6 +321,8 @@ class Mobius:
 
   def slack(self, api_method: str, params: dict | None = None, *,
             key: str = BOT_KEY, as_json: bool = False) -> dict:
+    if key == BOT_KEY:  # the bot's calls go with whichever bot key this run uses
+      key = self.bot_key
     path = f"/api/keys/use/{key}/slack.com/api/{api_method}"
     if as_json:
       raw = json.dumps(params or {}).encode()
@@ -276,8 +332,10 @@ class Mobius:
       ctype = "application/x-www-form-urlencoded"
     status, headers, payload = self.request("POST", path, raw=raw, content_type=ctype)
     lower = {k.lower(): v for k, v in headers.items()}
+    if signin_needed(status, payload):
+      raise VaultDenied(signin_needed(status, payload))
     if lower.get("x-vault-denied") or status in (401, 403, 404) and b"vault" in payload.lower():
-      label = "bot token" if key == BOT_KEY else "app-level token"
+      label = "app-level token" if key == APP_KEY else "bot token"
       raise VaultDenied(f"The Slack {label} isn't added or allowed for Slack Bridge yet.")
     if status == 429:
       raise SlackError("ratelimited")
@@ -3384,13 +3442,21 @@ async def guard(bridge: Bridge, payload: dict, handler=None) -> None:
 
 async def run(api: Mobius, state: State, origin: str) -> int:
   bridge = Bridge(api, state, origin=origin)
+  bot_key = await asyncio.to_thread(api.resolve_bot_key)
   retry_at = state.data.get("key_retry_at", 0)
-  if time.time() < retry_at:
+  # A new Add to Slack sign-in changes the bot key: try it now, not after the wait.
+  if time.time() < retry_at and state.data.get("key_retry_bot", BOT_KEY) == bot_key:
     # Waiting before asking the vault again; keep the window's status fresh.
     write_status(api, None, **(state.data.get("last_status") or {"state": "needs_keys"}))
     return 0
   try:
-    await bridge.whoami()
+    try:
+      await bridge.whoami()
+    except VaultDenied as exc:
+      # A sign-in recorded but not done yet: say that, not "paste a token".
+      if bot_key == BOT_KEY and api.signin_key:
+        raise VaultDenied(SIGNIN_NEEDED["not_signed_in"]) from exc
+      raise
     await bridge.slack("apps.connections.open", key=APP_KEY)  # proves the app key
   except (VaultDenied, SlackError) as exc:
     status = {
@@ -3398,11 +3464,13 @@ async def run(api: Mobius, state: State, origin: str) -> int:
       "detail": str(exc)[:200],
     }
     state.data["key_retry_at"] = time.time() + KEY_RETRY_SECONDS
+    state.data["key_retry_bot"] = bot_key
     state.data["last_status"] = status
     state.save()
     write_status(api, None, **status)
     return 0
   state.data.pop("key_retry_at", None)
+  state.data.pop("key_retry_bot", None)
   state.data.pop("last_status", None)
   state.save()
   bridge.status = {"state": "connecting"}
