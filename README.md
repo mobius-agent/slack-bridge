@@ -455,6 +455,56 @@ owner gave full access, work on any Möbius that installs this version.
 
 ## Setup
 
+**Create new app** (at the top of Settings; folded away once the bridge is connected, where it replaces the current app) makes the
+bridge's Slack app in one step, the way Slack Bot Maker creates its bots from
+its Möbius agent template: name it, press **Create in Slack**, and Slack's app
+manifest API (`apps.manifest.validate`, then `apps.manifest.create`) creates
+it with Socket Mode, Interactivity, the Messages tab, and every bot scope and
+event the bridge needs. It borrows a Slack configuration token
+(`slack-config-token`, the same key Slack Bot Maker uses) from the key vault for
+just those two methods. The card then lists the remaining steps: install it,
+generate its app-level token, and add both tokens. It remembers the new app in
+`created-app.json` until the bridge connects. An app made while another is
+connected is marked `replacing`: its steps say to swap the new tokens into
+`slack-bot-token` and `slack-app-token` in Settings › Keys, and stay until hidden.
+
+**Add to Slack** (from 0.26.0, on a Möbius whose key vault answers
+`GET /api/keys/oauth2/redirect` with an HTTPS address) replaces the pasted bot
+token for apps made with Create new app. The manifest then sets that address
+as the app's redirect URL and turns on token rotation (Slack can't turn it off
+again for that app). `apps.manifest.create` is sent with `X-Vault-Keep`, so the
+vault keeps the new app's client id and secret from Slack's answer as a key of
+this app's own (`slack-bot-signin` or `slack-bot-signin-2`, under the
+app-scoped name the answer's `X-Vault-Kept` header gives). Keeping again under
+a name gives that key new credentials and signs it out, so a new app always
+takes the name the bridge isn't answering with (its status names its bot key).
+The window records the kept key and the new app's id in `bot-key.json`, with
+the sign-in the bridge answers with as `previous` when the new app replaces
+it, asks for the key with an `oauth2_refresh` recipe on the same sites as
+`slack-bot-token`, and its **Add to Slack** button opens Slack's consent page
+with the vault's `state` and return address; Möbius finishes the sign-in, which
+also installs the app. Only the app-level token is still pasted. The bridge
+job picks its bot key once per run, for the same Slack app as
+`slack-app-token` (named in the socket address `apps.connections.open`
+answers): that app's recorded sign-in, even when signed out (so the owner is
+told to sign in again), otherwise `slack-bot-token`. So a replacement takes
+over only once its own app-level token is in, and existing setups are
+unchanged. Before the app-level token is in, the newest signed-in sign-in is
+used. A borrow the vault refuses with `not_signed_in` or `reauth_required`
+shows as waiting for keys, and Home and Settings offer Add to Slack. On an
+older Möbius, Create new app works as before.
+
+On a Möbius without an HTTPS address (the redirect answers `null`), the app is
+made the same way but returns to `https://localhost/slack-bridge-signed-in`,
+which Slack accepts and nothing answers. Add to Slack makes its own `state`
+(kept in `signin-pending.json` for 15 minutes) and opens Slack's consent page;
+after Allow the browser shows a page that can't load, and the owner pastes its
+address into Settings and presses Finish. The window checks the address and
+`state`, then hands the code to the vault's `oauth2/exchange`; the code stays on
+the owner's machine and is never stored.
+
+To set up an existing app by hand instead:
+
 1. In your Slack app: turn on Socket Mode, create an app-level token with
    `connections:write`, add the bot scopes and events listed in the app window,
    turn on the App Home Messages tab, turn on Interactivity (no request URL

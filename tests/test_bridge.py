@@ -38,9 +38,19 @@ class FakeApi:
 
   vault_attempts = 0
   old_moebius = False
+  bot_key = bridge.BOT_KEY   # what resolve_bot_key chose; tests change it
+  signin_key = ""
+  bot_ready = True
+  signin_other_app = False
+  ws_url = "wss://wss.example/link/?ticket=1&app_id=ABRIDGE"   # what apps.connections.open answers
+
+  def resolve_bot_key(self, slack_app=""):
+    return self.bot_key
 
   def slack(self, method, params=None, *, key=bridge.BOT_KEY, as_json=False):
     self.vault_attempts += 1
+    if key == bridge.BOT_KEY:   # as Mobius.slack: the bot's calls go with the chosen key
+      key = self.bot_key
     if key in self.denied:
       raise bridge.VaultDenied(key)
     self.calls.append((method, params or {}))
