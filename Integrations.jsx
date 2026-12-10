@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Lock, Members } from '@openai/apps-sdk-ui/components/Icon'
+import { TEAM_RESET_FILE } from './SlackApp.jsx'
 
 // Gmail and Google Meet are optional: mobius.json lists them in
 // agent.optional_connections, so Möbius asks for neither when the app is
@@ -17,7 +18,9 @@ import { Lock, Members } from '@openai/apps-sdk-ui/components/Icon'
 // everyone with full access, or only people the owner picks among them. A
 // Full person kept from one gets a Slack chat Möbius never gives it to.
 // Limited people never get any: Möbius walls their chats off from the owner's
-// accounts.
+// accounts. audienceOf reads a saved rule exactly as bridge_core.audience_rule
+// does: only a rule never written is for everyone, and one that can't be
+// interpreted is for nobody.
 const AUDIENCES = 'integrations.json'
 
 // What each connection does for Slack, by its Möbius name.
@@ -146,23 +149,20 @@ function openSettings(section) {
   window.parent.postMessage({ type: 'moebius:open-settings', section }, '*')
 }
 
-// The connection being turned on while the owner connects it in Settings. Kept
-// across reloads (Settings may replace this frame on a phone), for a while.
-const PENDING_KEY = 'slack-bridge:integration-connecting'
+// The connection being turned on while the owner connects it in Settings,
+// kept in app storage: Settings may replace this frame (on a phone), and the
+// frame's own browser storage doesn't last. Kept for a while.
+const PENDING_FILE = 'integration-connecting.json' // { connection, at }
 const PENDING_TTL_MS = 2 * 60 * 60 * 1000
 
-function readPending() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(PENDING_KEY) || 'null')
-    return saved && Date.now() - saved.at < PENDING_TTL_MS ? saved.connection : ''
-  } catch { return '' }
+async function readPending() {
+  const saved = await window.mobius.storage.get(PENDING_FILE).catch(() => null)
+  return saved?.connection && Date.now() - saved.at < PENDING_TTL_MS ? saved.connection : ''
 }
 
 function writePending(connection) {
-  try {
-    if (connection) localStorage.setItem(PENDING_KEY, JSON.stringify({ connection, at: Date.now() }))
-    else localStorage.removeItem(PENDING_KEY)
-  } catch { /* private mode: the walk-through still works while the page stays open */ }
+  window.mobius.storage.set(PENDING_FILE, connection ? { connection, at: Date.now() } : null)
+    .catch(() => { /* the walk-through still works while the page stays open */ })
 }
 
 // Whether Turn on must connect the account in Möbius before asking to allow it.
@@ -175,8 +175,23 @@ export function useIntegrations(token, appId) {
   const [state, setState] = useState(null)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState({})
-  const [connecting, setConnectingState] = useState(readPending)
+  const [connecting, setConnectingState] = useState('')
+  // Set once when the app opens with a walk-through under way, so it opens on Integrations.
+  const [resumeTo, setResumeTo] = useState('')
+  // A deleted Slack app's reset the bridge job hasn't finished (TEAM_RESET_FILE
+  // without done_at): it withdraws every connection, so nothing is turned on until then.
+  const [resetting, setResetting] = useState(false)
   const resuming = useRef(false)
+
+  useEffect(() => {
+    let current = true
+    readPending().then((connection) => {
+      if (!current || !connection) return
+      setConnectingState((now) => now || connection)
+      setResumeTo(connection)
+    })
+    return () => { current = false }
+  }, [])
 
   const setConnecting = useCallback((connection) => {
     writePending(connection)
@@ -185,6 +200,8 @@ export function useIntegrations(token, appId) {
 
   const load = useCallback(async () => {
     if (!token || !appId) return
+    const reset = await window.mobius.storage.get(TEAM_RESET_FILE).catch(() => null)
+    setResetting(!!reset?.at && !reset.done_at)
     try {
       const res = await api(token, `/api/apps/${appId}/connections`)
       if (res.status === 404 || res.status === 405) { setState({ unsupported: true, connections: [] }); return }
@@ -201,6 +218,13 @@ export function useIntegrations(token, appId) {
     const off = window.mobius?.onVisibilityChange?.((visible) => { if (visible) load() })
     return () => { if (typeof off === 'function') off() }
   }, [load])
+
+  // The job's part of a reset takes up to a minute: look again until it's done.
+  useEffect(() => {
+    if (!resetting) return undefined
+    const timer = setInterval(() => { if (window.mobius?.visible !== false) load() }, 5000)
+    return () => clearInterval(timer)
+  }, [resetting, load])
 
   // Ask the owner to allow one connection (the shell's confirm sheet), then save it.
   const allow = useCallback(async (connection) => {
@@ -231,6 +255,7 @@ export function useIntegrations(token, appId) {
     const item = state?.connections?.find((c) => c.connection === connection)
     // Not set up in Möbius yet: start the walk-through instead of allowing nothing.
     if (on && needsConnecting(item)) { setConnecting(connection); return }
+    if (on && resetting) return
     if (on) setConnecting('')
     return run(connection, async () => {
       if (on) { await allow(connection); return }
@@ -240,7 +265,7 @@ export function useIntegrations(token, appId) {
       if (!res.ok) throw new Error(await reason(res))
       setState(await res.json())
     })
-  }, [state, token, appId, allow, run, setConnecting])
+  }, [state, resetting, token, appId, allow, run, setConnecting])
 
   // Step 1 of the walk-through: Möbius's own place for this connection.
   const connect = useCallback((item) => {
@@ -253,7 +278,7 @@ export function useIntegrations(token, appId) {
   // Step 2: back from Settings with the account connected, go straight on to
   // allowing it. Only while this page is on screen (the sheet needs it), once.
   useEffect(() => {
-    if (!connecting || !state?.connections || resuming.current) return
+    if (!connecting || !state?.connections || resuming.current || resetting) return
     const item = state.connections.find((c) => c.connection === connecting)
     if (!item || item.allowed) { setConnecting(''); return }
     if (!item.connected) return
@@ -261,21 +286,22 @@ export function useIntegrations(token, appId) {
     resuming.current = true
     setConnecting('')
     run(item.connection, () => allow(item.connection)).finally(() => { resuming.current = false })
-  }, [connecting, state, allow, run, setConnecting])
+  }, [connecting, state, resetting, allow, run, setConnecting])
 
-  return { state, busy, error, connecting, set, connect, cancelConnecting, reload: load }
+  return { state, busy, error, connecting, resumeTo, resetting, set, connect, cancelConnecting, reload: load }
 }
 
-// Who may use each integration; {} until the owner chooses.
+// integrations.json as saved: {} when it was never written.
 export function useAudiences() {
-  const [audiences, setAudiences] = useState({})
+  const [file, setFile] = useState({})
   const [loaded, setLoaded] = useState(false)
+  const [saving, setSaving] = useState('')
   const [error, setError] = useState('')
 
   const reload = useCallback(async () => {
     try {
       const saved = await window.mobius.storage.get(AUDIENCES)
-      setAudiences(saved?.audiences && typeof saved.audiences === 'object' ? saved.audiences : {})
+      setFile(saved ?? {})
       setLoaded(true)
     } catch {
       setError('Couldn’t load who can use each integration. Try again in a moment.')
@@ -284,31 +310,93 @@ export function useAudiences() {
 
   useEffect(() => { reload() }, [reload])
 
-  const save = useCallback(async (connection, entry) => {
-    const previous = audiences
-    const next = { ...audiences, [connection]: entry }
-    setAudiences(next)
+  // One edit, applied to the file as saved now, so other integrations' rules
+  // and edits made elsewhere stay. shown: the rule the owner was looking at;
+  // if the saved one differs (another window, or a deleted Slack app's reset
+  // cleared it) nothing is saved and the page shows the saved one. change
+  // gets that rule and answers the new entry.
+  const save = useCallback(async (connection, shown, change) => {
+    const store = window.mobius.storage
+    setSaving(connection)
     setError('')
     try {
-      await window.mobius.storage.set(AUDIENCES, { audiences: next, updated_at: Date.now() })
+      for (let tries = 0; tries < 3; tries++) {
+        const read = store.getWithVersion
+          ? await store.getWithVersion(AUDIENCES, 'json')
+          : { value: await store.get(AUDIENCES), version: undefined }
+        if (read.offline) throw new Error('offline')
+        const current = read.value ?? {}
+        const now = audienceOf(current, connection)
+        if (!sameAudience(now, shown)) {
+          setFile(current)
+          setError('Who can use it changed elsewhere (or your Team list was reset), so nothing was saved. This is how it’s saved now.')
+          return
+        }
+        const table = validFile(current) ? { ...(current.audiences || {}) } : nobodyBut(connection)
+        table[connection] = change(now)
+        const next = { audiences: table, updated_at: Date.now() }
+        try {
+          if (store.durableWrite && read.version !== undefined) {
+            const done = await store.durableWrite(AUDIENCES, next, read.version ? { ifMatch: read.version } : { ifNoneMatch: true })
+            if (done?.durability && done.durability !== 'synced') throw new Error('not saved')
+          } else {
+            await store.set(AUDIENCES, next)
+          }
+          setFile(next)
+          return
+        } catch (err) {
+          if (err?.code !== 'conflict') throw err
+        }
+      }
+      throw new Error('kept changing')
     } catch {
-      setAudiences(previous)
       setError('Couldn’t save that. Nothing was changed.')
+      reload()
+    } finally {
+      setSaving('')
     }
-  }, [audiences])
+  }, [reload])
 
-  return { audiences, loaded, error, save, reload }
+  return { audiences: file, loaded, saving, error, save, reload }
 }
 
-export function audienceOf(audiences, connection) {
-  const entry = audiences?.[connection]
-  if (!entry || entry.who === 'full') return { who: 'full', people: [] }
-  return { who: 'chosen', people: Array.isArray(entry.people) ? entry.people : [] }
+const FULL_AUDIENCE = { who: 'full', people: [] }
+const UNREADABLE = { who: 'invalid', people: [] }
+const isObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value)
+
+function validFile(file) {
+  return isObject(file) && (Object.keys(file).length === 0 || isObject(file.audiences))
+}
+
+// A file that can't be read is rebuilt around the one rule being saved, the
+// others for nobody, as the job reads them now: saving one never opens another.
+function nobodyBut(connection) {
+  return Object.fromEntries(ORDER.filter((c) => c !== connection).map((c) => [c, { who: 'chosen', people: [] }]))
+}
+
+// One integration's rule as saved: { who: 'full' | 'chosen' | 'invalid', people }.
+export function audienceOf(file, connection) {
+  if (!validFile(file)) return UNREADABLE
+  const table = file.audiences || {}
+  if (!(connection in table)) return FULL_AUDIENCE
+  const entry = table[connection]
+  if (!isObject(entry)) return UNREADABLE
+  if (entry.who === 'full') return FULL_AUDIENCE
+  if (entry.who !== 'chosen' || !Array.isArray(entry.people)) return UNREADABLE
+  if (!entry.people.every((p) => isObject(p) && typeof p.id === 'string' && p.id)) return UNREADABLE
+  return { who: 'chosen', people: entry.people }
+}
+
+function sameAudience(a, b) {
+  if (a.who !== b.who) return false
+  const ids = (x) => x.people.map((p) => p.id).sort().join('\n')
+  return ids(a) === ids(b)
 }
 
 // The tile's short note on who it's for, when the owner narrowed it.
 function audienceNote(audience) {
   if (audience.who === 'full') return ''
+  if (audience.who === 'invalid') return 'Nobody until you choose'
   const n = audience.people.length
   return n === 0 ? 'Nobody chosen' : n === 1 ? `Only ${audience.people[0].name || '1 person'}` : `Only ${n} people`
 }
@@ -317,21 +405,32 @@ function WhoCanUse({ item, feature, audiences, fullPeople }) {
   const audience = audienceOf(audiences.audiences, item.connection)
   const chosen = new Set(audience.people.map((p) => p.id))
   const name = `who-${item.connection}`
+  const off = !audiences.loaded || audiences.saving === item.connection
   const choose = (who) => {
     if (who === audience.who) return
-    audiences.save(item.connection, who === 'full' ? { who: 'full' } : { who: 'chosen', people: audience.people })
+    audiences.save(item.connection, audience, (now) => (who === 'full' ? { who: 'full' }
+      : { who: 'chosen', people: now.who === 'chosen' ? now.people : [] }))
   }
+  // Adds or removes this one person from the list as saved now.
   const toggle = (person) => {
-    const people = chosen.has(person.id)
-      ? audience.people.filter((p) => p.id !== person.id)
-      : [...audience.people, { id: person.id, name: person.name || person.id }]
-    audiences.save(item.connection, { who: 'chosen', people })
+    const adding = !chosen.has(person.id)
+    audiences.save(item.connection, audience, (now) => ({
+      who: 'chosen',
+      people: adding
+        ? [...now.people.filter((p) => p.id !== person.id), { id: person.id, name: person.name || person.id }]
+        : now.people.filter((p) => p.id !== person.id),
+    }))
   }
   // Someone chosen earlier who no longer has full access stays saved (they
   // get it back if raised again) but isn't offered.
   return (
     <fieldset className="sbi-who">
       <legend className="sbi-who-label">Who can use it?</legend>
+      {audience.who === 'invalid' && (
+        <p className="sbi-error" role="alert" style={{ margin: '0 0 8px' }}>
+          Couldn’t read who can use {feature.name}, so nobody in Slack can use it until you choose again.
+        </p>
+      )}
       <label className={`sbi-option${audience.who === 'full' ? ' on' : ''}`}>
         <Members className="sbi-option-icon" aria-hidden="true" />
         <span className="sbi-option-body">
@@ -341,7 +440,7 @@ function WhoCanUse({ item, feature, audiences, fullPeople }) {
           </span>
         </span>
         <input type="radio" className="sbi-radio" name={name} checked={audience.who === 'full'}
-          onChange={() => choose('full')} disabled={!audiences.loaded} />
+          onChange={() => choose('full')} disabled={off} />
       </label>
       <label className={`sbi-option${audience.who === 'chosen' ? ' on' : ''}`}>
         <Lock className="sbi-option-icon" aria-hidden="true" />
@@ -352,7 +451,7 @@ function WhoCanUse({ item, feature, audiences, fullPeople }) {
           </span>
         </span>
         <input type="radio" className="sbi-radio" name={name} checked={audience.who === 'chosen'}
-          onChange={() => choose('chosen')} disabled={!audiences.loaded} />
+          onChange={() => choose('chosen')} disabled={off} />
       </label>
       {audience.who === 'chosen' && (
         <div className="sbi-people" role="group" aria-label={`People who can use ${feature.name}`}>
@@ -363,7 +462,7 @@ function WhoCanUse({ item, feature, audiences, fullPeople }) {
               {chosen.size === 0 && <p className="sb-row-hint">Nobody in Slack can use {feature.name} until you tick someone.</p>}
               {fullPeople.map((p) => (
                 <label className="sbi-person" key={p.id}>
-                  <input type="checkbox" checked={chosen.has(p.id)} onChange={() => toggle(p)} />
+                  <input type="checkbox" checked={chosen.has(p.id)} onChange={() => toggle(p)} disabled={off} />
                   <span className="sbi-person-name">
                     {p.name || p.id}{p.handle ? <span className="sbi-person-handle"> · @{p.handle}</span> : null}
                   </span>
@@ -429,7 +528,7 @@ function TileState({ item, note }) {
 }
 
 function Detail({ item, feature, integrations, audiences, fullPeople }) {
-  const { busy, error, connecting, set, connect, cancelConnecting } = integrations
+  const { busy, error, connecting, resetting, set, connect, cancelConnecting } = integrations
   const account = feature.account || item.name
   const walking = connecting === item.connection && needsConnecting(item) && !item.allowed
   const working = busy === item.connection
@@ -461,12 +560,17 @@ function Detail({ item, feature, integrations, audiences, fullPeople }) {
               </button>
             </>
           ) : (
-            <button type="button" className="sb-btn" disabled={working}
+            <button type="button" className="sb-btn" disabled={working || resetting}
               onClick={() => set(item.connection, true)}>
               {working ? 'Asking…' : 'Turn on'}
             </button>
           )}
         </div>
+      )}
+      {resetting && !item.allowed && (
+        <p className="sb-row-hint" role="status">
+          Slack Bridge is still turning integrations off after your Slack app was deleted. You can turn {feature.name} on again in a minute.
+        </p>
       )}
       <WhoCanUse item={item} feature={feature} audiences={audiences} fullPeople={fullPeople} />
     </section>

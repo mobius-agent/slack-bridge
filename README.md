@@ -319,7 +319,8 @@ If Google isn't connected to Möbius yet, **Turn on** connects it first, in two
 steps: **Connect Google** opens **Settings › Google**, where you set up
 Möbius's Google sign-in. When you come back with it connected, the page goes
 straight on to the allow sheet. The page remembers which one you were turning
-on for two hours, even if the app reloads. A connection that is on while
+on for two hours (in the app's storage, `integration-connecting.json`), even if
+Settings replaces the app's frame, and the app then opens on Integrations. A connection that is on while
 Google is signed out shows **Connect Google** next to **Turn off**.
 
 From 0.27.0 the manifest lists both as `agent.optional_connections` (never
@@ -338,7 +339,17 @@ their own chat for that thread (`<scope>:without-gmail`, for example), started
 with `agent_access: {"connections": [...]}` naming only the integrations they
 may use, so Möbius never gives that chat the others, and they never continue a
 chat that has them. If the choices can't be read, no Full chat starts (the
-person is told Möbius can't check access). This needs a Möbius that accepts a
+person is told Möbius can't check access). A saved choice the job can't
+interpret (a file without an `audiences` table, an entry without a known
+`who`, chosen people that aren't a list of `{"id"}`) keeps that integration
+from everyone; only one never saved is for everyone, and Integrations reads it
+the same way and asks the owner to choose again. The choice is read again just
+before a turn is sent: if it changed while the message waited (looking people
+up, attaching files), the message goes to the chat for the new choice instead.
+Integrations saves each edit against the file as it is saved now, so an edit
+from an older window never restores a choice changed elsewhere; when the
+integration it changes was changed elsewhere (or a delete reset it), nothing is
+saved and the page shows the saved choice. This needs a Möbius that accepts a
 chat naming only some connections; an older one refuses it, and the bridge
 then tells the person it can't start rather than handing out a kept
 integration.
@@ -552,18 +563,31 @@ remembers has no recorded sign-in, a run opens a short socket to read that
 hello before choosing the bot key, so a deleted or replaced app is noticed.
 Every delete also clears the team: the window empties the Team page's
 decisions (`access.json`) and who may use each integration
-(`integrations.json`), and leaves `team-reset.json` (`{"at": ms}`). On its next
-run the job forgets the workspace members and access requests it remembers,
-publishes the emptied list, and turns off every optional connection the app
-was allowed (Gmail, Google Calendar), once per reset. Channels, skills and
+(`integrations.json`), and then leaves `team-reset.json` (`{"at": ms}`). On its
+next run the job forgets the workspace members and access requests it
+remembers, publishes the emptied list, and turns off every optional connection
+the app was allowed (Gmail, Google Calendar), once per reset, then marks the
+file `done_at`. Until then Integrations offers no **Turn on**, so a connection
+allowed after the delete is never one the reset withdraws. Channels, skills and
 schedules stay. Home then looks like a fresh install, led by Create new app,
 until another Slack app connects.
+Once Slack has deleted the app, what Möbius still owes is saved first
+(`delete-cleanup.json`: forgetting the app, clearing the team) and each step is
+recorded as it is saved. If one fails, the delete says so and offers **Finish
+cleanup**, and the app finishes it again when it next opens, without asking
+Slack to delete anything again.
+**Keep it** withdraws the press of Delete even while Möbius waits for a fresh
+configuration token: a token saved afterwards deletes nothing. Delete also
+stops, deleting nothing, when the app shown changed since it was confirmed.
 An app already deleted in Slack (on api.slack.com) makes `apps.manifest.delete`
-answer `app_not_found` or `invalid_app_id`. Deleting then still forgets the app and gives up its
-keys, saying it was already deleted. That happens for an app made here, which
-the same configuration token created, or else when Slack also refuses the app's
-bot token. Otherwise `app_not_found` may only mean the token can't manage it,
-so the error stays.
+answer `app_not_found` or `invalid_app_id`, but so does a configuration token
+that can't manage it (another workspace, or a token replaced since). Deleting
+counts it as already deleted only when Slack also refuses a bot token recorded
+for that same app (its Add to Slack sign-in, or the key the bridge answers
+with while its status names that app); it then forgets the app and gives up
+its keys, saying so. Otherwise nothing is forgotten and the delete says Slack
+couldn't find it; for an app being set up here, **Forget it here** drops only
+that setup record.
 A token Slack will never take again (`invalid_auth`, `not_authed`,
 `account_inactive`, `token_revoked`, `app_deleted`), as after its app was
 deleted, stops the job's reconnecting: the status says so and the job waits as

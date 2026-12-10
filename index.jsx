@@ -3,7 +3,7 @@ import {
   Analytics, CheckCircleFilled, Copy, ExclamationMarkCircle, Key, Reload, Chat, ChevronDown, ChevronRight, Chats, Calendar, Clock, ConnectApps, History, Home, Lightbulb, Members, Plus, Settings,
 } from '@openai/apps-sdk-ui/components/Icon'
 import { People, PEOPLE_CSS, usePeople } from './People.jsx'
-import { DeleteAppCard, DELETE_APP_CSS, DELETED_FILE, SlackApp, SLACK_APP_CSS, stillDeleted } from './SlackApp.jsx'
+import { DeleteAppCard, DELETE_APP_CSS, DELETED_FILE, SlackApp, SLACK_APP_CSS, stillDeleted, useOwedCleanup } from './SlackApp.jsx'
 import { CreateApp, CREATE_APP_CSS } from './CreateApp.jsx'
 import { Channels, CHANNELS_CSS, useChannels } from './Channels.jsx'
 import { Approvals, APPROVALS_CSS, useApprovals } from './Approvals.jsx'
@@ -579,6 +579,12 @@ export default function App({ token, appId }) {
   const reloadChannels = channels.reload
   const approvals = useApprovals()
   const integrations = useIntegrations(token, appId)
+  // Back from Settings mid-way through turning on an integration, in a new
+  // frame: open where the owner was, so the allow step follows.
+  const resumeTo = integrations.resumeTo
+  useEffect(() => { if (resumeTo) go('integrations') }, [resumeTo, go])
+  // A delete whose cleanup didn't all save finishes when the app opens.
+  const owedCleanup = useOwedCleanup(token)
   const audiences = useAudiences()
   const reloadAudiences = audiences.reload
   const reloadApprovals = approvals.reload
@@ -607,6 +613,9 @@ export default function App({ token, appId }) {
     reloadChatList()
     reloadAudiences()
   }, [reloadPeople, reloadSchedules, reloadChannels, reloadApprovals, reloadShared, reloadDrafts, reloadChatList, reloadAudiences])
+
+  const cleanupPhase = owedCleanup?.phase
+  useEffect(() => { if (cleanupPhase === 'done') load() }, [cleanupPhase, load])
 
   // quiet: a re-check while a key waits on the owner, with no busy button.
   const checkKeys = useCallback(async (quiet = false) => {
@@ -1026,7 +1035,7 @@ export default function App({ token, appId }) {
           <DeleteAppCard token={token} status={fresh ? status : null} deleted={deleted} signin={signin}
             botKey={signin.signedIn === true ? signin.key : BOT_KEY}
             botReady={!appDeleted && (stateName === 'connected' || keys[BOT_KEY] === 'granted' || signin.signedIn === true)}
-            onDeleted={load} />
+            owed={owedCleanup} onDeleted={load} />
         </div>
       ) : (
       <div className="sb-wrap">
