@@ -32,13 +32,18 @@ BOT_KEY = "slack-bot-token"
 APP_KEY = "slack-app-token"
 # An app made with Create new app on a Möbius that can sign in to Slack has no
 # pasted bot token: the window records the vault key its Add to Slack sign-in
-# fills here, {"key": name, "app_id": Slack app id}. Written only by the window.
+# fills here, {"key": name, "appId": Slack app id, "previous": {"key", "appId"}},
+# where previous is the sign-in the bridge answered with when that app was
+# made to replace it. Written only by the window; resolve_bot_key reads it.
 BOT_SIGNIN_FILE = "bot-key.json"
 # A borrow with that key answers 409 with one of these until it is signed in (again).
 SIGNIN_NEEDED = {
   "not_signed_in": "Slack Bridge isn't added to Slack yet. Press Add to Slack in Slack Bridge's Settings.",
   "reauth_required": "Slack signed Slack Bridge out. Press Add to Slack in Slack Bridge's Settings to sign in again.",
 }
+# Signed in, but slack-app-token is another Slack app's: events would come from one app and replies go out as another.
+SIGNIN_OTHER_APP = ("Slack Bridge is added to Slack, but its app-level token (slack-app-token) is from another "
+                    "Slack app. Replace it in Settings › Keys with the new app's app-level token.")
 RUN_SECONDS = 100 * 60          # the job's app token lasts 2 hours
 POLL_SECONDS = 4
 STREAM_POLL_SECONDS = 1.5       # how often a running turn is read while it streams
@@ -148,30 +153,63 @@ class Mobius:
     self._readers: dict[str, tuple[float, str]] = {}  # chat_id -> (expiry, session)
     self.bot_key = BOT_KEY  # what sends the bot's Slack calls; see resolve_bot_key
     self.signin_key = ""    # the Add to Slack sign-in the window recorded, signed in or not
+    self.bot_ready = True   # False: the chosen sign-in isn't signed in (the vault will say so)
+    self.signin_other_app = False  # sign-ins are recorded, all for other apps than slack-app-token's
 
-  def resolve_bot_key(self) -> str:
-    """Choose the key the bot's Slack calls borrow, once per run: the Add to
-    Slack sign-in the window recorded, when it is signed in, otherwise the
-    pasted slack-bot-token. A Möbius without sign-ins, a missing record or
-    any failed read keeps slack-bot-token, so setups made by pasting tokens
-    work exactly as before."""
-    self.bot_key, self.signin_key = BOT_KEY, ""
+  def _recorded_signins(self) -> list[dict]:
+    """The window's sign-ins, newest first: [{"key", "app"}], app "" when unknown."""
     try:
       status, _, payload = self.request("GET", f"/api/storage/apps/{self.app_id}/{BOT_SIGNIN_FILE}")
       record = json.loads(payload) if status == 200 else None
     except Exception:  # noqa: BLE001 - no record: the pasted token
       record = None
-    name = record.get("key") if isinstance(record, dict) else None
-    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", name):
-      return self.bot_key
-    self.signin_key = name
+    found = []
+    for entry in (record, record.get("previous") if isinstance(record, dict) else None):
+      name = entry.get("key") if isinstance(entry, dict) else None
+      if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", name):
+        app = entry.get("appId")
+        found.append({"key": name, "app": app if isinstance(app, str) else ""})
+      if not found:
+        break  # a previous sign-in counts only beside a usable newest one
+    return found
+
+  def _signed_in(self, name: str) -> bool:
     try:
       status, _, payload = self.request("GET", f"/api/keys/{name}/oauth2")
-      signed_in = status == 200 and json.loads(payload).get("signed_in") is True
-    except Exception:  # noqa: BLE001 - unknown: the pasted token
-      signed_in = False
-    if signed_in:
-      self.bot_key = name
+      return status == 200 and json.loads(payload).get("signed_in") is True
+    except Exception:  # noqa: BLE001 - unknown: not signed in
+      return False
+
+  def resolve_bot_key(self, slack_app: str = "") -> str:
+    """Choose the key the bot's Slack calls borrow, once per run.
+
+    The bot key must belong to the same Slack app as slack-app-token, whose
+    socket brings the events: ``slack_app`` is that app's id when known. Then
+    the recorded sign-in for that app is used, even signed out (the vault then
+    tells the owner to sign in again), and with none for it the pasted
+    slack-bot-token. So a new app made to replace the connected one takes over
+    only once its own app-level token is in. Without ``slack_app`` (the
+    app-level token isn't in yet), the newest signed-in record is used.
+    A Möbius without sign-ins, a missing record or any failed read keeps
+    slack-bot-token, so setups made by pasting tokens work exactly as before."""
+    self.bot_key, self.signin_key, self.bot_ready, self.signin_other_app = BOT_KEY, "", True, False
+    recorded = self._recorded_signins()
+    if not recorded:
+      return self.bot_key
+    self.signin_key = recorded[0]["key"]
+    if slack_app and any(r["app"] for r in recorded):
+      mine = [r for r in recorded if r["app"] == slack_app]
+      if not mine:
+        self.signin_other_app = True
+        return self.bot_key
+      chosen = next((r for r in mine if self._signed_in(r["key"])), None)
+      self.bot_ready = chosen is not None
+      self.bot_key = self.signin_key = (chosen or mine[0])["key"]
+      return self.bot_key
+    for entry in recorded:
+      if self._signed_in(entry["key"]):
+        self.bot_key = entry["key"]
+        break
     return self.bot_key
 
   def request(self, method: str, path: str, body=None, raw: bytes | None = None,
@@ -3301,7 +3339,8 @@ def write_status(api: Mobius, bridge: Bridge | None, **status) -> None:
   status["updated_at"] = int(time.time())
   status["version"] = VERSION
   if bridge is not None:
-    status.setdefault("bot", {"name": bridge.bot_name, "team": bridge.team_name})
+    # key: what the bot answers with, so the window never replaces that sign-in (CreateApp.jsx).
+    status.setdefault("bot", {"name": bridge.bot_name, "team": bridge.team_name, "key": api.bot_key})
     status["threads"] = len(bridge.state.threads)
     if bridge.state.data.get("confine_unavailable_at"):
       status["confinement"] = "unavailable"
@@ -3440,31 +3479,58 @@ async def guard(bridge: Bridge, payload: dict, handler=None) -> None:
     bridge.state.save()
 
 
+def socket_app(opened: dict) -> str:
+  """The Slack app whose app-level token opened this socket: Slack names it
+  in the address apps.connections.open answers (``...&app_id=A0123``)."""
+  try:
+    found = urllib.parse.parse_qs(urllib.parse.urlsplit(str(opened.get("url") or "")).query).get("app_id")
+  except ValueError:
+    return ""
+  return found[0] if found and re.fullmatch(r"[A-Z0-9]{1,32}", found[0]) else ""
+
+
 async def run(api: Mobius, state: State, origin: str) -> int:
   bridge = Bridge(api, state, origin=origin)
-  bot_key = await asyncio.to_thread(api.resolve_bot_key)
+  # The app-level token's Slack app as last seen: choosing with it before the
+  # wait below needs no borrow.
+  known_app = state.data.get("slack_app", "")
+  bot_key = await asyncio.to_thread(api.resolve_bot_key, known_app)
   retry_at = state.data.get("key_retry_at", 0)
-  # A new Add to Slack sign-in changes the bot key: try it now, not after the wait.
-  if time.time() < retry_at and state.data.get("key_retry_bot", BOT_KEY) == bot_key:
+  # A new or renewed Add to Slack sign-in changes the bot key: try it now, not after the wait.
+  choice = bot_key if api.bot_ready else f"{bot_key}?"
+  if time.time() < retry_at and state.data.get("key_retry_bot", BOT_KEY) == choice:
     # Waiting before asking the vault again; keep the window's status fresh.
     write_status(api, None, **(state.data.get("last_status") or {"state": "needs_keys"}))
     return 0
   try:
+    # Proves the app key and names its Slack app, which the bot key must match.
+    app_problem = None
+    try:
+      slack_app = socket_app(await bridge.slack("apps.connections.open", key=APP_KEY))
+    except (VaultDenied, SlackError) as exc:
+      app_problem, slack_app = exc, ""
+    if slack_app and slack_app != known_app:
+      state.data["slack_app"] = slack_app
+      bot_key = await asyncio.to_thread(api.resolve_bot_key, slack_app)
+    choice = bot_key if api.bot_ready else f"{bot_key}?"
     try:
       await bridge.whoami()
     except VaultDenied as exc:
       # A sign-in recorded but not done yet: say that, not "paste a token".
+      if bot_key == BOT_KEY and api.signin_other_app:
+        raise VaultDenied(SIGNIN_OTHER_APP) from exc
       if bot_key == BOT_KEY and api.signin_key:
         raise VaultDenied(SIGNIN_NEEDED["not_signed_in"]) from exc
       raise
-    await bridge.slack("apps.connections.open", key=APP_KEY)  # proves the app key
+    if app_problem:
+      raise app_problem
   except (VaultDenied, SlackError) as exc:
     status = {
       "state": "needs_keys" if isinstance(exc, VaultDenied) else "error",
       "detail": str(exc)[:200],
     }
     state.data["key_retry_at"] = time.time() + KEY_RETRY_SECONDS
-    state.data["key_retry_bot"] = bot_key
+    state.data["key_retry_bot"] = choice
     state.data["last_status"] = status
     state.save()
     write_status(api, None, **status)

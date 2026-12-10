@@ -20,7 +20,10 @@ import { ExternalLink } from '@openai/apps-sdk-ui/components/Icon'
 // the owner's machine except to the vault, which exchanges it; the window
 // checks the state it made itself (readSlackReturn) and never stores the code.
 
-export const SIGNIN_FILE = 'bot-key.json' // { key, appId, at, paste? }
+// { key, appId, at, keep, paste?, previous?: { key, appId, keep, paste? } }: previous is
+// the sign-in the bridge answered with when this app was made to replace it.
+// The job uses whichever of the two belongs to slack-app-token's Slack app.
+export const SIGNIN_FILE = 'bot-key.json'
 // Slack takes https://localhost as a return address, and nothing answers there.
 export const LOCAL_RETURN = 'https://localhost/slack-bridge-signed-in'
 const PENDING_FILE = 'signin-pending.json' // { key, state, at }: a pasted sign-in under way
@@ -30,14 +33,31 @@ export const BOT_SITES = [
   { host: 'slack.com', methods: ['POST'], paths: ['/api/*'] },
   { host: 'files.slack.com', methods: ['GET'], paths: ['/files-pri/*'] },
 ]
-// Sent with apps.manifest.create: the vault keeps these from Slack's answer.
-export const KEEP_HEADER = JSON.stringify({
-  name: 'slack-bot-signin',
+// Sent with apps.manifest.create: the vault keeps these from Slack's answer
+// in the app's own key `name`. Keeping again under a name gives that key new
+// credentials and signs it out, so each new app takes the slot the bridge
+// isn't answering with (nextSignin), and replacing never touches the live key.
+export const SIGNIN_SLOTS = ['slack-bot-signin', 'slack-bot-signin-2']
+export const keepHeader = (name) => JSON.stringify({
+  name,
   parts: [
     { name: 'client_id', field: 'credentials.client_id', label: 'Client ID', secret: false },
     { name: 'client_secret', field: 'credentials.client_secret', label: 'Client secret', secret: true },
   ],
 })
+
+// For a new app: the slot to keep its client in, and the sign-in to record as
+// previous, which is the one in SIGNIN_FILE the bridge answers with
+// (liveKey, from its status). A pasted bot token or no bridge: none.
+export function nextSignin(record, liveKey) {
+  const entries = [record, record?.previous].filter((e) => typeof e?.key === 'string' && e.key)
+  const slot = (e) => (SIGNIN_SLOTS.includes(e.keep) ? e.keep : SIGNIN_SLOTS[0])
+  const live = liveKey ? entries.find((e) => e.key === liveKey) : null
+  return {
+    keep: SIGNIN_SLOTS.find((s) => !live || s !== slot(live)),
+    previous: live ? { key: live.key, appId: live.appId || '', keep: slot(live), ...(live.paste ? { paste: true } : {}) } : null,
+  }
+}
 const INJECT = {
   type: 'oauth2_refresh', client_id: 'client_id', client_secret: 'client_secret', refresh_token: 'refresh_token',
   token_endpoint: 'https://slack.com/api/oauth.v2.access', client_auth: 'post',

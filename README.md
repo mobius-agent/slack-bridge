@@ -474,17 +474,25 @@ token for apps made with Create new app. The manifest then sets that address
 as the app's redirect URL and turns on token rotation (Slack can't turn it off
 again for that app). `apps.manifest.create` is sent with `X-Vault-Keep`, so the
 vault keeps the new app's client id and secret from Slack's answer as a key of
-this app's own (`slack-bot-signin`, under the app-scoped name the answer's
-`X-Vault-Kept` header gives). The window records that name in `bot-key.json`,
-asks for the key with an `oauth2_refresh` recipe on the same sites as
+this app's own (`slack-bot-signin` or `slack-bot-signin-2`, under the
+app-scoped name the answer's `X-Vault-Kept` header gives). Keeping again under
+a name gives that key new credentials and signs it out, so a new app always
+takes the name the bridge isn't answering with (its status names its bot key).
+The window records the kept key and the new app's id in `bot-key.json`, with
+the sign-in the bridge answers with as `previous` when the new app replaces
+it, asks for the key with an `oauth2_refresh` recipe on the same sites as
 `slack-bot-token`, and its **Add to Slack** button opens Slack's consent page
 with the vault's `state` and return address; Möbius finishes the sign-in, which
 also installs the app. Only the app-level token is still pasted. The bridge
-job picks its bot key once per run: the recorded sign-in when it is signed in,
-otherwise `slack-bot-token`, so existing setups are unchanged. A borrow the
-vault refuses with `not_signed_in` or `reauth_required` shows as waiting for
-keys, and Home and Settings offer Add to Slack. On an older Möbius, Create
-new app works as before.
+job picks its bot key once per run, for the same Slack app as
+`slack-app-token` (named in the socket address `apps.connections.open`
+answers): that app's recorded sign-in, even when signed out (so the owner is
+told to sign in again), otherwise `slack-bot-token`. So a replacement takes
+over only once its own app-level token is in, and existing setups are
+unchanged. Before the app-level token is in, the newest signed-in sign-in is
+used. A borrow the vault refuses with `not_signed_in` or `reauth_required`
+shows as waiting for keys, and Home and Settings offer Add to Slack. On an
+older Möbius, Create new app works as before.
 
 On a Möbius without an HTTPS address (the redirect answers `null`), the app is
 made the same way but returns to `https://localhost/slack-bridge-signed-in`,

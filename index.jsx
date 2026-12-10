@@ -867,7 +867,7 @@ export default function App({ token, appId }) {
             </p>
           </header>
           <CreateApp token={token} needs={NEEDS} keysReady={keysReady} connected={stateName === 'connected'}
-            asking={asking} onAddTokens={askForKeys} signin={signin} appKey={keys[APP_KEY]} />
+            asking={asking} onAddTokens={askForKeys} signin={signin} appKey={keys[APP_KEY]} liveKey={status?.bot?.key} />
 
           <section className="sb-card">
             <h2>Slack tokens</h2>

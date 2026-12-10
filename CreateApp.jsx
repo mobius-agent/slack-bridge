@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { CheckCircleFilled, ExternalLink, Key, Plus, Reload } from '@openai/apps-sdk-ui/components/Icon'
 import { CONFIG_KEY, Problem, askForConfigKey, configRequest, slackCall } from './SlackApp.jsx'
-import { AddToSlack, KEEP_HEADER, LOCAL_RETURN, SIGNIN_FILE, askForSignin, signinRedirect } from './SignIn.jsx'
+import { AddToSlack, LOCAL_RETURN, SIGNIN_FILE, askForSignin, keepHeader, nextSignin, signinRedirect } from './SignIn.jsx'
 
 // Create new app: makes the bridge's own Slack app in one step through
 // Slack's app manifest API, the way Slack Bot Maker creates its bots from
@@ -19,7 +19,7 @@ import { AddToSlack, KEEP_HEADER, LOCAL_RETURN, SIGNIN_FILE, askForSignin, signi
 // address the app returns to SignIn.jsx's LOCAL_RETURN, and the owner pastes
 // the address Slack's tab ends on.
 
-const CREATED = 'created-app.json' // { appId, name, at, replacing?, signin?, keepFailed? }: the app made here, until it connects
+const CREATED = 'created-app.json' // { appId, name, at, replacing?, signin?, previous?, keepFailed? }: the app made here, until it connects
 const SAVED = 'slack-app.json' // SlackApp.jsx's remembered app id
 const CONFIG_TOKEN_PAGE = 'https://api.slack.com/apps'
 const COLOR = '#4A154B'
@@ -143,8 +143,9 @@ const SIGNIN_WORDS = {
 
 // keysReady: the bot's key (pasted token or Add to Slack sign-in) and the
 // app-level token are allowed; connected: the bridge answers in Slack.
-// signin: SignIn.jsx useBotSignin; appKey: the app-level token's request status.
-export function CreateApp({ token, needs, keysReady, connected, asking, onAddTokens, signin, appKey }) {
+// signin: SignIn.jsx useBotSignin; appKey: the app-level token's request status;
+// liveKey: the key the bridge's bot answers with, from its status.
+export function CreateApp({ token, needs, keysReady, connected, asking, onAddTokens, signin, appKey, liveKey }) {
   const [name, setName] = useState('Möbius')
   const [phase, setPhase] = useState('idle') // idle | checking | creating | needs-key | checked | error
   const [message, setMessage] = useState('')
@@ -222,21 +223,29 @@ export function CreateApp({ token, needs, keysReady, connected, asking, onAddTok
       if (!create) { setPhase('checked'); setMessage('Slack is happy with these settings.'); return }
       let kept = null
       let refused = null
+      // Never the key the bridge answers with: keeping again would sign it out.
+      const next = redirectUri ? nextSignin(await window.mobius.storage.get(SIGNIN_FILE).catch(() => null), liveKey) : null
       const result = await slackCall(token, CONFIG_KEY, 'apps.manifest.create', { manifest }, redirectUri ? {
-        headers: { 'X-Vault-Keep': KEEP_HEADER },
+        headers: { 'X-Vault-Keep': keepHeader(next.keep) },
         onHeaders: (h) => { kept = h.get('X-Vault-Kept'); refused = h.get('X-Vault-Keep-Refused') },
       } : {})
       const entry = { appId: result.app_id, name: name.trim(), at: Date.now(), replacing: connected }
-      if (redirectUri && kept) entry.signin = kept
+      if (redirectUri && kept) {
+        entry.signin = kept
+        if (next.previous) entry.previous = next.previous
+      }
       // Made to sign in, but the vault didn't keep its client: no way to finish it.
       else if (redirectUri) entry.keepFailed = refused || 'no answer'
       setCreated(entry); setPhase('idle'); setMessage(''); setAllow('')
       try {
         await window.mobius.storage.set(CREATED, entry)
-        // The bridge job reads this to sign its bot in with the new key.
+        // The bridge job reads this to sign its bot in with the new key, once
+        // slack-app-token is the new app's too; until then it keeps previous.
         if (entry.signin) {
           await window.mobius.storage.set(SIGNIN_FILE, {
-            key: entry.signin, appId: result.app_id, at: entry.at, ...(redirectUri === LOCAL_RETURN ? { paste: true } : {}),
+            key: entry.signin, appId: result.app_id, at: entry.at, keep: next.keep,
+            ...(redirectUri === LOCAL_RETURN ? { paste: true } : {}),
+            ...(next.previous ? { previous: next.previous } : {}),
           })
         }
         // The permissions check follows the connected app until the new one takes over.
@@ -250,12 +259,14 @@ export function CreateApp({ token, needs, keysReady, connected, asking, onAddTok
   }
 
   async function startOver() {
-    // A sign-in never finished points the bridge nowhere: forget it too.
+    // A sign-in never finished points the bridge nowhere: forget it too, and
+    // go back to the sign-in it was replacing, if any.
     const unfinished = created?.signin && signin?.key === created.signin && signin.signedIn !== true
     setCreated(null); setPhase('idle'); setMessage(''); setAllow('')
     try {
       await window.mobius.storage.set(CREATED, null)
-      if (unfinished) await window.mobius.storage.remove(SIGNIN_FILE)
+      if (unfinished && created.previous) await window.mobius.storage.set(SIGNIN_FILE, created.previous)
+      else if (unfinished) await window.mobius.storage.remove(SIGNIN_FILE)
     } catch { /* only a hint */ }
   }
 
