@@ -181,3 +181,49 @@ def test_a_moebius_that_cannot_keep_an_integration_back_starts_nothing(tmp_path)
   assert "can't keep them to those people yet" in post["blocks"][0]["text"]
   # Limited people's confinement memory is untouched.
   assert "confine_unavailable_at" not in b.state.data
+
+
+def test_a_saved_rule_without_a_known_who_keeps_the_integration_from_everyone():
+  assert core.withheld_integrations({"audiences": {"google/gmail": {}}}, "UANA") == ("google/gmail",)
+  assert core.withheld_integrations(
+    {"audiences": {"google/gmail": {"who": "chosen", "people": [{"id": "UANA"}, "UBEN"]}}}, "UANA") == ("google/gmail",)
+
+
+def test_a_file_without_an_audiences_table_keeps_every_integration_from_everyone():
+  for saved in ({"updated_at": 1}, {"audiences": []}, {"audiences": None}, ["google/gmail"]):
+    assert core.withheld_integrations(saved, "UANA") == ("google/calendar", "google/gmail")
+
+
+def test_only_a_rule_never_written_is_for_everyone():
+  assert core.withheld_integrations({"audiences": {}, "updated_at": 1}, "UANA") == ()
+  assert core.audience_rule({}, "google/gmail") == "full"
+  assert core.audience_rule({"audiences": {"google/gmail": None}}, "google/gmail") == core.INVALID_AUDIENCE
+
+
+def test_an_audience_changed_while_the_message_waited_sends_it_under_the_new_one(tmp_path):
+  api, b = make(tmp_path)
+  b.bot_user = BOT
+  api.access = {"allowed": [ANA], "blocked": []}
+  plain = api.request
+  reads = []
+
+  def request(method, path, body=None, **kw):
+    if method == "GET" and path.endswith("/" + core.INTEGRATIONS_FILE):
+      reads.append(path)
+      # Everyone could use Gmail when the message arrived; the owner narrowed
+      # it before the turn was sent.
+      return 200, {}, json.dumps({} if len(reads) == 1 else GMAIL_FOR_BEN).encode()
+    return plain(method, path, body, **kw)
+
+  api.request = request
+
+  async def flow():
+    await b.on_event(ev(type="message", channel_type="im", user="UANA", text="mail Ben", ts="2.0", channel="DANA"))
+    api.answer("chat-1", "I can't use Gmail here.")
+    await settle(b)
+
+  asyncio.run(flow())
+  [start] = starts(api)
+  assert start["scope"] == "slack:T1:DANA:2.0:without-gmail"
+  assert start["agent_access"] == {"connections": ["google/calendar"]}
+  assert "slack:T1:DANA:2.0" not in b.state.threads

@@ -423,29 +423,57 @@ def start_access(level: str, slug: str = DEFAULT_SLUG, withheld=()) -> dict:
 
 # Who may use each integration: integrations.json, written only by the
 # window's Integrations page, {"audiences": {"google/gmail": {"who":
-# "chosen", "people": [{"id", "name"}]}}}. An integration with no entry (or
-# "who": "full") is for everyone with full access; "chosen" keeps it to the
-# people named, and anything unreadable keeps it from everyone. Limited chats
-# never get one: Möbius gives a confined chat none of the owner's connections.
+# "chosen", "people": [{"id", "name"}]}}}. An integration with no entry is for
+# everyone with full access, as is one saved as "who": "full"; "chosen" keeps it
+# to the people named. A saved rule the job can't interpret (a file without an
+# "audiences" table, an entry without a known "who", a "chosen" entry whose
+# people aren't a list of {"id"}) keeps it from everyone: only a rule that was
+# never written opens it. Integrations.jsx audienceOf reads it the same way.
+# Limited chats never get one: Möbius gives a confined chat none of the
+# owner's connections.
 INTEGRATIONS_FILE = "integrations.json"
 # mobius.json agent.optional_connections, in a fixed order.
 OPTIONAL_CONNECTIONS = ("google/calendar", "google/gmail")
 INTEGRATION_NAMES = {"google/calendar": "Google Meet meetings", "google/gmail": "Gmail"}
+INVALID_AUDIENCE = "invalid"
+
+
+def audience_rule(audiences, name: str):
+  """One integration's saved rule: "full", a frozenset of the chosen people's
+  ids, or INVALID_AUDIENCE. ``audiences`` is the file as read: {} when it
+  doesn't exist (never configured)."""
+  if not isinstance(audiences, dict):
+    return INVALID_AUDIENCE
+  if not audiences:
+    return "full"
+  table = audiences.get("audiences")
+  if not isinstance(table, dict):
+    return INVALID_AUDIENCE
+  if name not in table:
+    return "full"
+  entry = table[name]
+  if not isinstance(entry, dict):
+    return INVALID_AUDIENCE
+  who = entry.get("who")
+  if who == "full":
+    return "full"
+  people = entry.get("people")
+  if who != "chosen" or not isinstance(people, list):
+    return INVALID_AUDIENCE
+  ids = [p.get("id") if isinstance(p, dict) else None for p in people]
+  if not all(isinstance(i, str) and i for i in ids):
+    return INVALID_AUDIENCE
+  return frozenset(ids)
 
 
 def withheld_integrations(audiences, uid: str) -> tuple[str, ...]:
   """The integrations kept from this full-access person, in a fixed order."""
-  table = audiences.get("audiences") if isinstance(audiences, dict) else None
-  table = table if isinstance(table, dict) else {}
   withheld = []
   for name in OPTIONAL_CONNECTIONS:
-    entry = table.get(name)
-    if entry is None or (isinstance(entry, dict) and entry.get("who", "full") == "full"):
+    rule = audience_rule(audiences, name)
+    if rule == "full" or (isinstance(rule, frozenset) and uid in rule):
       continue
-    people = entry.get("people") if isinstance(entry, dict) and entry.get("who") == "chosen" else None
-    ids = {p.get("id") for p in people if isinstance(p, dict)} if isinstance(people, list) else set()
-    if uid not in ids:
-      withheld.append(name)
+    withheld.append(name)
   return tuple(withheld)
 
 
@@ -1129,7 +1157,22 @@ def split_markdown(text: str, limit: int = SLACK_MARKDOWN_LIMIT) -> list[str]:
 TABLE_MAX_ROWS = 100        # Slack's limits for one table block
 TABLE_MAX_COLUMNS = 20
 TABLE_MAX_CHARS = 10_000    # all cells of the tables in one message together
-_FENCE = re.compile(r"^\s*(```|~~~)")
+_FENCE_OPEN = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
+
+
+def _fence_line(line: str, fenced: str | None) -> tuple[bool, str | None]:
+  """Whether this line is a code fence, and the open fence's marker after it.
+  A fence closes only on a line of the same character at least as long as
+  the one that opened it and nothing else, so a shorter run of backticks
+  inside a longer fence stays code (CommonMark's rule)."""
+  if fenced:
+    marker = line.strip()
+    closes = len(marker) >= len(fenced) and marker == fenced[0] * len(marker)
+    return (True, None) if closes else (False, fenced)
+  opened = _FENCE_OPEN.match(line)
+  if not opened or (opened.group(1)[0] == "`" and "`" in opened.group(2)):
+    return False, None
+  return True, opened.group(1)
 _DELIMITER_CELL = re.compile(r"^:?-+:?$")
 _INLINE = re.compile(
   r"(?P<code>`+)(?P<code_text>.+?)(?P=code)"
@@ -1260,9 +1303,7 @@ def message_blocks(markdown: str) -> list[tuple[list[dict], str]]:
   i, fenced = 0, None
   while i < len(lines):
     line = lines[i]
-    fence = _FENCE.match(line)
-    if fence:
-      fenced = None if fenced == fence.group(1) else (fenced or fence.group(1))
+    fence, fenced = _fence_line(line, fenced)
     aligns = None
     if not fenced and not fence and "|" in line and i + 1 < len(lines):
       aligns = _delimiter(lines[i + 1])
@@ -1303,9 +1344,7 @@ def absolute_links(markdown: str, origin: str) -> str:
     return markdown
   out, fenced = [], None
   for line in markdown.split("\n"):
-    fence = _FENCE.match(line)
-    if fence:
-      fenced = None if fenced == fence.group(1) else (fenced or fence.group(1))
+    fence, fenced = _fence_line(line, fenced)
     if fenced or fence:
       out.append(line)
       continue

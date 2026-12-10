@@ -35,3 +35,17 @@ def test_outside_links_and_code_stay_as_written():
 def test_without_an_origin_nothing_changes():
   text = "[Open](/shell/?app=8)"
   assert core.absolute_links(text, "") == text
+
+
+def test_a_shorter_fence_inside_a_longer_one_stays_code():
+  text = "````md\n```\n[Open](/shell/?app=1)\n````\n[Open](/shell/?app=2)"
+  out = core.absolute_links(text, "https://m.example")
+  assert "[Open](/shell/?app=1)" in out  # still inside the four-backtick fence
+  assert "[Open](https://m.example/shell/?app=2)" in out
+
+
+def test_a_fence_closes_only_on_its_own_character():
+  text = "~~~\n```\n[Open](/shell/?app=1)\n~~~\n[Open](/shell/?app=2)"
+  out = core.absolute_links(text, "https://m.example")
+  assert "[Open](/shell/?app=1)" in out
+  assert "[Open](https://m.example/shell/?app=2)" in out

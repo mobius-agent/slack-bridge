@@ -134,6 +134,14 @@ class LimitUnavailable(Exception):
   """This Möbius did not confirm a Limited chat's confinement, so no turn was sent."""
 
 
+class AudienceChanged(Exception):
+  """Who may use an integration changed while a Slack message waited under
+  its thread's lock: on_event chooses its chat again under the new choice."""
+
+
+AUDIENCE_TRIES = 3  # choices that keep changing past this stop the message
+
+
 class IntegrationsLimitUnavailable(Exception):
   """This Möbius can't keep some integrations from a Full chat, so no turn was sent."""
 
@@ -1248,20 +1256,32 @@ class Bridge:
       if access.reason == CHECK_FAILED:  # a fault, not a decision: say so
         await self.post(msg.channel, msg.thread_ts, CHECK_FAILED)
       return
-    withheld = ()
-    if access.level == core.FULL:
-      audiences = await self.integration_audiences()
-      if audiences is None:  # a fault, not a decision: never hand out what may be kept
-        self.state.log(user=msg.user, name=core.display_name(user), where=await self.where(msg),
-                       outcome="refused", detail="couldn't read who may use integrations")
-        self.state.save()
-        await self.post(msg.channel, msg.thread_ts, CHECK_FAILED)
+    # The chat (and so which integrations it has) is chosen from who may use
+    # them now; forward checks that choice again just before it sends, and a
+    # change while it waited chooses again here.
+    for _ in range(AUDIENCE_TRIES):
+      withheld = ()
+      if access.level == core.FULL:
+        audiences = await self.integration_audiences()
+        if audiences is None:  # a fault, not a decision: never hand out what may be kept
+          self.state.log(user=msg.user, name=core.display_name(user), where=await self.where(msg),
+                         outcome="refused", detail="couldn't read who may use integrations")
+          self.state.save()
+          await self.post(msg.channel, msg.thread_ts, CHECK_FAILED)
+          return
+        withheld = core.withheld_integrations(audiences, msg.user)
+      key = core.known_thread_key(self.state.threads, msg.scope, access.level, withheld)
+      lock = self.locks.setdefault(key, asyncio.Lock())
+      try:
+        async with lock:
+          await self.forward(msg, user, access.level, decisions, withheld)
         return
-      withheld = core.withheld_integrations(audiences, msg.user)
-    key = core.known_thread_key(self.state.threads, msg.scope, access.level, withheld)
-    lock = self.locks.setdefault(key, asyncio.Lock())
-    async with lock:
-      await self.forward(msg, user, access.level, decisions, withheld)
+      except AudienceChanged:
+        continue
+    self.state.log(user=msg.user, name=core.display_name(user), where=await self.where(msg),
+                   outcome="refused", detail="who may use integrations kept changing")
+    self.state.save()
+    await self.post(msg.channel, msg.thread_ts, CHECK_FAILED)
 
   async def forward(self, msg: core.Incoming, user: dict, level: str,
                     decisions: dict | None = None, withheld=()) -> None:
@@ -1290,8 +1310,18 @@ class Bridge:
       return (content + core.file_note(problems)
               + (f"\n\n{background}" if background else ""))
 
+    async def still_chosen() -> None:
+      # Lookups and attachments may have taken a while: a turn goes only
+      # under the integrations its person may use at the moment it is sent.
+      if level != core.FULL:
+        return
+      now = await self.integration_audiences()
+      if now is None or core.withheld_integrations(now, msg.user) != tuple(withheld):
+        raise AudienceChanged()
+
     async def send(chat_id: str) -> None:
       attachments, failed = await self.attach(chat_id, chosen, msg, where)
+      await still_chosen()
       payload = {"content": compose(skipped + failed), "cid": cid}
       if attachments:
         payload["attachments"] = attachments
@@ -1314,6 +1344,7 @@ class Bridge:
             slug=self.api.slug, withheld=withheld),
           "owner_visible": await self.shown_in_chat_list("slack"),
         }
+        await still_chosen()
         if chosen:
           # Files need the chat to exist first, so it is created empty and
           # its first turn sent as an ordinary message carrying them. The
@@ -1339,6 +1370,9 @@ class Bridge:
           await send(chat_id)
       else:
         await send(thread["chat_id"])
+    except AudienceChanged:
+      await self.react(False, msg.channel, msg.ts)
+      raise
     except Exception as exc:  # noqa: BLE001 - tell the sender, keep running
       await self.react(False, msg.channel, msg.ts)
       unenforced = isinstance(exc, LimitUnavailable)
@@ -3876,38 +3910,52 @@ def reset_team(api: Mobius, state: State) -> None:
   the workspace members and access requests this job remembers, publish the
   emptied list, and turn off every optional connection the app was allowed
   (Gmail, Google Calendar). Once per reset; anything that fails is tried
-  again on the next run."""
+  again on the next run. When it is all done the job marks the file done
+  ({"at", "done_at"}): until then Integrations offers no Turn on, so a
+  connection allowed after the delete is never one this reset withdraws."""
+  path = f"/api/storage/apps/{api.app_id}/{TEAM_RESET_FILE}"
   try:
-    reset = api._stored(TEAM_RESET_FILE)
+    status, headers, payload = api.request("GET", path)
+    reset = json.loads(payload) if status == 200 else None
   except Exception:  # noqa: BLE001 - storage can't say: try next run
     return
   at = reset.get("at") if isinstance(reset, dict) else None
-  if not isinstance(at, (int, float)) or isinstance(at, bool) or at <= state.data.get("team_reset_at", 0):
+  if not isinstance(at, (int, float)) or isinstance(at, bool) or reset.get("done_at"):
     return
-  state.data["members"] = {}
-  state.data["requests"] = {}
-  state.save()
-  done = True
-  try:
-    status, _, _ = api.request(
-      "PUT", f"/api/storage/apps/{api.app_id}/{REQUESTS_FILE}",
-      {"requests": [], "members": [], "updated_at": int(time.time())})
-    done = status < 300
-    status, _, payload = api.request("GET", f"/api/apps/{api.app_id}/connections")
-    allowed = [c.get("connection") for c in (json.loads(payload).get("connections") or [])
-               if c.get("allowed")] if status == 200 else None
-    if allowed is None:
+  if at > state.data.get("team_reset_at", 0):
+    state.data["members"] = {}
+    state.data["requests"] = {}
+    state.save()
+    done = True
+    try:
+      status, _, _ = api.request(
+        "PUT", f"/api/storage/apps/{api.app_id}/{REQUESTS_FILE}",
+        {"requests": [], "members": [], "updated_at": int(time.time())})
+      done = status < 300
+      status, _, payload = api.request("GET", f"/api/apps/{api.app_id}/connections")
+      allowed = [c.get("connection") for c in (json.loads(payload).get("connections") or [])
+                 if c.get("allowed")] if status == 200 else None
+      if allowed is None:
+        done = False
+      for connection in allowed or []:
+        status, _, _ = api.request("DELETE", f"/api/apps/{api.app_id}/connections", {"connection": connection})
+        done = done and status < 300
+    except Exception as exc:  # noqa: BLE001 - try again next run
+      state.log(outcome="error", detail=f"forgetting the deleted app's team: {str(exc)[:200]}")
       done = False
-    for connection in allowed or []:
-      status, _, _ = api.request("DELETE", f"/api/apps/{api.app_id}/connections", {"connection": connection})
-      done = done and status < 300
-  except Exception as exc:  # noqa: BLE001 - try again next run
-    state.log(outcome="error", detail=f"forgetting the deleted app's team: {str(exc)[:200]}")
-    done = False
-  if done:
+    if not done:
+      state.save()
+      return
     state.data["team_reset_at"] = at
     state.log(outcome="team reset", detail="Forgot the Team list and turned off integrations after the Slack app was deleted.")
-  state.save()
+    state.save()
+  # Only the marker this run read: a newer delete's marker is left for the next run.
+  etag = {k.lower(): v for k, v in (headers or {}).items()}.get("etag")
+  try:
+    api.request("PUT", path, {"at": at, "done_at": int(time.time() * 1000)},
+                headers={"If-Match": etag} if etag else None)
+  except Exception:  # noqa: BLE001 - marked done on the next run
+    pass
 
 
 def learn_slug(api: Mobius, state: State) -> None:
