@@ -211,9 +211,9 @@ def test_the_socket_address_names_the_app_level_tokens_app(url, app):
 
 
 @pytest.mark.parametrize("hello, app", [
-  ({"type": "hello", "connection_info": {"app_id": "A0CS5EBG4EL"}}, "A0CS5EBG4EL"),
+  ({"type": "hello", "connection_info": {"app_id": "A0123ABC"}}, "A0123ABC"),
   ({"type": "hello"}, ""),
-  ({"type": "hello", "connection_info": "A0CS5EBG4EL"}, ""),
+  ({"type": "hello", "connection_info": "A0123ABC"}, ""),
   ({"type": "hello", "connection_info": {"app_id": "../evil"}}, ""),
 ])
 def test_the_hello_names_the_sockets_slack_app(hello, app):
@@ -372,13 +372,13 @@ def test_whoever_added_the_app_is_greeted_once_by_name(tmp_path):
   from test_bridge import make
   api, b = make(tmp_path)
   api.installer = "UANA"
-  api.users["UBOT"] = {"id": "UBOT", "profile": {"display_name": "Viktor"}}
+  api.users["UBOT"] = {"id": "UBOT", "profile": {"display_name": "Mo"}}
   asyncio.run(b.whoami())
   asyncio.run(b.greet_installer())
   asyncio.run(b.greet_installer())   # a reconnect, or the next run
   posts = [p for m, p in api.calls if m == "chat.postMessage"]
-  assert posts == [{"channel": "UANA", "text": bridge.core.welcome_text("Viktor")}]
-  assert posts[0]["text"].startswith("Hi, I'm Viktor, your team's AI employee.")
+  assert posts == [{"channel": "UANA", "text": bridge.core.welcome_text("Mo")}]
+  assert posts[0]["text"].startswith("Hi, I'm Mo, your team's AI employee.")
   assert "@mention me in a thread" in posts[0]["text"]
   again = bridge.Bridge(api, bridge.State(b.state.path))
   asyncio.run(again.whoami())

@@ -14,7 +14,7 @@ import bridge  # noqa: E402
 
 
 class FakeApi:
-  app_id = "30"
+  app_id = "7"
 
   def __init__(self, reset, connections=None, fail_delete=False):
     self.reset = reset
@@ -53,10 +53,10 @@ def test_a_new_reset_forgets_the_team_and_turns_off_allowed_connections(tmp_path
   assert state.data["members"] == {} and state.data["requests"] == {}
   assert state.data["personal"]  # skills stay
   assert state.data["team_reset_at"] == 1000
-  assert ("PUT", f"/api/storage/apps/30/{bridge.REQUESTS_FILE}",
+  assert ("PUT", f"/api/storage/apps/7/{bridge.REQUESTS_FILE}",
           {"requests": [], "members": [], "updated_at": api.calls[0][2]["updated_at"]}) in api.calls
   assert [c for c in api.calls if c[0] == "DELETE"] == [
-    ("DELETE", "/api/apps/30/connections", {"connection": "google/gmail"})]
+    ("DELETE", "/api/apps/7/connections", {"connection": "google/gmail"})]
 
 
 def test_a_reset_already_handled_changes_nothing(tmp_path):

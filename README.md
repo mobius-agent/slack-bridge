@@ -442,8 +442,9 @@ A pinned header shows the app and whether it's connected. On wide windows a
 side menu (Home, Channels, Scheduled tasks, Skills, Team, Integrations, Usage,
 Logs, with Settings at its foot) and the page scroll on their own; below 980px
 the menu becomes one bar of icons under the header, with Settings in it. Home
-keeps the connection and **Waiting for your OK**; the Slack tokens and Slack app
-setup are under Settings. Logs lists the latest requests, 20 at first and 20
+keeps the connection and **Waiting for your OK**, and **Create new app** while
+no Slack app is connected; the Slack tokens, the Slack app's settings and
+**Delete Slack app** are under Settings. Logs lists the latest requests, 20 at first and 20
 more per **Show more**; the bridge keeps the latest 100.
 
 **Scheduled tasks** lists each schedule as one row: its title and when it runs
@@ -508,22 +509,27 @@ bridge's Slack app in one step, the way Slack Bot Maker creates its bots from
 its Möbius agent template: name it, press **Create in Slack**, and Slack's app
 manifest API (`apps.manifest.validate`, then `apps.manifest.create`) creates
 it with Socket Mode, Interactivity, the Messages tab, and every bot scope and
-event the bridge needs. It borrows a Slack configuration token
-(`slack-config-token`, the same key Slack Bot Maker uses) from the key vault for
-just those two methods. The card then lists the remaining steps: install it,
+event the bridge needs. The name defaults to `Mobius`, and right after
+creating, `apps.icon.set` gives the new app the Möbius icon (if Slack refuses
+it, the card says where to add one by hand). It borrows a Slack configuration
+token (`slack-config-token`, the same key Slack Bot Maker uses) from the key
+vault for just those three methods. The card then lists the remaining steps: install it,
 generate its app-level token, and add both tokens. It remembers the new app in
 `created-app.json` until the bridge connects, and then the card disappears.
-There is no button to drop a made app and start another: the steps stay until
-it connects. After a failed key check the job waits 10 minutes before asking
+To drop a made app and start another, **Delete it and start over** on the card
+deletes it in Slack (see **Delete Slack app** below). Keys are asked for only
+after a button press (**Add Slack tokens**, **Add app-level token**, step
+1's **Allow**, or **Create in Slack** itself), never on opening the app, so the
+vault's window never covers the steps. After a failed key check the job waits 10 minutes before asking
 the vault again, unless the window saw every key allowed since: while a key
 waits on the owner the window re-asks every 5 seconds, and once all are
 allowed while the job reports `needs_keys` it writes `keys-allowed.json`
 (`{"at": ms}`, once per wait). A note newer than the failed check ends the
 wait on the job's next run. If an app made for Add to Slack comes back without its client
-kept, nothing is saved; the form says so, links to the app in Slack to delete
-it, and the owner presses Create in Slack again.
+kept, nothing is saved; the form says so, offers to delete it (or open it in
+Slack), and the owner presses Create in Slack again.
 When Slack rejects the configuration token (`token_expired`, `invalid_auth` or
-`token_revoked`), Create and the permissions check ask Möbius for a fresh value
+`token_revoked`), Create, Delete and the permissions check ask Möbius for a fresh value
 (`POST /api/keys/requests` with `renew: true`): the owner pastes it in a window
 over the app, and the app presses the same button again by itself. On Not now
 a **Paste a fresh token** button asks again. This needs a Möbius whose vault
@@ -534,17 +540,42 @@ and `slack-app-token` in Settings › Keys.
 `apps.manifest.delete`, then gives up the keys holding its tokens
 (`POST /api/keys/<key>/give-up`): the Add to Slack sign-in recorded for that
 app in `bot-key.json`, and, when the bridge's status says its socket is that
-app's (`bot.app`), `slack-app-token` and the bot key it uses. Möbius deletes
+app's (`bot.app`), `slack-app-token` and the bot key it uses, and always
+`slack-config-token` too (Slack expires it after 12 hours anyway; Create new
+app asks for a fresh one when pressed). Möbius deletes
 each key unless another app, your agents or a site you allowed still use it;
-then only Slack Bridge stops using it. `slack-config-token` always stays.
-On a Möbius without give-up, the confirmation names the keys to delete in
-Settings › Keys instead.
+then only Slack Bridge stops using it. On a Möbius without give-up, the message
+after deleting names the keys to delete in Settings › Keys instead.
+`bot.app` comes from the `connection_info.app_id` in Slack's Socket Mode
+`hello` (the `app_id` in the socket address is hashed). When the app the job
+remembers has no recorded sign-in, a run opens a short socket to read that
+hello before choosing the bot key, so a deleted or replaced app is noticed.
+Every delete also clears the team: the window empties the Team page's
+decisions (`access.json`) and who may use each integration
+(`integrations.json`), and leaves `team-reset.json` (`{"at": ms}`). On its next
+run the job forgets the workspace members and access requests it remembers,
+publishes the emptied list, and turns off every optional connection the app
+was allowed (Gmail, Google Calendar), once per reset. Channels, skills and
+schedules stay. Home then looks like a fresh install, led by Create new app,
+until another Slack app connects.
 An app already deleted in Slack (on api.slack.com) makes `apps.manifest.delete`
-answer `app_not_found`. Deleting then still forgets the app and gives up its
+answer `app_not_found` or `invalid_app_id`. Deleting then still forgets the app and gives up its
 keys, saying it was already deleted. That happens for an app made here, which
 the same configuration token created, or else when Slack also refuses the app's
 bot token. Otherwise `app_not_found` may only mean the token can't manage it,
 so the error stays.
+A token Slack will never take again (`invalid_auth`, `not_authed`,
+`account_inactive`, `token_revoked`, `app_deleted`), as after its app was
+deleted, stops the job's reconnecting: the status says so and the job waits as
+for a missing key.
+While a run holds the Slack connection, it checks the window's Slack setup
+every 20 seconds (the recorded sign-ins and who signed the newest in, the
+remembered app, `keys-allowed.json`). When that changes (a new app, a sign-in,
+a deletion, a newly allowed token), the run ends and the next one connects with
+the new setup instead of the old connection holding on.
+When the bot key is an Add to Slack sign-in and the vault names who signed it
+in (`signed_in_by`), the bot greets that person once in a direct message,
+once per workspace, bot and person. A pasted bot token greets no one.
 
 **Add to Slack** (from 0.26.0, on a Möbius whose key vault answers
 `GET /api/keys/oauth2/redirect` with an HTTPS address) replaces the pasted bot
@@ -564,7 +595,7 @@ with the vault's `state` and return address; Möbius finishes the sign-in, which
 also installs the app. Only the app-level token is still pasted. The bridge
 job picks its bot key once per run, for the same Slack app as
 `slack-app-token` (named in the socket address `apps.connections.open`
-answers): that app's recorded sign-in, even when signed out (so the owner is
+answers, or else read from the socket's hello as above): that app's recorded sign-in, even when signed out (so the owner is
 told to sign in again), otherwise `slack-bot-token`. So a replacement takes
 over only once its own app-level token is in, and existing setups are
 unchanged. Before the app-level token is in, the newest signed-in sign-in is
