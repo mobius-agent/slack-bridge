@@ -72,9 +72,6 @@ export const CREATE_APP_CSS = `
   .sbc-msg.bad { color: var(--danger-text); }
   .sbc-msg.ok { color: var(--green-text); }
   .sbc-gets { margin: 0 0 14px; }
-  .sbc-icon-row { display: flex; align-items: center; gap: 12px; margin: 0 0 14px; }
-  .sbc-icon { width: 56px; height: 56px; border-radius: 12px; flex: none; border: 1px solid var(--border); }
-  .sbc-icon-text { display: flex; flex-direction: column; gap: 2px; }
   .sbc-gets > summary { cursor: pointer; min-height: 40px; display: flex; align-items: center; font-size: 14px;
     font-weight: 600; border-radius: 8px; }
   .sbc-gets > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -452,13 +449,6 @@ export function CreateApp({ token, needs, keysReady, connected, asking, onAddTok
           aria-invalid={!!problem} aria-describedby="sbc-name-hint" />
         <span className="sbc-hint" id="sbc-name-hint">{problem || 'The name people @mention in Slack.'}</span>
       </label>
-      <div className="sbc-icon-row">
-        <img className="sbc-icon" src={`data:image/jpeg;base64,${ICON_JPEG}`} width={56} height={56} alt="The new app's icon" />
-        <div className="sbc-icon-text">
-          <span className="sbc-label">Icon</span>
-          <span className="sbc-hint">Set on the new app as soon as Slack creates it.</span>
-        </div>
-      </div>
       <details className="sbc-gets">
         <summary>What it gets ({needs.scopes.length} permissions, {needs.events.length} events)</summary>
         <ul>
