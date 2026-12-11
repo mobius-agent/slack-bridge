@@ -413,7 +413,7 @@ export function SlackApp({ token, needs, botReady, botKey = BOT_KEY }) {
 // app and the permissions check borrow. Slack deletes the app and its bot for
 // everyone and every token of it stops working, so it waits for a second,
 // explicit press. Afterwards the window forgets that app everywhere it was
-// recorded, gives up the keys holding its tokens (tokensOf; Möbius deletes
+// recorded, gives up the keys holding its tokens (ownKeysOf; Möbius deletes
 // each unless something else uses it), and DELETED_FILE tells the window to
 // treat it as no app yet (no stale "connected"), until a Slack app connects.
 
@@ -665,9 +665,11 @@ let cleaning = null // one run at a time in this frame; other frames meet the ru
 // claim is this run's. Answers { finished, settled, record, given }: finished
 // once clearing the team, forgetting the app and closing the journal are all
 // saved; settled when the operation was already finished, replaced or is
-// being run elsewhere (then nothing was changed). The tokens are given up on
-// the run that finishes the steps; one Möbius can't remove is named, not owed.
-export function runCleanup(token, op) {
+// being run elsewhere (then nothing was changed). The run that finishes the
+// steps gives up the configuration token, and the app's own keys only when
+// passed in (own: confirmed in the moment Slack deleted it); the rest of the
+// app's keys are named in given.left. A key Möbius can't remove is named, not owed.
+export function runCleanup(token, op, own = []) {
   if (cleaning) return cleaning
   cleaning = (async () => {
     const none = { removed: [], kept: [], failed: [] }
@@ -701,7 +703,9 @@ export function runCleanup(token, op) {
         break
       }
     }
-    const given = !stuck && journal.tokens?.length ? await giveUpTokens(token, journal.tokens) : none
+    const giving = [...(journal.tokens || []), ...own]
+    const given = !stuck && giving.length ? await giveUpTokens(token, giving) : { ...none }
+    given.left = stuck ? [] : (journal.keys || []).filter((key) => !own.includes(key))
     let finished = false
     if (!stuck) {
       try {
@@ -811,14 +815,17 @@ function OwedCleanup({ owed }) {
   )
 }
 
-// The keys holding a Slack app's tokens, read before it is deleted: the Add
-// to Slack sign-in recorded for it, and, when the bridge confirmed its socket
-// and bot key both belong to it (status bot.verified), slack-app-token and the
-// bot key the bridge uses with it. Always the
-// configuration token too: the owner chose to have every delete remove it
-// (Slack expires it after 12 hours anyway), so Create new app asks for a
-// fresh one when pressed.
-async function tokensOf(appId) {
+// The keys holding a Slack app's own tokens, read now: the Add to Slack
+// sign-in recorded for it, and, when the bridge confirmed its socket and bot
+// key both belong to it (status bot.verified), slack-app-token and the bot key
+// the bridge uses with it. Key names are reused by the next app and Möbius
+// can't tell an app whether a key still holds the value it saw, so these are
+// given up only in the moment Slack confirms the delete, read again then
+// (the owner's choice); a delete settled later names them for Settings › Keys
+// instead. The configuration token is given up on every delete (the owner
+// chose that; Slack expires it after 12 hours anyway), so Create new app asks
+// for a fresh one when pressed.
+async function ownKeysOf(appId) {
   const store = window.mobius.storage
   const read = (key) => store.get(key).catch(() => null)
   const [status, signin] = await Promise.all([read('status.json'), read(SIGNIN_FILE)])
@@ -832,7 +839,7 @@ async function tokensOf(appId) {
     keys.add(APP_KEY)
     if (status.bot.key) keys.add(status.bot.key)
   }
-  keys.add(CONFIG_KEY)
+  keys.delete(CONFIG_KEY)
   return [...keys]
 }
 
@@ -860,7 +867,8 @@ async function giveUpTokens(token, keys) {
 }
 
 // What deleting says about the tokens, after "Deleted <name> from Slack."
-function tokenWords({ removed, kept, failed }) {
+// left: the app's own keys not given up (a delete settled later).
+function tokenWords({ removed, kept, failed, left = [] }) {
   const list = (keys) => keys.join(', ')
   const words = []
   const own = removed.filter((key) => key !== CONFIG_KEY)
@@ -870,6 +878,7 @@ function tokenWords({ removed, kept, failed }) {
   } else if (setupToo) words.push('Removed your Slack configuration token from Möbius.')
   if (kept.length) words.push(`Kept ${list(kept)} in Settings › Keys, since something else uses ${kept.length === 1 ? 'it' : 'them'}.`)
   if (failed.length) words.push(`Couldn’t remove ${list(failed)}; delete ${failed.length === 1 ? 'it' : 'them'} in Settings › Keys.`)
+  if (left.length) words.push(`Slack Bridge left ${list(left)} in Settings › Keys: delete ${left.length === 1 ? 'it' : 'them'} there if ${left.length === 1 ? 'it' : 'they'} still ${left.length === 1 ? 'holds' : 'hold'} the deleted app’s tokens, and not a newer app’s.`)
   return words.join(' ')
 }
 
@@ -914,7 +923,8 @@ function useKnownApp(status, signin) {
 // journal is still open.
 export function DeleteAppCard({ token, status, deleted, signin, botKey, botReady, owed, onDeleted }) {
   const app = useKnownApp(status, signin)
-  if (owed && owed.phase !== 'done') return <OwedCleanup owed={owed} />
+  // A finished one stays to say what happened (keys left to delete by hand too).
+  if (owed && (owed.phase !== 'done' || owed.message)) return <OwedCleanup owed={owed} />
   const gone = stillDeleted(deleted, status, signin) && (!app?.id || app.id === deleted.appId)
   // A deleted app leaves nothing to delete, and no "deleted" note either.
   if (gone || (!app?.id && !botReady)) return null
@@ -1048,10 +1058,10 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
         if (!wanted(attempt)) return
         if (now !== id) { changed(); return }
       } else if (shownId.current && shownId.current !== id) { changed(); return }
-      const tokens = await tokensOf(id) // before forgetApp clears the sign-in record
+      const keys = await ownKeysOf(id) // named if they aren't given up in the moment
       if (!wanted(attempt)) return
       // Saved before Slack is asked, so a window closed mid-way still knows.
-      journal = { op: newId(), appId: id, name: attempt.name || app?.name || '', at: Date.now(), note: !setup, gone: false, tokens, phase: 'asked', done: [] }
+      journal = { op: newId(), appId: id, name: attempt.name || app?.name || '', at: Date.now(), note: !setup, gone: false, tokens: [CONFIG_KEY], keys, phase: 'asked', done: [] }
       try {
         await openDelete(journal)
       } catch (err) {
@@ -1081,6 +1091,10 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
         throw err
       }
       intent.current = null // deleted in Slack: from here on the cleanup is owed
+      // In this moment the app's own keys are still the ones read before
+      // asking Slack (and still shown as this app's): only those go too.
+      const now = await ownKeysOf(id).catch(() => [])
+      const own = keys.filter((key) => now.includes(key))
       try {
         await markDeleted(journal.op, false)
       } catch {
@@ -1088,7 +1102,7 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
         setMessage(`Slack deleted ${name}, but Möbius couldn’t record it. Press It’s deleted to clean up here.`)
         return
       }
-      await cleanUp(journal)
+      await cleanUp(journal, own)
     } catch (err) {
       if (!wanted(attempt)) return
       if (err?.kind === 'stale-config') { await renewThenDelete(err.message, attempt); return }
@@ -1097,9 +1111,10 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
     }
   }
 
-  async function cleanUp(record) {
+  // own: the app's keys confirmed in the moment Slack deleted it, else none.
+  async function cleanUp(record, own = []) {
     setPhase('cleaning')
-    const outcome = await runCleanup(token, record.op)
+    const outcome = await runCleanup(token, record.op, own)
     if (!live.current) return
     if (outcome.settled) {
       setOwed(null); setPhase('error'); setMessage(new Settled().message)

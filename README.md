@@ -556,11 +556,17 @@ To move to a different Slack app later, swap its tokens into `slack-bot-token`
 and `slack-app-token` in Settings › Keys.
 **Delete Slack app** (Settings, and the setup cards) deletes the app through
 `apps.manifest.delete`, then gives up the keys holding its tokens
-(`POST /api/keys/<key>/give-up`): the Add to Slack sign-in recorded for that
-app in `bot-key.json`, and, when the bridge's status says its socket is that
-app's (`bot.app`), `slack-app-token` and the bot key it uses, and always
-`slack-config-token` too (Slack expires it after 12 hours anyway; Create new
-app asks for a fresh one when pressed). Möbius deletes
+(`POST /api/keys/<key>/give-up`): always `slack-config-token` (Slack expires
+it after 12 hours anyway; Create new app asks for a fresh one when pressed),
+and the app's own keys only in the moment Slack confirms the delete, when they
+are still the ones read before asking it: the Add to Slack sign-in recorded for
+that app in `bot-key.json`, and, when the bridge's status confirms its socket
+and bot key are that app's (`bot.app` with `bot.verified`), `slack-app-token`
+and the bot key it uses. Key names are reused by the next app and Möbius can't
+tell an app whether a key still holds the value it saw, so a delete settled
+later (after a lost answer, Slack not finding the app, or Finish cleanup)
+gives up only the configuration token and names the app's other keys, to
+delete in Settings › Keys if they still hold its tokens. Möbius deletes
 each key unless another app, your agents or a site you allowed still use it;
 then only Slack Bridge stops using it. On a Möbius without give-up, the message
 after deleting names the keys to delete in Settings › Keys instead.
@@ -571,8 +577,7 @@ hello before choosing the bot key, so a deleted or replaced app is noticed.
 The job also asks Slack which app the bot key belongs to (`bots.info`), since
 `auth.test` only proves the key works. If that isn't the socket's app, the run
 stops and says so instead of answering anyone, and the status publishes
-`bot.app` (with `bot.verified`) only once the two match. Delete gives up
-`slack-app-token` and the bot key only for an app confirmed that way.
+`bot.app` (with `bot.verified`) only once the two match.
 Every delete also clears the team. The window first writes `team-reset.json`
 (`{"at": ms}`): from then until the job marks it `done_at`, the job sends no
 Slack message on and Integrations turns nothing on. Grants and resets are
