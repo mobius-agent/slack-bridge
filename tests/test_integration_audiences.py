@@ -40,7 +40,7 @@ def serve(api, audiences):
 
 
 def test_an_integration_nobody_chose_people_for_is_for_everyone_with_full_access():
-  assert core.withheld_integrations({}, "UANA") == ()
+  assert core.withheld_integrations(core.NEVER_SAVED, "UANA") == ()
   assert core.withheld_integrations({"audiences": {"google/gmail": {"who": "full"}}}, "UANA") == ()
 
 
@@ -99,7 +99,7 @@ def test_keeping_gmail_from_someone_moves_their_thread_to_a_new_chat(tmp_path):
   api, b = make(tmp_path)
   b.bot_user = BOT
   api.access = {"allowed": [ANA], "blocked": []}
-  serve(api, {})
+  serve(api, None)  # never chosen
 
   async def flow():
     await b.on_event(ev(type="app_mention", user="UANA", text=f"<@{BOT}> read my mail", ts="3.0", channel="CDEV"))
@@ -190,14 +190,37 @@ def test_a_saved_rule_without_a_known_who_keeps_the_integration_from_everyone():
 
 
 def test_a_file_without_an_audiences_table_keeps_every_integration_from_everyone():
-  for saved in ({"updated_at": 1}, {"audiences": []}, {"audiences": None}, ["google/gmail"]):
+  for saved in ({}, {"updated_at": 1}, {"audiences": []}, {"audiences": None}, ["google/gmail"]):
     assert core.withheld_integrations(saved, "UANA") == ("google/calendar", "google/gmail")
 
 
 def test_only_a_rule_never_written_is_for_everyone():
   assert core.withheld_integrations({"audiences": {}, "updated_at": 1}, "UANA") == ()
-  assert core.audience_rule({}, "google/gmail") == "full"
+  assert core.audience_rule(core.NEVER_SAVED, "google/gmail") == "full"
   assert core.audience_rule({"audiences": {"google/gmail": None}}, "google/gmail") == core.INVALID_AUDIENCE
+
+
+def test_a_saved_empty_file_is_not_the_same_as_no_file():
+  assert core.withheld_integrations({}, "UANA") == ("google/calendar", "google/gmail")
+
+
+def test_the_job_reads_no_file_as_everyone_and_a_saved_empty_one_as_nobody(tmp_path):
+  for saved, scope in ((None, "slack:T1:DANA:2.0"), ({}, "slack:T1:DANA:2.0:without-calendar+gmail")):
+    where = tmp_path / ("absent" if saved is None else "empty")
+    where.mkdir()
+    api, b = make(where)
+    b.bot_user = BOT
+    api.access = {"allowed": [ANA], "blocked": []}
+    serve(api, saved)
+
+    async def flow():
+      await b.on_event(ev(type="message", channel_type="im", user="UANA", text="hi", ts="2.0", channel="DANA"))
+      api.answer("chat-1", "Hello.")
+      await settle(b)
+
+    asyncio.run(flow())
+    [start] = starts(api)
+    assert start["scope"] == scope
 
 
 def test_an_audience_changed_while_the_message_waited_sends_it_under_the_new_one(tmp_path):
@@ -227,3 +250,77 @@ def test_an_audience_changed_while_the_message_waited_sends_it_under_the_new_one
   assert start["scope"] == "slack:T1:DANA:2.0:without-gmail"
   assert start["agent_access"] == {"connections": ["google/calendar"]}
   assert "slack:T1:DANA:2.0" not in b.state.threads
+
+
+def reset_note(api, note):
+  """Answer team-reset.json with ``note`` (a deleted Slack app's reset)."""
+  plain = api.request
+
+  def request(method, path, body=None, **kw):
+    if method == "GET" and path.endswith("/team-reset.json"):
+      return 200, {}, json.dumps(note).encode()
+    return plain(method, path, body, **kw)
+
+  api.request = request
+
+
+def test_nothing_is_sent_while_a_deleted_apps_reset_is_under_way(tmp_path):
+  api, b = make(tmp_path)
+  b.bot_user = BOT
+  api.access = {"allowed": [ANA], "blocked": []}
+  serve(api, None)
+  reset_note(api, {"at": 1000})  # the window has started clearing; the job hasn't finished
+
+  async def flow():
+    await b.on_event(ev(type="message", channel_type="im", user="UANA", text="mail Ben", ts="2.0", channel="DANA"))
+
+  asyncio.run(flow())
+  assert starts(api) == []
+  assert b.state.data["activity"][0]["outcome"] == "refused"
+
+
+def test_a_finished_reset_lets_messages_through_again(tmp_path):
+  api, b = make(tmp_path)
+  b.bot_user = BOT
+  api.access = {"allowed": [ANA], "blocked": []}
+  serve(api, None)
+  reset_note(api, {"at": 1000, "cleared": True, "done_at": 2000})
+
+  async def flow():
+    await b.on_event(ev(type="message", channel_type="im", user="UANA", text="hi", ts="2.0", channel="DANA"))
+    api.answer("chat-1", "Hello.")
+    await settle(b)
+
+  asyncio.run(flow())
+  assert len(starts(api)) == 1
+
+
+def test_access_and_audience_changing_together_while_a_message_waited_is_decided_again(tmp_path):
+  api, b = make(tmp_path)
+  b.bot_user = BOT
+  serve(api, GMAIL_FOR_BEN)
+  plain = api.request
+  reads = []
+
+  def request(method, path, body=None, **kw):
+    if method == "GET" and path.endswith("/access.json"):
+      reads.append(path)
+      # Ana was Full when her message arrived; the Team list was cleared
+      # (and the audience with it) before the turn was sent.
+      team = {"allowed": [ANA], "blocked": []} if len(reads) == 1 else {"allowed": [], "blocked": []}
+      api.mobius.append((method, path, body))
+      return 200, {}, json.dumps(team).encode()
+    if method == "GET" and path.endswith("/" + core.INTEGRATIONS_FILE) and len(reads) > 1:
+      api.mobius.append((method, path, body))
+      return 200, {}, json.dumps({"audiences": {}, "updated_at": 1}).encode()
+    return plain(method, path, body, **kw)
+
+  api.request = request
+
+  async def flow():
+    await b.on_event(ev(type="message", channel_type="im", user="UANA", text="mail Ben", ts="2.0", channel="DANA"))
+    await asyncio.sleep(0.05)
+
+  asyncio.run(flow())
+  # Never moved to an unrestricted Full chat: she is decided again as she is now.
+  assert not [s for s in starts(api) if "agent_access" not in s]

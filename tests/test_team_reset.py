@@ -52,7 +52,7 @@ def state_with_team(tmp_path):
 
 def test_a_new_reset_forgets_the_team_and_turns_off_allowed_connections(tmp_path):
   state = state_with_team(tmp_path)
-  api = FakeApi({"at": 1000}, [
+  api = FakeApi({"at": 1000, "cleared": True}, [
     {"connection": "google/gmail", "allowed": True},
     {"connection": "google/calendar", "allowed": False},
   ])
@@ -72,10 +72,17 @@ def test_a_new_reset_forgets_the_team_and_turns_off_allowed_connections(tmp_path
 def test_a_reset_already_handled_is_only_marked_done(tmp_path):
   state = state_with_team(tmp_path)
   state.data["team_reset_at"] = 1000
-  api = FakeApi({"at": 1000}, [{"connection": "google/gmail", "allowed": True}])
+  api = FakeApi({"at": 1000, "cleared": True}, [{"connection": "google/gmail", "allowed": True}])
   bridge.reset_team(api, state)
   assert state.data["members"]
   assert [c[:2] for c in api.calls] == [("PUT", RESET_PATH)]
+
+
+def test_a_reset_the_window_is_still_clearing_waits(tmp_path):
+  state = state_with_team(tmp_path)
+  api = FakeApi({"at": 1000}, [{"connection": "google/gmail", "allowed": True}])
+  bridge.reset_team(api, state)
+  assert state.data["members"] and not api.calls
 
 
 def test_a_reset_marked_done_changes_nothing(tmp_path):
@@ -94,7 +101,7 @@ def test_no_reset_note_changes_nothing(tmp_path):
 
 def test_a_failed_turn_off_is_tried_again_next_run(tmp_path):
   state = state_with_team(tmp_path)
-  api = FakeApi({"at": 1000}, [{"connection": "google/gmail", "allowed": True}], fail_delete=True)
+  api = FakeApi({"at": 1000, "cleared": True}, [{"connection": "google/gmail", "allowed": True}], fail_delete=True)
   bridge.reset_team(api, state)
   assert state.data["members"] == {}
   assert "team_reset_at" not in state.data

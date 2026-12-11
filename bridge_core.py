@@ -423,10 +423,11 @@ def start_access(level: str, slug: str = DEFAULT_SLUG, withheld=()) -> dict:
 
 # Who may use each integration: integrations.json, written only by the
 # window's Integrations page, {"audiences": {"google/gmail": {"who":
-# "chosen", "people": [{"id", "name"}]}}}. An integration with no entry is for
-# everyone with full access, as is one saved as "who": "full"; "chosen" keeps it
-# to the people named. A saved rule the job can't interpret (a file without an
-# "audiences" table, an entry without a known "who", a "chosen" entry whose
+# "chosen", "people": [{"id", "name"}]}}}. With no file at all (NEVER_SAVED),
+# or no entry in a saved table, an integration is for everyone with full
+# access, as is one saved as "who": "full"; "chosen" keeps it to the people
+# named. A saved file the job can't interpret (any file without an "audiences"
+# table, {} included, an entry without a known "who", a "chosen" entry whose
 # people aren't a list of {"id"}) keeps it from everyone: only a rule that was
 # never written opens it. Integrations.jsx audienceOf reads it the same way.
 # Limited chats never get one: Möbius gives a confined chat none of the
@@ -436,16 +437,17 @@ INTEGRATIONS_FILE = "integrations.json"
 OPTIONAL_CONNECTIONS = ("google/calendar", "google/gmail")
 INTEGRATION_NAMES = {"google/calendar": "Google Meet meetings", "google/gmail": "Gmail"}
 INVALID_AUDIENCE = "invalid"
+NEVER_SAVED = type("NeverSaved", (), {"__repr__": lambda self: "NEVER_SAVED"})()  # no integrations.json
 
 
 def audience_rule(audiences, name: str):
   """One integration's saved rule: "full", a frozenset of the chosen people's
-  ids, or INVALID_AUDIENCE. ``audiences`` is the file as read: {} when it
-  doesn't exist (never configured)."""
+  ids, or INVALID_AUDIENCE. ``audiences`` is the file as read, or NEVER_SAVED
+  when there is no file (never configured)."""
+  if audiences is NEVER_SAVED:
+    return "full"
   if not isinstance(audiences, dict):
     return INVALID_AUDIENCE
-  if not audiences:
-    return "full"
   table = audiences.get("audiences")
   if not isinstance(table, dict):
     return INVALID_AUDIENCE
