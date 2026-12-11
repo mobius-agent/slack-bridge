@@ -693,15 +693,16 @@ const IN_FLIGHT = "Slack is still answering this delete in another window, so no
 // done (Slack refused, or the owner said the app is still there). replaces:
 // the earlier attempts for the same app it took over. So a Slack answer that
 // arrives late can tell a dismissed attempt from one already cleaned up.
-const HISTORY_KEEP = 20
+const HISTORY_KEEP = 50
 function closed(j, outcome) {
   const entry = { op: j.op, appId: j.appId, outcome, replaces: j.replaces || [] }
   return { history: [...(j.history || []), entry].slice(-HISTORY_KEEP) }
 }
 
-// Whether a cleanup already finished for this operation, or for an attempt
-// that took it over.
-const cleanedFor = (history, op) => (history || []).some((h) => h.outcome === 'cleaned' && (h.op === op || (h.replaces || []).includes(op)))
+// Whether a cleanup already finished for this Slack app. A deleted Slack app
+// never comes back, so one finished cleanup settles every attempt to delete
+// it, however the attempts replaced or closed each other.
+const cleanedFor = (history, appId) => (history || []).some((h) => h.outcome === 'cleaned' && h.appId === appId)
 
 // change(journal) answers the journal to write (closed(...) to close it), or throws.
 async function transition(op, change) {
@@ -750,9 +751,9 @@ export async function markDeleted(op, gone, sender = '') {
 // Slack confirmed the delete. If the operation was closed or replaced in the
 // meantime (a hold that ran out), the success still records the cleanup it
 // owes: over an attempt the owner dismissed, or over another attempt for the
-// same app. A cleanup that already finished for it (the owner settled it, or
-// an attempt that took it over did) is never run again: the answer is
-// consumed, phase 'settled'. Only another app's open delete stops it, and the
+// same app. Once a cleanup finished for this Slack app (or one is owed for it
+// already), whichever attempt it came from, it is never run again: the answer
+// is consumed, phase 'settled'. Only another app's open delete stops it, and the
 // caller says so.
 async function recordDeleted(journal, sender) {
   try {
@@ -762,7 +763,8 @@ async function recordDeleted(journal, sender) {
   }
   const { value, version } = await readCurrent(CLEANUP_FILE)
   const history = value?.history || []
-  if (cleanedFor(history, journal.op) || (value?.op && (value.replaces || []).includes(journal.op) && value.phase === 'deleted')) {
+  // A cleanup finished for this app, or one is already owed or running for it.
+  if (cleanedFor(history, journal.appId) || (value?.op && value.appId === journal.appId && value.phase === 'deleted')) {
     return { ...journal, phase: 'settled' }
   }
   if (value?.op && !(value.appId === journal.appId && (ASKING.includes(value.phase) || value.op === journal.op))) {
@@ -773,6 +775,12 @@ async function recordDeleted(journal, sender) {
   const next = { ...journal, phase: 'deleted', gone: false, sending: null, done: [], plan: undefined, replaces, history }
   await writeOver(CLEANUP_FILE, version, next)
   return next
+}
+
+// Whether this window still holds the operation it asked Slack about.
+async function stillHeld(op, sender) {
+  const { value } = await readCurrent(CLEANUP_FILE).catch(() => ({ value: null }))
+  return value?.op === op && value.phase === 'asked' && value.sending?.id === sender && Date.now() - value.sending.at < SEND_MS
 }
 
 // Slack couldn't find the app: wait for the owner.
@@ -1267,6 +1275,20 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
         throw err
       }
       intent.current = null // deleted in Slack: from here on the cleanup is owed
+      // The app's own keys go only while this window still holds the
+      // operation it asked Slack about (asked, its sending hold): no other
+      // window can record, settle or clean it up meanwhile. Keys still read
+      // as before asking Slack (and still shown as this app's) are given up,
+      // before the delete is recorded. An answer that finds the operation
+      // closed, replaced or no longer held gives up none: they are named
+      // for the owner instead.
+      let own = []
+      let ownGiven = null
+      if (await stillHeld(journal.op, sender)) {
+        const now = await ownKeysOf(id).catch(() => [])
+        own = keys.filter((key) => now.includes(key))
+        ownGiven = own.length ? await giveUpTokens(token, own) : null
+      }
       let recorded
       try {
         recorded = await recordDeleted(journal, sender)
@@ -1280,15 +1302,9 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
         // The cleanup for this delete already finished: Slack's answer is
         // consumed, and its keys stay as that cleanup left them.
         setOwed(null); setPhase('done')
-        setMessage(`Slack confirmed deleting ${name}; Möbius had already cleaned up after it, so nothing changed here.`)
+        setMessage(`Slack confirmed deleting ${name}; Möbius had already cleaned up after it, so nothing changed here. ${ownGiven ? tokenWords(ownGiven) : ''}`.trim())
         return
       }
-      // This answer is the one recording the delete. The app's own keys still
-      // read as before asking Slack (and still shown as this app's) go now,
-      // before the cleanup steps (which can wait on a grant).
-      const now = await ownKeysOf(id).catch(() => [])
-      const own = keys.filter((key) => now.includes(key))
-      const ownGiven = own.length ? await giveUpTokens(token, own) : null
       await cleanUp(recorded, own, ownGiven)
     } catch (err) {
       if (!wanted(attempt)) return

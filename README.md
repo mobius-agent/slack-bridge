@@ -558,8 +558,9 @@ and `slack-app-token` in Settings › Keys.
 `apps.manifest.delete`, then gives up the keys holding its tokens
 (`POST /api/keys/<key>/give-up`): always `slack-config-token` (Slack expires
 it after 12 hours anyway; Create new app asks for a fresh one when pressed),
-and the app's own keys right when Slack confirms the delete, before any
-cleanup step, when they are still the ones read before asking it: the Add to Slack sign-in recorded for
+and the app's own keys right when Slack confirms the delete, while the window
+that asked still holds the operation (so no other window can record or clean
+it up first), when they are still the ones read before asking it: the Add to Slack sign-in recorded for
 that app in `bot-key.json`, and, when the bridge's status confirms its socket
 and bot key are that app's (`bot.app` with `bot.verified`), `slack-app-token`
 and the bot key it uses. Key names are reused by the next app and Möbius can't
@@ -612,8 +613,9 @@ Slack it holds the operation (`sending`, up to 330 seconds, past the vault's
 meanwhile. Closing an operation leaves its outcome in the file's history
 (`cleaned`, or `kept` when nothing was done), so a success that still arrives
 after the operation was closed or replaced records the cleanup it owes only
-when no cleanup has finished for it (or for an attempt that took it over):
-one already cleaned up is consumed and nothing is run again. Otherwise the owner says
+when no cleanup has finished, or is owed, for that Slack app: a deleted Slack
+app never comes back, so one finished cleanup settles every attempt to delete
+it, and a later answer is consumed with nothing run again. Otherwise the owner says
 whether the app is gone (**It's deleted: clean up here**, or **It's still
 there**), right away or when the app next opens. The cleanup is claimed by one
 runner at a time. Each step's writes are planned first and saved in the
