@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Lock, Members } from '@openai/apps-sdk-ui/components/Icon'
-import { CLEANUP_FILE, TEAM_RESET_FILE } from './SlackApp.jsx'
+import { CLEANUP_FILE, orderedGrant, ResetPending, resetPending, TEAM_RESET_FILE } from './SlackApp.jsx'
 
 // Gmail and Google Meet are optional: mobius.json lists them in
 // agent.optional_connections, so Möbius asks for neither when the app is
@@ -169,12 +169,17 @@ function writePending(connection) {
     .catch(() => { /* the walk-through still works while the page stays open */ })
 }
 
-// Whether a Slack app's delete is still under way here; unreadable counts as yes.
+// Whether a Slack app's delete is still under way here, read from the server
+// (never a cached copy); unreadable counts as yes. For what the page shows:
+// orderedGrant is what keeps a grant and a reset apart.
 async function deleteUnderWay() {
   const store = window.mobius.storage
   try {
-    const [journal, reset] = await Promise.all([store.get(CLEANUP_FILE), store.get(TEAM_RESET_FILE)])
-    return !!journal?.appId || (!!reset?.at && !reset.done_at)
+    const read = (path) => (typeof store.getWithVersion === 'function'
+      ? store.getWithVersion(path, 'json').then((r) => { if (r.offline) throw new Error('offline'); return r.value })
+      : store.get(path))
+    const [journal, reset] = await Promise.all([read(CLEANUP_FILE), read(TEAM_RESET_FILE)])
+    return !!journal?.op || resetPending(reset)
   } catch {
     return true
   }
@@ -257,14 +262,22 @@ export function useIntegrations(token, appId) {
     const body = { connection }
     const confirmed = await window.mobius.ownerGrant.request('connection', {}, body)
     if (!confirmed) return
-    // The sheet may have been open while a delete began: check again, after it.
-    if (await deleteUnderWay()) {
-      setResetting(true)
-      throw new Error('Slack Bridge is still turning integrations off after your Slack app was deleted, so nothing was turned on. Try again in a minute.')
+    // The sheet may have been open while a delete began. The grant is saved in
+    // order with resets (orderedGrant): refused during one, and one saved
+    // before a reset is withdrawn by it.
+    try {
+      await orderedGrant(async () => {
+        const res = await api(token, `/api/apps/${appId}/connections`, { method: 'POST', body: JSON.stringify(body) })
+        if (!res.ok) throw new Error(await reason(res))
+        setState(await res.json())
+      }, async () => {
+        const res = await api(token, `/api/apps/${appId}/connections`, { method: 'DELETE', body: JSON.stringify(body) })
+        if (res.ok) setState(await res.json())
+      })
+    } catch (err) {
+      if (err instanceof ResetPending) setResetting(true)
+      throw err
     }
-    const res = await api(token, `/api/apps/${appId}/connections`, { method: 'POST', body: JSON.stringify(body) })
-    if (!res.ok) throw new Error(await reason(res))
-    setState(await res.json())
   }, [token, appId])
 
   const run = useCallback(async (connection, work) => {

@@ -469,6 +469,28 @@ export async function forgetApp(appId, name, note = true, at = Date.now()) {
   await Promise.all(writes)
 }
 
+// A file and its version as the server has it now (getWithVersion, never a
+// cached copy), for writes that must not cross another's: { value, version }.
+// version is undefined when there is no file. Rejects when it can't tell.
+async function readCurrent(path) {
+  const store = window.mobius.storage
+  if (typeof store.getWithVersion !== 'function') throw new Error('This Möbius can’t check saves. Update Möbius.')
+  const read = await store.getWithVersion(path, 'json')
+  if (read.offline) throw new Error('Möbius can’t be reached.')
+  if (read.value != null && !read.version) throw new Error(`${path} has no version to check`)
+  return { value: read.value ?? null, version: read.version }
+}
+
+// Write over exactly the version read (create-only when there was no file):
+// a conflict rejects with code 'conflict', as durableWrite does.
+async function writeOver(path, version, value) {
+  const store = window.mobius.storage
+  const done = await store.durableWrite(path, value, version ? { ifMatch: version } : { ifNoneMatch: true })
+  if (done?.durability !== 'synced') throw new Error(`${path} wasn’t saved`)
+}
+
+const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
+
 // Every delete also clears the team and integrations, as the owner chose: the
 // Team page's access decisions and who may use each integration (files only
 // the window writes), and TEAM_RESET_FILE tells the bridge job to forget the
@@ -476,11 +498,83 @@ export async function forgetApp(appId, name, note = true, at = Date.now()) {
 // Calendar for the app (bridge.py reset_team). The file is written first:
 // from then until the job marks it done_at, the job sends no Slack message on
 // (bridge.py reset_pending), so neither cleared file decides alone, and
-// Integrations offers no Turn on. "cleared" tells the job the window's side
+// Integrations turns nothing on. "cleared" tells the job the window's side
 // is saved, so it starts its own.
-export const TEAM_RESET_FILE = 'team-reset.json' // { at, cleared?, done_at? }
+//
+// Grants and resets are ordered through this one file. A grant holds it
+// ({ grant: { id, at } }, orderedGrant) while it is saved, and is refused while
+// a reset is pending; a reset starts only when no grant holds it. Both writes
+// are conditional on the version read, so whichever comes second sees the
+// first: a grant saved before a reset is one the reset withdraws, and a grant
+// is never saved during one.
+export const TEAM_RESET_FILE = 'team-reset.json' // { at, cleared?, done_at?, grant? }
+const GRANT_HOLD_MS = 60 * 1000
+export const resetPending = (reset) => !!reset?.at && !reset.done_at
+
+export class ResetPending extends Error {
+  constructor() { super('Slack Bridge is still turning integrations off after your Slack app was deleted, so nothing was turned on. Try again in a minute.') }
+}
+
+// Saves one grant (save) in order with resets. undo withdraws it again if it
+// landed after a reset began anyway (its hold ran out while the save waited).
+export async function orderedGrant(save, undo) {
+  const id = newId()
+  let held = null
+  for (let tries = 0; tries < 5 && !held; tries++) {
+    const { value: reset, version } = await readCurrent(TEAM_RESET_FILE)
+    if (resetPending(reset)) throw new ResetPending()
+    const next = { ...(reset || {}), grant: { id, at: Date.now() } }
+    try {
+      await writeOver(TEAM_RESET_FILE, version, next)
+      held = next.grant
+    } catch (err) {
+      if (err?.code !== 'conflict') throw err
+    }
+  }
+  if (!held) throw new Error('Couldn’t save that in order with your Slack app settings. Try again.')
+  try {
+    await save()
+  } finally {
+    for (let tries = 0; tries < 5; tries++) {
+      const now = await readCurrent(TEAM_RESET_FILE).catch(() => null)
+      if (!now) break
+      if (now.value?.grant?.id !== id) {
+        // A reset began after the hold ran out: this grant must not outlive it.
+        if (resetPending(now.value) && now.value.at >= held.at) await undo().catch(() => {})
+        break
+      }
+      const { grant: _mine, ...rest } = now.value
+      try {
+        await writeOver(TEAM_RESET_FILE, now.version, Object.keys(rest).length ? rest : null)
+        break
+      } catch (err) {
+        if (err?.code !== 'conflict') break
+      }
+    }
+  }
+}
+
+// Writes the reset note once no grant holds the file (waiting out a hold).
+async function startReset(at) {
+  const until = Date.now() + GRANT_HOLD_MS + 10000
+  for (;;) {
+    const { value: reset, version } = await readCurrent(TEAM_RESET_FILE)
+    if (reset?.grant && Date.now() - reset.grant.at < GRANT_HOLD_MS) {
+      if (Date.now() > until) throw new Error('An integration is still being turned on')
+      await pause(1000)
+      continue
+    }
+    try {
+      await writeOver(TEAM_RESET_FILE, version, { at })
+      return
+    } catch (err) {
+      if (err?.code !== 'conflict') throw err
+    }
+  }
+}
+
 async function forgetTeam(at) {
-  await saveSynced(TEAM_RESET_FILE, { at })
+  await startReset(at)
   await Promise.all([
     saveSynced('access.json', { allowed: [], blocked: [], updated_at: at }),
     saveSynced('integrations.json', { audiences: {}, updated_at: at }),
@@ -488,98 +582,217 @@ async function forgetTeam(at) {
   await saveSynced(TEAM_RESET_FILE, { at, cleared: true })
 }
 
-// A delete's journal, saved before Slack is asked to delete the app and kept
-// until all Möbius owes is saved, so closing the window at any point loses
-// nothing: { appId, name, at, note, gone, tokens, phase, done: ['team', 'forget'] }.
-// phase 'deleting': Slack was asked and its answer may be lost, so the owner
-// says whether the app is gone; 'deleted': the cleanup is owed and runs.
+// One delete, as one durable operation in CLEANUP_FILE, from just before
+// Slack is asked until all Möbius owes is saved:
+//   { op, appId, name, at, note, gone, tokens, phase, done, runner? }
+// phase 'asked': Slack was asked and its answer is unknown (lost, or not yet
+// back); 'unsure': Slack couldn't find the app. Both wait for the owner to
+// say whether the app is gone. 'deleted': the cleanup is owed; a runner
+// claims it ({ id, at }) and records each step. No file (or null): settled.
+// Every change re-reads the file from the server and writes over exactly that
+// version, and only for its own op in the phase it expects: an action from a
+// stale screen, or for an operation already settled or replaced, changes
+// nothing and the screen shows what is there now.
 export const CLEANUP_FILE = 'delete-cleanup.json'
 const CLEANUP_STEPS = ['team', 'forget']
-let cleaning = null // one run at a time: the window and Settings can both resume it
+const RUNNER_MS = 2 * 60 * 1000
+export const ASKING = ['asked', 'unsure']
 
-// Answers { finished, record, given }: finished once clearing the team,
-// forgetting the app and closing the journal are all saved. The tokens are
-// given up on each run that still has them; one Möbius can't remove is
-// named, not owed.
-export function runCleanup(token, record) {
+export class Settled extends Error {
+  constructor() { super('That delete was already settled or replaced, so nothing changed. This shows it as it is now.') }
+}
+
+// change(journal) answers the journal to write (null to close it), or throws.
+async function transition(op, change) {
+  for (let tries = 0; tries < 3; tries++) {
+    const { value, version } = await readCurrent(CLEANUP_FILE)
+    const next = change(value?.op === op ? value : null)
+    try {
+      await writeOver(CLEANUP_FILE, version, next)
+      return next
+    } catch (err) {
+      if (err?.code !== 'conflict') throw err
+    }
+  }
+  throw new Settled()
+}
+
+// The journal now, or null: for screens to show what is there.
+export async function currentDelete() {
+  const { value } = await readCurrent(CLEANUP_FILE)
+  return value?.op ? value : null
+}
+
+// A new delete's journal, saved before Slack is asked. It replaces only an
+// earlier attempt still waiting for the owner about the same app; a cleanup
+// still owed, or another app's, must be finished first.
+async function openDelete(record) {
+  const { value, version } = await readCurrent(CLEANUP_FILE)
+  if (value?.op && !(ASKING.includes(value.phase) && value.appId === record.appId)) {
+    throw new Error('An earlier delete isn’t finished yet. Finish it first; Settings shows it.')
+  }
+  await writeOver(CLEANUP_FILE, version, record)
+}
+
+// The owner says the app is gone (or Slack deleted it): the cleanup is owed.
+export async function markDeleted(op, gone) {
+  return transition(op, (j) => {
+    if (!j || !(j.phase === 'asked' || (gone && j.phase === 'unsure'))) throw new Settled()
+    return { ...j, phase: 'deleted', gone: !!gone }
+  })
+}
+
+// Slack couldn't find the app: wait for the owner.
+async function markUnsure(op) {
+  return transition(op, (j) => {
+    if (!j || j.phase !== 'asked') throw new Settled()
+    return { ...j, phase: 'unsure' }
+  })
+}
+
+// Closes a delete still waiting for the owner: Slack refused it outright, or
+// the owner says the app is still there. Nothing in Möbius changed.
+export async function closeAsking(op) {
+  return transition(op, (j) => {
+    if (!j || !ASKING.includes(j.phase)) throw new Settled()
+    return null
+  })
+}
+
+let cleaning = null // one run at a time in this frame; other frames meet the runner claim
+
+// Runs the cleanup a delete owes (phase 'deleted'), only while its runner
+// claim is this run's. Answers { finished, settled, record, given }: finished
+// once clearing the team, forgetting the app and closing the journal are all
+// saved; settled when the operation was already finished, replaced or is
+// being run elsewhere (then nothing was changed). The tokens are given up on
+// the run that finishes the steps; one Möbius can't remove is named, not owed.
+export function runCleanup(token, op) {
   if (cleaning) return cleaning
   cleaning = (async () => {
-    const done = new Set(record.done || [])
-    const work = {
-      team: () => forgetTeam(record.at),
-      forget: () => forgetApp(record.appId, record.name, record.note, record.at),
+    const none = { removed: [], kept: [], failed: [] }
+    const id = newId()
+    const claim = (j, extra = {}) => {
+      if (!j || j.phase !== 'deleted') throw new Settled()
+      if (j.runner && j.runner.id !== id && Date.now() - j.runner.at < RUNNER_MS) throw new Settled()
+      return { ...j, ...extra, runner: { id, at: Date.now() } }
     }
-    let journal = { ...record, phase: 'deleted', done: [...done] }
-    let saved = await saveSynced(CLEANUP_FILE, journal).then(() => true, () => false)
+    let journal
+    try {
+      journal = await transition(op, (j) => claim(j))
+    } catch (err) {
+      return { finished: false, settled: err instanceof Settled, record: null, given: none }
+    }
+    const done = new Set(journal.done || [])
+    const work = {
+      team: () => forgetTeam(journal.at),
+      forget: () => forgetApp(journal.appId, journal.name, journal.note, journal.at),
+    }
+    let stuck = false
     for (const step of CLEANUP_STEPS) {
-      if (!saved) break
       if (done.has(step)) continue
       try {
         await work[step]()
-      } catch {
-        break // owed: the journal says what is left
+        done.add(step)
+        journal = await transition(op, (j) => claim(j, { done: [...done] }))
+      } catch (err) {
+        if (err instanceof Settled) return { finished: false, settled: true, record: null, given: none }
+        stuck = true
+        break
       }
-      done.add(step)
-      journal = { ...journal, done: [...done] }
-      saved = await saveSynced(CLEANUP_FILE, journal).then(() => true, () => false)
     }
-    const given = record.tokens?.length ? await giveUpTokens(token, record.tokens) : { removed: [], kept: [], failed: [] }
-    const stepsDone = saved && CLEANUP_STEPS.every((step) => done.has(step))
-    const finished = stepsDone && await saveSynced(CLEANUP_FILE, null).then(() => true, () => false)
-    return { finished, record: { ...journal, tokens: [] }, given }
+    const given = !stuck && journal.tokens?.length ? await giveUpTokens(token, journal.tokens) : none
+    let finished = false
+    if (!stuck) {
+      try {
+        await transition(op, (j) => { claim(j); return null })
+        finished = true
+      } catch { /* the journal stays: the next run closes it */ }
+    }
+    return { finished, settled: false, record: journal, given }
   })().finally(() => { cleaning = null })
   return cleaning
 }
 
 const CLEANUP_OWED = 'Some of the cleanup in Möbius didn’t save, so your Team list or Integrations may still show the deleted app’s choices. Press Finish cleanup to try again; Slack isn’t asked again.'
+const ASK_WORDS = (name) => `Slack may or may not have deleted ${name}: its answer didn’t arrive. Check on Slack’s apps page, then say which it is. Nothing in Möbius changes until you do.`
 
-// A delete's journal found when the app opens: a cleanup owed runs once;
-// a delete whose Slack answer was lost waits for the owner to say. Answers
-// { record, phase: working | owed | asking | done, message, retry, gone, keep }, or null.
+// The delete operation found when the app opens: a cleanup owed runs once; a
+// delete waiting for the owner asks. Every action re-checks the operation on
+// the server first. Answers { record, phase: working | owed | asking | done,
+// message, retry, gone, keep }, or null.
 export function useOwedCleanup(token) {
   const [owed, setOwed] = useState(null)
-  const finish = useCallback(async (record) => {
-    setOwed({ record, phase: 'working', message: '' })
-    const outcome = await runCleanup(token, record)
-    const name = record.name || 'the Slack app'
-    setOwed(outcome.finished
-      ? { record: outcome.record, phase: 'done', message: `Finished cleaning up after deleting ${name}. ${tokenWords(outcome.given)}`.trim() }
-      : { record: outcome.record, phase: 'owed', message: `${CLEANUP_OWED} ${tokenWords(outcome.given)}`.trim() })
-  }, [token])
+  const show = useCallback((record, message = '') => {
+    if (!record) setOwed((now) => now && { ...now, phase: 'done', message })
+    else if (ASKING.includes(record.phase)) setOwed({ record, phase: 'asking', message })
+    else setOwed({ record, phase: 'owed', message: message || CLEANUP_OWED })
+  }, [])
+  // After an action that found the operation changed: show it as it is now.
+  const refresh = useCallback(async (message) => {
+    const record = await currentDelete().catch(() => null)
+    show(record, message)
+  }, [show])
+  const finish = useCallback(async (op) => {
+    setOwed((now) => now && { ...now, phase: 'working', message: '' })
+    const outcome = await runCleanup(token, op)
+    if (outcome.settled) { await refresh(new Settled().message); return }
+    const name = outcome.record?.name || 'the Slack app'
+    if (outcome.finished) {
+      setOwed({ record: outcome.record, phase: 'done', message: `Finished cleaning up after deleting ${name}. ${tokenWords(outcome.given)}`.trim() })
+    } else {
+      setOwed({ record: outcome.record, phase: 'owed', message: `${CLEANUP_OWED} ${tokenWords(outcome.given)}`.trim() })
+    }
+  }, [token, refresh])
   useEffect(() => {
     if (!token) return
-    window.mobius.storage.get(CLEANUP_FILE).then((record) => {
-      if (!record?.appId) return
-      if (record.phase === 'deleting') setOwed({ record, phase: 'asking', message: '' })
-      else finish(record)
+    currentDelete().then((record) => {
+      if (!record) return
+      if (record.phase === 'deleted') { setOwed({ record, phase: 'working', message: '' }); finish(record.op) }
+      else show(record)
     }).catch(() => {})
-  }, [token, finish])
+  }, [token, finish, show])
+  const gone = useCallback(async () => {
+    try { await markDeleted(owed.record.op, true) } catch (err) {
+      await refresh(err instanceof Settled ? err.message : 'Couldn’t save that. Try again.')
+      return
+    }
+    finish(owed.record.op)
+  }, [owed, finish, refresh])
   const keep = useCallback(async () => {
-    try { await saveSynced(CLEANUP_FILE, null) } catch {
-      setOwed((now) => now && { ...now, message: 'Couldn’t save that. Try again.' })
+    try { await closeAsking(owed.record.op) } catch (err) {
+      await refresh(err instanceof Settled ? err.message : 'Couldn’t save that. Try again.')
       return
     }
     setOwed((now) => now && { ...now, phase: 'done', message: `Kept ${now.record.name || 'the Slack app'}; nothing in Möbius changed.` })
-  }, [])
-  return owed && { ...owed, retry: () => finish(owed.record), gone: () => finish({ ...owed.record, gone: true }), keep }
+  }, [owed, refresh])
+  return owed && { ...owed, retry: () => finish(owed.record.op), gone, keep }
+}
+
+// The question for a delete whose outcome the owner settles.
+function AskingButtons({ onGone, onKeep, small = false }) {
+  return (
+    <div className="sb-actions">
+      <button type="button" className={`sb-btn${small ? ' small' : ''}`} onClick={onGone}>It’s deleted: clean up here</button>
+      <button type="button" className={`sb-btn quiet${small ? ' small' : ''}`} onClick={onKeep}>It’s still there</button>
+    </div>
+  )
 }
 
 function OwedCleanup({ owed }) {
-  const name = owed.record.name || 'the Slack app'
+  const name = owed.record?.name || 'the Slack app'
   if (owed.phase === 'asking') {
     return (
       <section className="sb-card" aria-labelledby="sbd-owed">
         <h2 id="sbd-owed">Delete Slack app</h2>
         <p className="sb-sub" style={{ margin: 0 }}>
-          Deleting {name} didn’t finish here: Slack may or may not have deleted it. Check on{' '}
-          <a href={CONFIG_TOKEN_PAGE} target="_blank" rel="noreferrer">Slack’s apps page</a>, then say which it is.
-          Nothing in Möbius changes until you do.
+          {owed.record.phase === 'unsure'
+            ? `Slack couldn’t find ${name} with your configuration token. It may already be deleted, or the token is from another workspace or was replaced. Nothing in Möbius changed.`
+            : ASK_WORDS(name)}{' '}
+          <a href={CONFIG_TOKEN_PAGE} target="_blank" rel="noreferrer">Slack’s apps page</a>
         </p>
         {owed.message && <p className="sbd-msg bad" role="alert">{owed.message}</p>}
-        <div className="sb-actions">
-          <button type="button" className="sb-btn" onClick={owed.gone}>It’s deleted: clean up here</button>
-          <button type="button" className="sb-btn quiet" onClick={owed.keep}>It’s still there</button>
-        </div>
+        <AskingButtons onGone={owed.gone} onKeep={owed.keep} />
       </section>
     )
   }
@@ -725,6 +938,10 @@ export function DeleteAppCard({ token, status, deleted, signin, botKey, botReady
 // a rotated or revoked one. So that answer changes nothing by itself; the
 // owner says whether the app is gone.
 const NO_SUCH_APP = new Set(['app_not_found', 'invalid_app_id'])
+// A refusal whose outcome is certain: Slack answered (slack, stale-config), or
+// Möbius never sent it (vault, signin). Anything else, a lost or unreadable
+// answer above all, may have deleted the app.
+const DEFINITE = new Set(['slack', 'stale-config', 'vault', 'signin'])
 
 // app: { id, name } when known. Without an id, the bot key (botKey, when
 // botReady) names the app before the confirmation is shown, and that exact
@@ -734,10 +951,10 @@ const NO_SUCH_APP = new Set(['app_not_found', 'invalid_app_id'])
 // setup: an app made here that the bridge never connected with, so deleting
 // it leaves no note for Home and doesn't say the bridge disconnects.
 export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = false, label = 'Delete Slack app', setup = false }) {
-  const [phase, setPhase] = useState('idle') // idle | finding | confirm | deleting | renewing | needs-key | unsure | cleaning | error | done
+  const [phase, setPhase] = useState('idle') // idle | finding | confirm | deleting | renewing | needs-key | asking | cleaning | owed | error | done
   const [message, setMessage] = useState('')
   const [stale, setStale] = useState('') // Slack's words, while the owner declined a fresh token
-  const [owed, setOwed] = useState(null) // the journal, while a step of the cleanup failed or Slack couldn't say
+  const [owed, setOwed] = useState(null) // this delete's operation, while it asks the owner or owes a cleanup
   const [target, setTarget] = useState(null) // { appId, name, viaKey? }: what the open confirmation deletes
   const live = useRef(true)
   const confirmRef = useRef(null)
@@ -834,29 +1051,43 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
       const tokens = await tokensOf(id) // before forgetApp clears the sign-in record
       if (!wanted(attempt)) return
       // Saved before Slack is asked, so a window closed mid-way still knows.
-      journal = { appId: id, name: attempt.name || app?.name || '', at: Date.now(), note: !setup, gone: false, tokens, phase: 'deleting', done: [] }
+      journal = { op: newId(), appId: id, name: attempt.name || app?.name || '', at: Date.now(), note: !setup, gone: false, tokens, phase: 'asked', done: [] }
       try {
-        await saveSynced(CLEANUP_FILE, journal)
-      } catch {
-        setPhase('error'); setMessage('Couldn’t save in Möbius before deleting, so nothing was deleted. Try again.')
+        await openDelete(journal)
+      } catch (err) {
+        setPhase('error'); setMessage(`Nothing was deleted: ${err?.message || 'Möbius couldn’t save before deleting. Try again.'}`)
         return
       }
-      if (!wanted(attempt)) { await saveSynced(CLEANUP_FILE, null).catch(() => {}); return }
+      if (!wanted(attempt)) { await closeAsking(journal.op).catch(() => {}); return }
       try {
         await slackCall(token, CONFIG_KEY, 'apps.manifest.delete', { app_id: id })
       } catch (err) {
+        intent.current = null
         if (err?.kind === 'slack' && NO_SUCH_APP.has(err.code)) {
-          intent.current = null
-          await saveSynced(CLEANUP_FILE, null).catch(() => {})
-          setOwed({ ...journal, gone: true })
-          setPhase('unsure')
-          setMessage(`Slack can’t find ${name} with your configuration token. It may already be deleted (on api.slack.com), or the token is from another workspace or was replaced. Nothing was changed. If it’s gone, press It’s already deleted to clean up here as a delete would.`)
+          await markUnsure(journal.op).catch(() => {})
+          setOwed({ ...journal, phase: 'unsure' })
+          setPhase('asking')
+          setMessage(`Slack can’t find ${name} with your configuration token. It may already be deleted (on api.slack.com), or the token is from another workspace or was replaced. Nothing was changed. Say which it is.`)
           return
         }
-        await saveSynced(CLEANUP_FILE, null).catch(() => {}) // Slack refused: nothing was deleted
+        if (!DEFINITE.has(err?.kind)) {
+          // No answer, or one that can't be read: Slack may have deleted it.
+          setOwed(journal)
+          setPhase('asking')
+          setMessage(ASK_WORDS(name))
+          return
+        }
+        await closeAsking(journal.op).catch(() => {}) // Slack (or Möbius) refused it: nothing was deleted
         throw err
       }
       intent.current = null // deleted in Slack: from here on the cleanup is owed
+      try {
+        await markDeleted(journal.op, false)
+      } catch {
+        setOwed(journal); setPhase('asking')
+        setMessage(`Slack deleted ${name}, but Möbius couldn’t record it. Press It’s deleted to clean up here.`)
+        return
+      }
       await cleanUp(journal)
     } catch (err) {
       if (!wanted(attempt)) return
@@ -867,31 +1098,57 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
   }
 
   async function cleanUp(record) {
-    setPhase('cleaning'); setOwed(null)
-    const outcome = await runCleanup(token, record)
+    setPhase('cleaning')
+    const outcome = await runCleanup(token, record.op)
     if (!live.current) return
-    const deleted = record.gone
+    if (outcome.settled) {
+      setOwed(null); setPhase('error'); setMessage(new Settled().message)
+      return
+    }
+    const deleted = outcome.record?.gone
       ? `Möbius forgot ${name} here, as you said it’s already deleted in Slack.`
       : setup ? `Deleted ${name} from Slack.` : `Deleted ${name} from Slack. The bridge disconnects within a minute.`
     if (!outcome.finished) {
-      setOwed(outcome.record); setPhase('error')
+      setOwed(outcome.record); setPhase('owed')
       setMessage(`${deleted} ${CLEANUP_OWED} ${tokenWords(outcome.given)}`.trim())
       return
     }
-    setPhase('done')
+    setOwed(null); setPhase('done')
     setMessage(`${deleted} ${tokenWords(outcome.given)}`.trim())
-    onDeleted?.(record.appId, record.gone)
+    onDeleted?.(record.appId, outcome.record?.gone)
+  }
+
+  // The owner settles a delete whose outcome Slack didn't make clear.
+  async function settleGone() {
+    try {
+      await markDeleted(owed.op, true)
+    } catch (err) {
+      setOwed(null); setPhase('error')
+      setMessage(err instanceof Settled ? err.message : 'Couldn’t save that. Try again.')
+      return
+    }
+    await cleanUp(owed)
+  }
+
+  async function settleKept() {
+    try {
+      await closeAsking(owed.op)
+    } catch (err) {
+      setOwed(null); setPhase('error')
+      setMessage(err instanceof Settled ? err.message : 'Couldn’t save that. Try again.')
+      return
+    }
+    setOwed(null); setPhase('idle'); setMessage(`Kept ${name}; nothing in Möbius changed.`)
   }
 
   if (!canFind) return null
   const confirming = phase === 'confirm' || phase === 'deleting' || phase === 'renewing'
-  const finishing = !!owed && phase === 'error'
 
   return (
     <>
-      {!confirming && phase !== 'done' && phase !== 'cleaning' && (
+      {!confirming && !['done', 'cleaning', 'asking'].includes(phase) && (
         <div className="sb-actions" style={small ? { marginTop: 0 } : undefined}>
-          {finishing ? (
+          {phase === 'owed' && owed ? (
             <button type="button" className={`sb-btn${small ? ' small' : ''}`} onClick={() => cleanUp(owed)}>Finish cleanup</button>
           ) : (
             <>
@@ -899,9 +1156,6 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
                 <button type="button" className={`sb-btn${small ? ' small' : ''}`} onClick={() => renewThenDelete(stale)}>
                   <Key width={16} height={16} aria-hidden="true" />Paste a fresh token
                 </button>
-              )}
-              {phase === 'unsure' && (
-                <button type="button" className={`sb-btn${small ? ' small' : ''}`} onClick={() => cleanUp(owed)}>It’s already deleted</button>
               )}
               <button type="button" ref={openerRef} className={`sb-btn danger-quiet${small ? ' small' : ''}`} onClick={ask}
                 disabled={phase === 'finding'}>
@@ -933,9 +1187,10 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
       )}
       {phase === 'cleaning' && <p className="sbd-msg" role="status">Cleaning up in Möbius…</p>}
       {message && (
-        <p className={`sbd-msg ${['error', 'needs-key', 'unsure'].includes(phase) ? 'bad' : ''}`}
-          role={['error', 'needs-key', 'unsure'].includes(phase) ? 'alert' : 'status'}>{message}</p>
+        <p className={`sbd-msg ${['error', 'needs-key', 'asking', 'owed'].includes(phase) ? 'bad' : ''}`}
+          role={['error', 'needs-key', 'asking', 'owed'].includes(phase) ? 'alert' : 'status'}>{message}</p>
       )}
+      {phase === 'asking' && owed && <AskingButtons onGone={settleGone} onKeep={settleKept} small={small} />}
     </>
   )
 }
