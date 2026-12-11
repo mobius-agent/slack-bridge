@@ -558,8 +558,8 @@ and `slack-app-token` in Settings › Keys.
 `apps.manifest.delete`, then gives up the keys holding its tokens
 (`POST /api/keys/<key>/give-up`): always `slack-config-token` (Slack expires
 it after 12 hours anyway; Create new app asks for a fresh one when pressed),
-and the app's own keys only in the moment Slack confirms the delete, when they
-are still the ones read before asking it: the Add to Slack sign-in recorded for
+and the app's own keys right when Slack confirms the delete, before any
+cleanup step, when they are still the ones read before asking it: the Add to Slack sign-in recorded for
 that app in `bot-key.json`, and, when the bridge's status confirms its socket
 and bot key are that app's (`bot.app` with `bot.verified`), `slack-app-token`
 and the bot key it uses. Key names are reused by the next app and Möbius can't
@@ -579,7 +579,8 @@ The job also asks Slack which app the bot key belongs to (`bots.info`), since
 stops and says so instead of answering anyone, and the status publishes
 `bot.app` (with `bot.verified`) only once the two match.
 Every delete also clears the team. The window first writes `team-reset.json`
-(`{"at": ms}`): from then until the job marks it `done_at`, the job sends no
+(`{"at": ms, "op": id}`, the delete operation's id, which is what names the
+reset; the window's clock need not move forward): from then until the job marks it `done_at`, the job sends no
 Slack message on and Integrations turns nothing on. Grants and resets are
 ordered through that one file: a grant holds it (`{"grant": {id, at}}`) while it
 is saved and is refused while a reset is pending, and a reset starts only once
@@ -587,7 +588,8 @@ no grant holds it, each written only over the version read from the server. A
 grant saved before a reset is one the reset withdraws. A grant waits out
 another grant's live hold rather than taking it over, and one whose save
 outlasted its hold, landing after a reset began (pending or done), is withdrawn
-by the page itself. It then empties the Team page's
+by the page itself (only a grant whose save went through). Möbius saves the
+grant, so a grant slower than its hold can still land out of order. It then empties the Team page's
 decisions (`access.json`) and who may use each integration
 (`integrations.json`) and marks the file `cleared`. On its next run after
 that, the job forgets the workspace members and access requests it remembers,
@@ -605,14 +607,18 @@ a definite refusal closes an `asked` operation: Slack's own answer (HTTP 200
 with `ok`), or the vault refusing before it sent anything (`X-Vault-Denied`
 without `X-Vault-Key`). A lost or unreadable answer, a gateway error, or a
 vault failure after sending keeps it. While the asking window waits for
-Slack it holds the operation (`sending`, up to 90 seconds), so no other window
-closes or replaces it meanwhile. Otherwise the owner says
+Slack it holds the operation (`sending`, up to 330 seconds, past the vault's
+300-second limit for a request), so no other window closes or replaces it
+meanwhile. A success that still arrives after the operation was closed or
+replaced records the cleanup it owes all the same. Otherwise the owner says
 whether the app is gone (**It's deleted: clean up here**, or **It's still
 there**), right away or when the app next opens. The cleanup is claimed by one
 runner at a time. Each step's writes are planned first and saved in the
 operation, each over the version read then, and every run carries out that same
 plan, so a write already made (or a file changed since) is never written
-again; if a step fails, the
+again. A step counts as done only when planning it again finds nothing left to
+write (a Team save that won meanwhile is cleared again, or the step stays
+owed), and the reset note is marked `cleared` only for this operation's id; if a step fails, the
 delete says so and offers **Finish cleanup**, and the app finishes it when it
 next opens, without asking Slack again. An action from a screen that is out of
 date (an operation already settled, or replaced) changes nothing and shows the

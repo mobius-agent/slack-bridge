@@ -106,3 +106,26 @@ def test_a_failed_turn_off_is_tried_again_next_run(tmp_path):
   assert state.data["members"] == {}
   assert "team_reset_at" not in state.data
   assert not api.marked_done()  # Turn on stays off until the reset is done
+
+
+def test_a_new_delete_with_the_same_time_is_still_a_new_reset(tmp_path):
+  # Browser clocks need not move forward: the operation id names the reset.
+  state = state_with_team(tmp_path)
+  state.data["team_reset_at"] = 1000
+  state.data["team_reset_op"] = "op-old"
+  api = FakeApi({"at": 1000, "op": "op-new", "cleared": True}, [{"connection": "google/gmail", "allowed": True}])
+  bridge.reset_team(api, state)
+  assert state.data["members"] == {} and state.data["team_reset_op"] == "op-new"
+  assert [c[:3] for c in api.calls if c[0] == "DELETE"] == [
+    ("DELETE", "/api/apps/7/connections", {"connection": "google/gmail"})]
+  [done] = api.marked_done()
+  assert done[2]["op"] == "op-new" and done[2]["done_at"] > 0
+
+
+def test_the_same_delete_operation_is_only_marked_done(tmp_path):
+  state = state_with_team(tmp_path)
+  state.data["team_reset_op"] = "op-1"
+  api = FakeApi({"at": 5000, "op": "op-1", "cleared": True}, [{"connection": "google/gmail", "allowed": True}])
+  bridge.reset_team(api, state)
+  assert state.data["members"]
+  assert [c[:2] for c in api.calls] == [("PUT", RESET_PATH)]

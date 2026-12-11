@@ -3995,8 +3995,9 @@ def reset_team(api: Mobius, state: State) -> None:
   emptied list, and turn off every optional connection the app was allowed
   (Gmail, Google Calendar). Once per reset; anything that fails is tried
   again on the next run. When it is all done the job marks the file done
-  ({"at", "done_at"}): until then Integrations offers no Turn on, so a
-  connection allowed after the delete is never one this reset withdraws."""
+  ({"at", "op", "done_at"}): until then Integrations offers no Turn on, so a
+  connection allowed after the delete is never one this reset withdraws. The
+  note's op (the window's delete operation) is what makes it a new reset."""
   path = f"/api/storage/apps/{api.app_id}/{TEAM_RESET_FILE}"
   try:
     status, headers, payload = api.request("GET", path)
@@ -4008,7 +4009,11 @@ def reset_team(api: Mobius, state: State) -> None:
     return
   if reset.get("cleared") is not True:
     return  # the window is still clearing its side: dispatch stays closed meanwhile
-  if at > state.data.get("team_reset_at", 0):
+  # The delete operation's id names the reset (the window's clock need not
+  # move forward); a note without one, from before ids, goes by its time.
+  op = reset.get("op") if isinstance(reset.get("op"), str) and reset.get("op") else None
+  handled = state.data.get("team_reset_op") == op if op else at <= state.data.get("team_reset_at", 0)
+  if not handled:
     state.data["members"] = {}
     state.data["requests"] = {}
     state.save()
@@ -4033,12 +4038,15 @@ def reset_team(api: Mobius, state: State) -> None:
       state.save()
       return
     state.data["team_reset_at"] = at
+    if op:
+      state.data["team_reset_op"] = op
     state.log(outcome="team reset", detail="Forgot the Team list and turned off integrations after the Slack app was deleted.")
     state.save()
   # Only the marker this run read: a newer delete's marker is left for the next run.
   etag = {k.lower(): v for k, v in (headers or {}).items()}.get("etag")
   try:
-    api.request("PUT", path, {"at": at, "cleared": True, "done_at": int(time.time() * 1000)},
+    api.request("PUT", path, {"at": at, **({"op": op} if op else {}), "cleared": True,
+                              "done_at": int(time.time() * 1000)},
                 headers={"If-Match": etag} if etag else None)
   except Exception:  # noqa: BLE001 - marked done on the next run
     pass
