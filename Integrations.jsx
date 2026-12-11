@@ -34,6 +34,10 @@ const FEATURES = {
     name: 'Gmail',
     account: 'Google',
     what: 'People who can use it have the bot draft an email; it is sent from your Gmail only after someone presses Send on the draft. The bot can also read your mail when asked.',
+    // Send is an approval, not use of Gmail: bridge.py lets anyone with Full
+    // press it on a draft (README, Email), as the owner chose. Said here,
+    // where the owner narrows Gmail, so the exception is never a surprise.
+    sendNote: 'They can also press Send on a draft someone you chose wrote, which sends it from your Gmail.',
   },
 }
 const ORDER = ['google/gmail', 'google/calendar']
@@ -448,6 +452,7 @@ function WhoCanUse({ item, feature, audiences, fullPeople }) {
           <span className="sbi-option-title">Only people you choose</span>
           <span className="sbi-option-text">
             Only the people you tick below. Everyone else with full access can still use the bot, without {feature.name}.
+            {feature.sendNote ? ` ${feature.sendNote}` : ''}
           </span>
         </span>
         <input type="radio" className="sbi-radio" name={name} checked={audience.who === 'chosen'}

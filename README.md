@@ -358,7 +358,11 @@ Limited people never get an integration, whichever is chosen: Möbius gives
 their confined chats none of the owner's connections. Tasks the owner
 approves, schedules the owner gave full access, and read-along tickets keep
 every integration that is on. A Send pressed on an email draft goes through
-the chat that drafted it, whoever presses it.
+the chat that drafted it, whoever presses it: anyone with Full access may press
+Send on a draft, including people Gmail isn't chosen for and drafts written
+before the choice changed, because Send approves an email someone allowed
+drafted rather than giving the presser Gmail. Integrations says so under
+**Only people you choose** for Gmail.
 
 ## Email
 
