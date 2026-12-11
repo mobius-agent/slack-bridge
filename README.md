@@ -584,8 +584,10 @@ Slack message on and Integrations turns nothing on. Grants and resets are
 ordered through that one file: a grant holds it (`{"grant": {id, at}}`) while it
 is saved and is refused while a reset is pending, and a reset starts only once
 no grant holds it, each written only over the version read from the server. A
-grant saved before a reset is one the reset withdraws; one whose save outlasted
-its hold and landed after a reset began is withdrawn by the page itself. It then empties the Team page's
+grant saved before a reset is one the reset withdraws. A grant waits out
+another grant's live hold rather than taking it over, and one whose save
+outlasted its hold, landing after a reset began (pending or done), is withdrawn
+by the page itself. It then empties the Team page's
 decisions (`access.json`) and who may use each integration
 (`integrations.json`) and marks the file `cleared`. On its next run after
 that, the job forgets the workspace members and access requests it remembers,
@@ -599,11 +601,18 @@ phase), saved before Slack is asked: `asked` while Slack's answer is unknown,
 no file means settled. Every change re-reads it from the server and writes
 over exactly that version, only for its own `op` in the phase it expects, and
 every write counts only once Möbius accepted it (a synced `durableWrite`). Only
-a definite refusal (Slack's own answer, or Möbius not sending it) closes an
-`asked` operation; a lost or unreadable answer keeps it, and the owner says
+a definite refusal closes an `asked` operation: Slack's own answer (HTTP 200
+with `ok`), or the vault refusing before it sent anything (`X-Vault-Denied`
+without `X-Vault-Key`). A lost or unreadable answer, a gateway error, or a
+vault failure after sending keeps it. While the asking window waits for
+Slack it holds the operation (`sending`, up to 90 seconds), so no other window
+closes or replaces it meanwhile. Otherwise the owner says
 whether the app is gone (**It's deleted: clean up here**, or **It's still
 there**), right away or when the app next opens. The cleanup is claimed by one
-runner at a time and records each step as it is saved; if a step fails, the
+runner at a time. Each step's writes are planned first and saved in the
+operation, each over the version read then, and every run carries out that same
+plan, so a write already made (or a file changed since) is never written
+again; if a step fails, the
 delete says so and offers **Finish cleanup**, and the app finishes it when it
 next opens, without asking Slack again. An action from a screen that is out of
 date (an operation already settled, or replaced) changes nothing and shows the
