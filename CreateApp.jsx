@@ -374,7 +374,7 @@ export function CreateApp({ token, needs, keysReady, connected, asking, onAddTok
           <a className="sb-btn quiet" href={l.settings} target="_blank" rel="noreferrer">Open it in Slack<ExternalLink width={14} height={14} aria-hidden="true" /></a>
         </div>
         <DeleteApp token={token} app={{ id: created.appId, name: created.name }} setup
-          label="Delete it and start over" onDeleted={(_id, gone) => { setCreated(null); setPhase('idle'); setMessage(gone === 'forgotten' ? `Forgot ${created.name} here. Create a new app whenever you’re ready.` : gone ? `${created.name} was already deleted in Slack. Create a new app whenever you’re ready.` : `Deleted ${created.name} from Slack.`) }} />
+          label="Delete it and start over" onDeleted={(_id, gone) => { setCreated(null); setPhase('idle'); setMessage(gone ? `Forgot ${created.name} here, as you said it’s already deleted in Slack. Create a new app whenever you’re ready.` : `Deleted ${created.name} from Slack.`) }} />
       </section>
     )
   }
@@ -417,7 +417,7 @@ export function CreateApp({ token, needs, keysReady, connected, asking, onAddTok
           <a className="sb-btn quiet" href={l.settings} target="_blank" rel="noreferrer">Open it in Slack<ExternalLink width={14} height={14} aria-hidden="true" /></a>
         </div>
         <DeleteApp token={token} app={{ id: created.appId, name: created.name }} setup
-          label="Delete it and start over" onDeleted={(_id, gone) => { setCreated(null); setPhase('idle'); setMessage(gone === 'forgotten' ? `Forgot ${created.name} here. Create a new app whenever you’re ready.` : gone ? `${created.name} was already deleted in Slack. Create a new app whenever you’re ready.` : `Deleted ${created.name} from Slack.`) }} />
+          label="Delete it and start over" onDeleted={(_id, gone) => { setCreated(null); setPhase('idle'); setMessage(gone ? `Forgot ${created.name} here, as you said it’s already deleted in Slack. Create a new app whenever you’re ready.` : `Deleted ${created.name} from Slack.`) }} />
       </section>
     )
   }
@@ -451,7 +451,7 @@ export function CreateApp({ token, needs, keysReady, connected, asking, onAddTok
       )}
       {orphan && phase === 'error' && (
         <DeleteApp token={token} app={orphan} setup label={`Delete ${orphan.name}`}
-          onDeleted={(_id, gone) => { setOrphan(null); setPhase('idle'); setMessage(`${gone === 'forgotten' ? `Forgot ${orphan.name} here.` : gone ? `${orphan.name} was already deleted in Slack.` : `Deleted ${orphan.name} from Slack.`} Press Create in Slack to make it again.`) }} />
+          onDeleted={(_id, gone) => { setOrphan(null); setPhase('idle'); setMessage(`${gone ? `Forgot ${orphan.name} here, as you said it’s already deleted in Slack.` : `Deleted ${orphan.name} from Slack.`} Press Create in Slack to make it again.`) }} />
       )}
       <div className="sb-actions">
         {orphan && phase === 'error' && (

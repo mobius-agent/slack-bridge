@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Lock, Members } from '@openai/apps-sdk-ui/components/Icon'
-import { TEAM_RESET_FILE } from './SlackApp.jsx'
+import { CLEANUP_FILE, TEAM_RESET_FILE } from './SlackApp.jsx'
 
 // Gmail and Google Meet are optional: mobius.json lists them in
 // agent.optional_connections, so Möbius asks for neither when the app is
@@ -169,6 +169,17 @@ function writePending(connection) {
     .catch(() => { /* the walk-through still works while the page stays open */ })
 }
 
+// Whether a Slack app's delete is still under way here; unreadable counts as yes.
+async function deleteUnderWay() {
+  const store = window.mobius.storage
+  try {
+    const [journal, reset] = await Promise.all([store.get(CLEANUP_FILE), store.get(TEAM_RESET_FILE)])
+    return !!journal?.appId || (!!reset?.at && !reset.done_at)
+  } catch {
+    return true
+  }
+}
+
 // Whether Turn on must connect the account in Möbius before asking to allow it.
 export function needsConnecting(item) {
   return !!item && !item.connected && !!item.settings_section
@@ -182,8 +193,9 @@ export function useIntegrations(token, appId) {
   const [connecting, setConnectingState] = useState('')
   // Set once when the app opens with a walk-through under way, so it opens on Integrations.
   const [resumeTo, setResumeTo] = useState('')
-  // A deleted Slack app's reset the bridge job hasn't finished (TEAM_RESET_FILE
-  // without done_at): it withdraws every connection, so nothing is turned on until then.
+  // A Slack app's delete still under way: its journal open (CLEANUP_FILE) or
+  // the bridge job's reset not done (TEAM_RESET_FILE without done_at). The
+  // reset withdraws every connection, so nothing is turned on until then.
   const [resetting, setResetting] = useState(false)
   const resuming = useRef(false)
 
@@ -204,8 +216,7 @@ export function useIntegrations(token, appId) {
 
   const load = useCallback(async () => {
     if (!token || !appId) return
-    const reset = await window.mobius.storage.get(TEAM_RESET_FILE).catch(() => null)
-    setResetting(!!reset?.at && !reset.done_at)
+    setResetting(await deleteUnderWay())
     try {
       const res = await api(token, `/api/apps/${appId}/connections`)
       if (res.status === 404 || res.status === 405) { setState({ unsupported: true, connections: [] }); return }
@@ -223,6 +234,14 @@ export function useIntegrations(token, appId) {
     return () => { if (typeof off === 'function') off() }
   }, [load])
 
+  // A delete in this frame writes these files: show it at once.
+  useEffect(() => {
+    const store = window.mobius?.storage
+    if (typeof store?.subscribe !== 'function') return undefined
+    const offs = [TEAM_RESET_FILE, CLEANUP_FILE].map((path) => store.subscribe(path, () => { load() }))
+    return () => offs.forEach((off) => { if (typeof off === 'function') off() })
+  }, [load])
+
   // The job's part of a reset takes up to a minute: look again until it's done.
   useEffect(() => {
     if (!resetting) return undefined
@@ -238,6 +257,11 @@ export function useIntegrations(token, appId) {
     const body = { connection }
     const confirmed = await window.mobius.ownerGrant.request('connection', {}, body)
     if (!confirmed) return
+    // The sheet may have been open while a delete began: check again, after it.
+    if (await deleteUnderWay()) {
+      setResetting(true)
+      throw new Error('Slack Bridge is still turning integrations off after your Slack app was deleted, so nothing was turned on. Try again in a minute.')
+    }
     const res = await api(token, `/api/apps/${appId}/connections`, { method: 'POST', body: JSON.stringify(body) })
     if (!res.ok) throw new Error(await reason(res))
     setState(await res.json())
@@ -295,17 +319,16 @@ export function useIntegrations(token, appId) {
   return { state, busy, error, connecting, resumeTo, resetting, set, connect, cancelConnecting, reload: load }
 }
 
-// integrations.json as saved: {} when it was never written.
+// integrations.json as saved: null when there is no file (never written).
 export function useAudiences() {
-  const [file, setFile] = useState({})
+  const [file, setFile] = useState(null)
   const [loaded, setLoaded] = useState(false)
   const [saving, setSaving] = useState('')
   const [error, setError] = useState('')
 
   const reload = useCallback(async () => {
     try {
-      const saved = await window.mobius.storage.get(AUDIENCES)
-      setFile(saved ?? {})
+      setFile(await window.mobius.storage.get(AUDIENCES))
       setLoaded(true)
     } catch {
       setError('Couldn’t load who can use each integration. Try again in a moment.')
@@ -315,37 +338,37 @@ export function useAudiences() {
   useEffect(() => { reload() }, [reload])
 
   // One edit, applied to the file as saved now, so other integrations' rules
-  // and edits made elsewhere stay. shown: the rule the owner was looking at;
-  // if the saved one differs (another window, or a deleted Slack app's reset
-  // cleared it) nothing is saved and the page shows the saved one. change
-  // gets that rule and answers the new entry.
+  // and edits made elsewhere stay; written only if nobody wrote it since it
+  // was read (If-Match, or create-only when there was no file). shown: the
+  // rule the owner was looking at; if the saved one differs (another window,
+  // or a deleted Slack app's reset cleared it) nothing is saved and the page
+  // shows the saved one. change gets that rule and answers the new entry.
   const save = useCallback(async (connection, shown, change) => {
     const store = window.mobius.storage
     setSaving(connection)
     setError('')
     try {
+      if (typeof store.getWithVersion !== 'function' || typeof store.durableWrite !== 'function') {
+        throw new Error('This Möbius can’t save safely yet')
+      }
       for (let tries = 0; tries < 3; tries++) {
-        const read = store.getWithVersion
-          ? await store.getWithVersion(AUDIENCES, 'json')
-          : { value: await store.get(AUDIENCES), version: undefined }
+        const read = await store.getWithVersion(AUDIENCES, 'json')
         if (read.offline) throw new Error('offline')
-        const current = read.value ?? {}
+        const current = read.value ?? null
+        // A file with no version to check against is never overwritten.
+        if (current !== null && !read.version) throw new Error('no version')
         const now = audienceOf(current, connection)
         if (!sameAudience(now, shown)) {
           setFile(current)
           setError('Who can use it changed elsewhere (or your Team list was reset), so nothing was saved. This is how it’s saved now.')
           return
         }
-        const table = validFile(current) ? { ...(current.audiences || {}) } : nobodyBut(connection)
+        const table = current === null ? {} : validFile(current) ? { ...current.audiences } : nobodyBut(connection)
         table[connection] = change(now)
         const next = { audiences: table, updated_at: Date.now() }
         try {
-          if (store.durableWrite && read.version !== undefined) {
-            const done = await store.durableWrite(AUDIENCES, next, read.version ? { ifMatch: read.version } : { ifNoneMatch: true })
-            if (done?.durability && done.durability !== 'synced') throw new Error('not saved')
-          } else {
-            await store.set(AUDIENCES, next)
-          }
+          const done = await store.durableWrite(AUDIENCES, next, current === null ? { ifNoneMatch: true } : { ifMatch: read.version })
+          if (done?.durability !== 'synced') throw new Error('not saved')
           setFile(next)
           return
         } catch (err) {
@@ -368,8 +391,10 @@ const FULL_AUDIENCE = { who: 'full', people: [] }
 const UNREADABLE = { who: 'invalid', people: [] }
 const isObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value)
 
+// A saved file must hold an audiences table ({} included): anything else,
+// a bare {} too, is a saved choice nobody can read.
 function validFile(file) {
-  return isObject(file) && (Object.keys(file).length === 0 || isObject(file.audiences))
+  return isObject(file) && isObject(file.audiences)
 }
 
 // A file that can't be read is rebuilt around the one rule being saved, the
@@ -378,10 +403,13 @@ function nobodyBut(connection) {
   return Object.fromEntries(ORDER.filter((c) => c !== connection).map((c) => [c, { who: 'chosen', people: [] }]))
 }
 
-// One integration's rule as saved: { who: 'full' | 'chosen' | 'invalid', people }.
+// One integration's rule as saved, read as bridge_core.audience_rule reads
+// it: { who: 'full' | 'chosen' | 'invalid', people }. file: null when there
+// is no file, which (alone with a missing entry) means everyone with Full.
 export function audienceOf(file, connection) {
+  if (file === null || file === undefined) return FULL_AUDIENCE
   if (!validFile(file)) return UNREADABLE
-  const table = file.audiences || {}
+  const table = file.audiences
   if (!(connection in table)) return FULL_AUDIENCE
   const entry = table[connection]
   if (!isObject(entry)) return UNREADABLE
