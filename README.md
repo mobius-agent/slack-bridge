@@ -609,8 +609,11 @@ without `X-Vault-Key`). A lost or unreadable answer, a gateway error, or a
 vault failure after sending keeps it. While the asking window waits for
 Slack it holds the operation (`sending`, up to 330 seconds, past the vault's
 300-second limit for a request), so no other window closes or replaces it
-meanwhile. A success that still arrives after the operation was closed or
-replaced records the cleanup it owes all the same. Otherwise the owner says
+meanwhile. Closing an operation leaves its outcome in the file's history
+(`cleaned`, or `kept` when nothing was done), so a success that still arrives
+after the operation was closed or replaced records the cleanup it owes only
+when no cleanup has finished for it (or for an attempt that took it over):
+one already cleaned up is consumed and nothing is run again. Otherwise the owner says
 whether the app is gone (**It's deleted: clean up here**, or **It's still
 there**), right away or when the app next opens. The cleanup is claimed by one
 runner at a time. Each step's writes are planned first and saved in the

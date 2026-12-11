@@ -665,7 +665,8 @@ async function markCleared(op) {
 // passes. 'deleted': the cleanup is owed; a runner claims it ({ id, at }).
 // Each step's writes are planned first and saved in plan, each over the
 // version read then; any run carries out that same plan, so a write already
-// made (or a file changed since) is never written again. No file: settled.
+// made (or a file changed since) is never written again. No operation (no op
+// in the file, which then keeps only the history of closed ones): settled.
 // Every change re-reads the file from the server and writes over exactly that
 // version, and only for its own op in the phase it expects: an action from a
 // stale screen, or for an operation already settled or replaced, changes
@@ -687,7 +688,22 @@ export class Settled extends Error {
 const sendingElsewhere = (j, sender) => !!j?.sending && j.sending.id !== sender && Date.now() - j.sending.at < SEND_MS
 const IN_FLIGHT = "Slack is still answering this delete in another window, so nothing changed. Try again in a minute."
 
-// change(journal) answers the journal to write (null to close it), or throws.
+// Closing an operation leaves its outcome in the file's history instead of an
+// empty file: 'cleaned' once its cleanup finished, 'kept' when nothing was
+// done (Slack refused, or the owner said the app is still there). replaces:
+// the earlier attempts for the same app it took over. So a Slack answer that
+// arrives late can tell a dismissed attempt from one already cleaned up.
+const HISTORY_KEEP = 20
+function closed(j, outcome) {
+  const entry = { op: j.op, appId: j.appId, outcome, replaces: j.replaces || [] }
+  return { history: [...(j.history || []), entry].slice(-HISTORY_KEEP) }
+}
+
+// Whether a cleanup already finished for this operation, or for an attempt
+// that took it over.
+const cleanedFor = (history, op) => (history || []).some((h) => h.outcome === 'cleaned' && (h.op === op || (h.replaces || []).includes(op)))
+
+// change(journal) answers the journal to write (closed(...) to close it), or throws.
 async function transition(op, change) {
   for (let tries = 0; tries < 3; tries++) {
     const { value, version } = await readCurrent(CLEANUP_FILE)
@@ -717,7 +733,8 @@ async function openDelete(record) {
     throw new Error('An earlier delete isn’t finished yet. Finish it first; Settings shows it.')
   }
   if (sendingElsewhere(value, record.sending?.id)) throw new Error(IN_FLIGHT)
-  await writeOver(CLEANUP_FILE, version, record)
+  const replaces = value?.op ? [...(value.replaces || []), value.op] : []
+  await writeOver(CLEANUP_FILE, version, { ...record, replaces, history: value?.history || [] })
 }
 
 // The owner says the app is gone (or Slack deleted it): the cleanup is owed.
@@ -732,8 +749,11 @@ export async function markDeleted(op, gone, sender = '') {
 
 // Slack confirmed the delete. If the operation was closed or replaced in the
 // meantime (a hold that ran out), the success still records the cleanup it
-// owes: over a closed operation, or over another attempt for the same app.
-// Only another app's open delete stops it, and the caller says so.
+// owes: over an attempt the owner dismissed, or over another attempt for the
+// same app. A cleanup that already finished for it (the owner settled it, or
+// an attempt that took it over did) is never run again: the answer is
+// consumed, phase 'settled'. Only another app's open delete stops it, and the
+// caller says so.
 async function recordDeleted(journal, sender) {
   try {
     return await markDeleted(journal.op, false, sender)
@@ -741,11 +761,16 @@ async function recordDeleted(journal, sender) {
     if (!(err instanceof Settled)) throw err
   }
   const { value, version } = await readCurrent(CLEANUP_FILE)
+  const history = value?.history || []
+  if (cleanedFor(history, journal.op) || (value?.op && (value.replaces || []).includes(journal.op) && value.phase === 'deleted')) {
+    return { ...journal, phase: 'settled' }
+  }
   if (value?.op && !(value.appId === journal.appId && (ASKING.includes(value.phase) || value.op === journal.op))) {
     throw new Error('another delete is open')
   }
   if (value?.op === journal.op && value.phase === 'deleted') return value
-  const next = { ...journal, phase: 'deleted', gone: false, sending: null, done: [], plan: undefined }
+  const replaces = value?.op && value.op !== journal.op ? [...(value.replaces || []), value.op] : (journal.replaces || [])
+  const next = { ...journal, phase: 'deleted', gone: false, sending: null, done: [], plan: undefined, replaces, history }
   await writeOver(CLEANUP_FILE, version, next)
   return next
 }
@@ -772,7 +797,7 @@ export async function closeAsking(op, sender = '') {
   return transition(op, (j) => {
     if (!j || !ASKING.includes(j.phase)) throw new Settled()
     if (sendingElsewhere(j, sender)) throw new Settled(IN_FLIGHT)
-    return null
+    return closed(j, 'kept')
   })
 }
 
@@ -849,7 +874,7 @@ export function runCleanup(token, record, own = []) {
     let finished = false
     if (!stuck) {
       try {
-        await transition(op, (j) => { claim(j); return null })
+        await transition(op, (j) => closed(claim(j), 'cleaned'))
         finished = true
       } catch { /* the journal stays: the next run closes it */ }
     }
@@ -1242,12 +1267,6 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
         throw err
       }
       intent.current = null // deleted in Slack: from here on the cleanup is owed
-      // In this moment the app's own keys are still the ones read before
-      // asking Slack (and still shown as this app's): only those go, and
-      // right now, before the cleanup steps (which can wait on a grant).
-      const now = await ownKeysOf(id).catch(() => [])
-      const own = keys.filter((key) => now.includes(key))
-      const ownGiven = own.length ? await giveUpTokens(token, own) : null
       let recorded
       try {
         recorded = await recordDeleted(journal, sender)
@@ -1257,6 +1276,19 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
         setMessage(`Slack deleted ${name}, but Möbius couldn’t record it. Press It’s deleted to clean up here.`)
         return
       }
+      if (recorded.phase === 'settled') {
+        // The cleanup for this delete already finished: Slack's answer is
+        // consumed, and its keys stay as that cleanup left them.
+        setOwed(null); setPhase('done')
+        setMessage(`Slack confirmed deleting ${name}; Möbius had already cleaned up after it, so nothing changed here.`)
+        return
+      }
+      // This answer is the one recording the delete. The app's own keys still
+      // read as before asking Slack (and still shown as this app's) go now,
+      // before the cleanup steps (which can wait on a grant).
+      const now = await ownKeysOf(id).catch(() => [])
+      const own = keys.filter((key) => now.includes(key))
+      const ownGiven = own.length ? await giveUpTokens(token, own) : null
       await cleanUp(recorded, own, ownGiven)
     } catch (err) {
       if (!wanted(attempt)) return
