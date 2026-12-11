@@ -693,16 +693,24 @@ const IN_FLIGHT = "Slack is still answering this delete in another window, so no
 // done (Slack refused, or the owner said the app is still there). replaces:
 // the earlier attempts for the same app it took over. So a Slack answer that
 // arrives late can tell a dismissed attempt from one already cleaned up.
+// cleanedApps keeps every Slack app whose cleanup finished, apart from the
+// bounded history and never trimmed (an app id is a few bytes, and an owner
+// deletes few apps): it is the fact a late answer is settled by.
 const HISTORY_KEEP = 50
 function closed(j, outcome) {
   const entry = { op: j.op, appId: j.appId, outcome, replaces: j.replaces || [] }
-  return { history: [...(j.history || []), entry].slice(-HISTORY_KEEP) }
+  const cleanedApps = [...new Set([...(j.cleanedApps || []), ...(outcome === 'cleaned' ? [j.appId] : [])])]
+  return { history: [...(j.history || []), entry].slice(-HISTORY_KEEP), cleanedApps }
 }
+
+// What every new or rewritten operation carries forward from the file.
+const carryForward = (value) => ({ history: value?.history || [], cleanedApps: value?.cleanedApps || [] })
 
 // Whether a cleanup already finished for this Slack app. A deleted Slack app
 // never comes back, so one finished cleanup settles every attempt to delete
-// it, however the attempts replaced or closed each other.
-const cleanedFor = (history, appId) => (history || []).some((h) => h.outcome === 'cleaned' && h.appId === appId)
+// it, however the attempts replaced or closed each other, and however long ago.
+const cleanedFor = (value, appId) => (value?.cleanedApps || []).includes(appId)
+  || (value?.history || []).some((h) => h.outcome === 'cleaned' && h.appId === appId)
 
 // change(journal) answers the journal to write (closed(...) to close it), or throws.
 async function transition(op, change) {
@@ -735,7 +743,7 @@ async function openDelete(record) {
   }
   if (sendingElsewhere(value, record.sending?.id)) throw new Error(IN_FLIGHT)
   const replaces = value?.op ? [...(value.replaces || []), value.op] : []
-  await writeOver(CLEANUP_FILE, version, { ...record, replaces, history: value?.history || [] })
+  await writeOver(CLEANUP_FILE, version, { ...record, replaces, ...carryForward(value) })
 }
 
 // The owner says the app is gone (or Slack deleted it): the cleanup is owed.
@@ -762,9 +770,9 @@ async function recordDeleted(journal, sender) {
     if (!(err instanceof Settled)) throw err
   }
   const { value, version } = await readCurrent(CLEANUP_FILE)
-  const history = value?.history || []
+  const carried = carryForward(value)
   // A cleanup finished for this app, or one is already owed or running for it.
-  if (cleanedFor(history, journal.appId) || (value?.op && value.appId === journal.appId && value.phase === 'deleted')) {
+  if (cleanedFor(value, journal.appId) || (value?.op && value.appId === journal.appId && value.phase === 'deleted')) {
     return { ...journal, phase: 'settled' }
   }
   if (value?.op && !(value.appId === journal.appId && (ASKING.includes(value.phase) || value.op === journal.op))) {
@@ -772,9 +780,23 @@ async function recordDeleted(journal, sender) {
   }
   if (value?.op === journal.op && value.phase === 'deleted') return value
   const replaces = value?.op && value.op !== journal.op ? [...(value.replaces || []), value.op] : (journal.replaces || [])
-  const next = { ...journal, phase: 'deleted', gone: false, sending: null, done: [], plan: undefined, replaces, history }
+  const next = { ...journal, phase: 'deleted', gone: false, sending: null, done: [], plan: undefined, replaces, ...carried }
   await writeOver(CLEANUP_FILE, version, next)
   return next
+}
+
+// Renews this window's hold on the operation it asked Slack about, so what
+// follows has a whole hold ahead of it. False when it no longer holds it.
+async function renewHold(op, sender) {
+  try {
+    await transition(op, (j) => {
+      if (!j || j.phase !== 'asked' || j.sending?.id !== sender || Date.now() - j.sending.at >= SEND_MS) throw new Settled()
+      return { ...j, sending: { id: sender, at: Date.now() } }
+    })
+    return true
+  } catch {
+    return false
+  }
 }
 
 // Whether this window still holds the operation it asked Slack about.
@@ -1282,12 +1304,15 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
       // before the delete is recorded. An answer that finds the operation
       // closed, replaced or no longer held gives up none: they are named
       // for the owner instead.
+      // The hold is renewed first, so the lookup and the release run inside
+      // a fresh hold, and checked again right before the release itself.
       let own = []
       let ownGiven = null
-      if (await stillHeld(journal.op, sender)) {
+      if (await renewHold(journal.op, sender)) {
         const now = await ownKeysOf(id).catch(() => [])
         own = keys.filter((key) => now.includes(key))
-        ownGiven = own.length ? await giveUpTokens(token, own) : null
+        if (own.length && await stillHeld(journal.op, sender)) ownGiven = await giveUpTokens(token, own)
+        else own = []
       }
       let recorded
       try {
