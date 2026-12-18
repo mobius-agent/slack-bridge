@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Analytics, CheckCircleFilled, Play, Copy, ExclamationMarkCircle, Key, Reload, Chat, ChevronDown, ChevronRight, Chats, Calendar, Clock, ConnectApps, History, Home, Lightbulb, Members, Plus, Settings,
+  Analytics, CheckCircleFilled, Play, ExclamationMarkCircle, Key, Reload, Chat, ChevronDown, ChevronRight, Chats, Calendar, Clock, ConnectApps, History, Home, Lightbulb, Members, Plus, Settings,
 } from '@openai/apps-sdk-ui/components/Icon'
 import { People, PEOPLE_CSS, usePeople } from './People.jsx'
-import { DeleteAppCard, DELETE_APP_CSS, DELETED_FILE, SlackApp, SLACK_APP_CSS, stillDeleted, useOwedCleanup } from './SlackApp.jsx'
+import { CONFIG_KEY, DeleteAppCard, DELETE_APP_CSS, DELETED_FILE, KeyClaims, KeySpot, SLACK_APP_CSS, stillDeleted, useOwedCleanup } from './SlackApp.jsx'
 import { CreateApp, CREATE_APP_CSS } from './CreateApp.jsx'
 import { Channels, CHANNELS_CSS, useChannels } from './Channels.jsx'
 import { Approvals, APPROVALS_CSS, useApprovals } from './Approvals.jsx'
@@ -38,7 +38,7 @@ const BOT_SCOPES = [
   'files:read',
 ]
 const BOT_EVENTS = ['app_mention', 'message.im', 'message.channels', 'message.groups']
-// What the bridge needs from its Slack app (SlackApp.jsx checks and adds these).
+// What the bridge needs from its Slack app (Create new app sets these up).
 const NEEDS = { scopes: BOT_SCOPES, events: BOT_EVENTS }
 const STALE_SECONDS = 180
 // Key answers that turn into 'granted' only when the owner has just allowed the key.
@@ -207,17 +207,8 @@ const CSS = `
     background: var(--accent-fill); color: var(--accent-fg); }
   .sb-btn:hover { background: var(--accent-fill-hover); }
   .sb-btn.quiet { background: var(--surface-2); color: var(--text); }
-  .sb-btn:focus-visible, .sb-link:focus-visible, .sb-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .sb-btn:focus-visible, .sb-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .sb-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
-  .sb-steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 10px;
-    font-size: 14px; line-height: 1.5; }
-  .sb-steps b { font-weight: 600; }
-  .sb-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; align-items: center; }
-  .sb-chip { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px;
-    background: var(--surface-2); border-radius: 6px; padding: 2px 7px; }
-  .sb-copy { min-height: 32px; border: 1px solid var(--border); background: transparent; color: var(--accent-text);
-    border-radius: 8px; font: inherit; font-size: 12.5px; padding: 0 10px; cursor: pointer;
-    display: inline-flex; align-items: center; gap: 4px; }
   .sb-empty { color: var(--muted); font-size: 14px; margin: 0; }
   .sb-link { border: 0; background: none; color: var(--accent-text); font: inherit; font-size: 13px;
     cursor: pointer; padding: 6px 0; min-height: 44px; display: inline-flex; align-items: center; gap: 4px; }
@@ -264,6 +255,15 @@ const CSS = `
   .sb-small:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .sb-small:disabled { opacity: .5; cursor: default; }
   @media (prefers-reduced-motion: reduce) { .sb-orb.busy::before { animation: none; opacity: .4; } .sb-pill { transition: none; } }
+  /* First open: one calm loader until everything the screens read has arrived. */
+  .sb-loading { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 16px; padding: 24px; text-align: center; }
+  .sb-spinner { width: 36px; height: 36px; border-radius: 50%; border: 3px solid var(--border);
+    border-top-color: var(--accent); animation: sb-spin .8s linear infinite; }
+  @keyframes sb-spin { to { transform: rotate(360deg) } }
+  .sb-loading p { margin: 0; color: var(--muted); font-size: var(--sb-body, 15px); }
+  @media (prefers-reduced-motion: reduce) { .sb-spinner { animation: sb-fade 1.6s ease-in-out infinite alternate; } }
+  @keyframes sb-fade { from { opacity: 1 } to { opacity: .35 } }
 `
 
 function api(token, path, options = {}) {
@@ -281,23 +281,6 @@ function ago(seconds) {
   if (diff < 3600) return rtf.format(-Math.round(diff / 60), 'minute')
   if (diff < 86400) return rtf.format(-Math.round(diff / 3600), 'hour')
   return rtf.format(-Math.round(diff / 86400), 'day')
-}
-
-function CopyList({ items }) {
-  const [copied, setCopied] = useState(false)
-  async function copy() {
-    const ok = await window.mobius.clipboard.writeText(items.join('\n'))
-    setCopied(ok)
-    if (ok) setTimeout(() => setCopied(false), 1600)
-  }
-  return (
-    <div className="sb-chips">
-      {items.map((s) => <span key={s} className="sb-chip">{s}</span>)}
-      <button type="button" className="sb-copy" onClick={copy} aria-label="Copy list">
-        <Copy width={14} height={14} />{copied ? 'Copied' : 'Copy'}
-      </button>
-    </div>
-  )
 }
 
 function openChat(chatId) {
@@ -656,7 +639,9 @@ export default function App({ token, appId }) {
   const [iconFailed, setIconFailed] = useState(false)
   const [logShown, setLogShown] = useState(LOG_PAGE)
   const mainRef = useRef(null)
-  const go = useCallback((id) => { setPage(id); mainRef.current?.scrollTo?.(0, 0) }, [])
+  // What Settings' Delete Slack app said, carried to Home until the next move.
+  const [deletedNote, setDeletedNote] = useState('')
+  const go = useCallback((id) => { setPage(id); setDeletedNote(''); mainRef.current?.scrollTo?.(0, 0) }, [])
   const people = usePeople()
   const reloadPeople = people.reload
   const schedules = useSchedules()
@@ -681,7 +666,14 @@ export default function App({ token, appId }) {
   const chatList = useChatList()
   const reloadChatList = chatList.reload
 
+  // False until the first load has settled (read or failed), so the app never
+  // flashes Offline and the setup steps before the bridge's status arrives.
+  const [loaded, setLoaded] = useState(false)
   const load = useCallback(async () => {
+    const reads = [
+      reloadPeople(), reloadSchedules(), reloadChannels(), reloadApprovals(),
+      reloadShared(), reloadDrafts(), reloadChatList(), reloadAudiences(),
+    ]
     try {
       const value = await window.mobius.storage.get('status.json')
       setStatus(value || null)
@@ -690,14 +682,8 @@ export default function App({ token, appId }) {
     } catch {
       setError('Couldn’t read the bridge status. It will retry.')
     }
-    reloadPeople()
-    reloadSchedules()
-    reloadChannels()
-    reloadApprovals()
-    reloadShared()
-    reloadDrafts()
-    reloadChatList()
-    reloadAudiences()
+    await Promise.allSettled(reads)
+    setLoaded(true)
   }, [reloadPeople, reloadSchedules, reloadChannels, reloadApprovals, reloadShared, reloadDrafts, reloadChatList, reloadAudiences])
 
   const cleanupPhase = owedCleanup?.phase
@@ -750,10 +736,11 @@ export default function App({ token, appId }) {
     const off = window.mobius.onVisibilityChange?.((visible) => { if (visible) load() })
     return () => { clearInterval(timer); off?.() }
   }, [load])
-  // Keys are asked for only when the owner presses a button: every ask can
-  // open the vault's window over this app, and on open it would come before
-  // the steps that say where each token comes from. Until then a token's
-  // answer is unknown here, and its row shows no badge.
+  // Keys are asked for here only when the owner presses a button, into the
+  // token rows' spots in Settings. The setup steps (CreateApp.jsx) ask as they
+  // show, into their own spots. KeyClaims keeps a request still waiting quiet
+  // on pages without its spot. Until asked, a token's answer is unknown here,
+  // and its row shows no badge.
 
   const fresh = status && Date.now() / 1000 - (status.updated_at || 0) < STALE_SECONDS
   // The bridge rewrites its status at least once a minute; stale means stopped.
@@ -834,9 +821,30 @@ export default function App({ token, appId }) {
     return value === undefined ? null : <span className="sb-badge">Not added</span>
   }
 
+  if (!loaded || !signin.loaded) {
+    return (
+      <div className="sb-root">
+        <style>{CSS}</style>
+        <header className="sb-header">
+          <div className="sb-brand">
+            {appId && !iconFailed
+              ? <img src={`/api/apps/${appId}/icon?size=64`} alt="" width={34} height={34} onError={() => setIconFailed(true)} />
+              : <span className="sb-brand-fallback" aria-hidden="true">S</span>}
+            <span className="sb-brand-name">Möbius for Slack</span>
+          </div>
+        </header>
+        <div className="sb-loading" role="status" aria-live="polite">
+          <div className="sb-spinner" aria-hidden="true" />
+          <p>Loading Möbius for Slack…</p>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="sb-root">
       <style>{CSS + PEOPLE_CSS + SLACK_APP_CSS + CREATE_APP_CSS + DELETE_APP_CSS + CHANNELS_CSS + APPROVALS_CSS + SKILLS_CSS + USAGE_CSS + INTEGRATIONS_CSS}</style>
+      <KeyClaims names={[CONFIG_KEY, ...KEY_REQUESTS.map((r) => r.key), signin.key]} />
       <header className="sb-header">
         <div className="sb-brand">
           {appId && !iconFailed
@@ -1076,6 +1084,7 @@ export default function App({ token, appId }) {
                       the bot answers their text and tells them it couldn’t open the image.
                     </div>
                   )}
+                  <KeySpot name={r.key} />
                 </div>
                 {badge(widening(keys[r.key]) || stateName !== 'connected' || appDeleted ? keys[r.key] : 'granted')}
               </div>
@@ -1096,33 +1105,10 @@ export default function App({ token, appId }) {
           <ThreadReplies />
           <ChatList state={chatList} />
 
-          <section className="sb-card">
-            <h2>Slack app settings</h2>
-            <p className="sb-sub" style={{ marginBottom: 12 }}>
-              Already have a Slack app, or set one up by hand? It needs these settings. An app made with
-              Create new app on Home has them all.
-            </p>
-            <ol className="sb-steps">
-              <li><b>Socket Mode</b>: turn it on, and create an app-level token with <span className="sb-chip">connections:write</span>.</li>
-              <li><b>OAuth &amp; Permissions</b>: add these bot token scopes.
-                <CopyList items={BOT_SCOPES} />
-              </li>
-              <li><b>Event Subscriptions</b>: turn on, then under bot events add:
-                <CopyList items={BOT_EVENTS} />
-              </li>
-              <li><b>App Home</b>: turn on the Messages tab and allow people to send messages to the app.</li>
-              <li><b>Interactivity &amp; Shortcuts</b>: turn it on, for the Approve and Decline buttons. With Socket Mode on, no request URL is needed.</li>
-              <li><b>Reinstall</b> the app to the workspace, then copy the Bot User OAuth Token.</li>
-              <li>In Slack, <b>invite the bot</b> to the channels where you want to use it: <span className="sb-chip">/invite @Möbius</span>. Only people with access on the <b>Team</b> page get answers there.</li>
-            </ol>
-            <SlackApp token={token} needs={NEEDS} botKey={signin.signedIn === true ? signin.key : BOT_KEY}
-              botReady={stateName === 'connected' || keys[BOT_KEY] === 'granted' || signin.signedIn === true} />
-          </section>
-
           <DeleteAppCard token={token} status={fresh ? status : null} deleted={deleted} signin={signin}
             botKey={signin.signedIn === true ? signin.key : BOT_KEY}
             botReady={!appDeleted && (stateName === 'connected' || keys[BOT_KEY] === 'granted' || signin.signedIn === true)}
-            owed={owedCleanup} onDeleted={load} />
+            owed={owedCleanup} onDeleted={(_id, _gone, words) => { load(); go('home'); setDeletedNote(words || '') }} />
         </div>
       ) : (
       <div className="sb-wrap">
@@ -1148,8 +1134,9 @@ export default function App({ token, appId }) {
 
         {error && <p className="sb-note" role="alert">{error}</p>}
 
-        <CreateApp token={token} needs={NEEDS} keysReady={keysReady} connected={appConnected}
-          asking={asking} onAddTokens={askForKeys} signin={signin} appKey={keys[APP_KEY]} liveKey={status?.bot?.key} />
+        <CreateApp token={token} appId={appId} needs={NEEDS} keysReady={keysReady} connected={appConnected}
+          asking={asking} onAddTokens={askForKeys} signin={signin} appKey={keys[APP_KEY]} liveKey={status?.bot?.key}
+          notice={deletedNote} />
 
         {fresh && status?.confinement === 'unavailable' && (
           <section className="sb-card sb-warn" role="status">

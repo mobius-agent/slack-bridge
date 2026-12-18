@@ -711,7 +711,8 @@ class Bridge:
     self.state = state
     self.origin = origin.rstrip("/")
     self.bot_user = ""
-    self.bot_name = ""
+    self.bot_name = ""      # the bot's @handle, which Slack may number (mobius2) when taken
+    self.app_name = ""      # the Slack app's own name, as on api.slack.com/apps (bots.info)
     self.team_name = ""
     self.team_id = ""
     self.bot_app = ""       # the Slack app the bot key belongs to (whoami, from bots.info)
@@ -752,6 +753,7 @@ class Bridge:
     # auth.test proves the key works, not whose app it is.
     bot = (await self.slack("bots.info", {"bot": info.get("bot_id", "")})).get("bot") or {}
     self.bot_app = str(bot.get("app_id") or "")
+    self.app_name = str(bot.get("name") or "")
 
   async def greet_installer(self) -> None:
     """Say hello, in a direct message, to whoever added this Slack app to
@@ -3878,7 +3880,9 @@ def write_status(api: Mobius, bridge: Bridge | None, **status) -> None:
     # app: the Slack app's id, which Settings offers to delete.
     # app: only once the socket's app is shown to be the bot key's, so the
     # window never takes the key and an unconfirmed app for one pair.
-    status.setdefault("bot", {"name": bridge.bot_name, "team": bridge.team_name, "key": api.bot_key,
+    # name: the bot's @handle; app_name: what Settings calls the Slack app it offers to delete.
+    status.setdefault("bot", {"name": bridge.bot_name, "app_name": bridge.app_name,
+                              "team": bridge.team_name, "key": api.bot_key,
                               "app": bridge.verified_app, "verified": bool(bridge.verified_app)})
     status["threads"] = len(bridge.state.threads)
     if bridge.state.data.get("confine_unavailable_at"):
