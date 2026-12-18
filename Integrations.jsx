@@ -546,14 +546,14 @@ function ConnectSteps({ item, feature, onConnect, onCancel }) {
             <div className="sbi-step-title">Connect {account} to Möbius</div>
             <p className="sbi-what">
               {account} isn’t connected to this Möbius yet. You’ll set it up in {where}: one sign-in
-              that Möbius keeps for you, so Slack Bridge never sees your password.
+              that Möbius keeps for you, so Möbius for Slack never sees your password.
             </p>
           </div>
         </li>
         <li className="sbi-step">
           <span className="sbi-num" aria-hidden="true">2</span>
           <div>
-            <div className="sbi-step-title">Allow Slack Bridge to use your {item.name}</div>
+            <div className="sbi-step-title">Allow Möbius for Slack to use your {item.name}</div>
             <p className="sbi-what">When you come back connected, Möbius asks you to allow it.</p>
           </div>
         </li>
@@ -615,7 +615,7 @@ function Detail({ item, feature, integrations, audiences, fullPeople }) {
       )}
       {resetting && !item.allowed && (
         <p className="sb-row-hint" role="status">
-          Slack Bridge is still turning integrations off after your Slack app was deleted. You can turn {feature.name} on again in a minute.
+          Möbius for Slack is still turning integrations off after your Slack app was deleted. You can turn {feature.name} on again in a minute.
         </p>
       )}
       <WhoCanUse item={item} feature={feature} audiences={audiences} fullPeople={fullPeople} />

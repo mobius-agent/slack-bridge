@@ -842,7 +842,7 @@ export default function App({ token, appId }) {
           {appId && !iconFailed
             ? <img src={`/api/apps/${appId}/icon?size=64`} alt="" width={34} height={34} onError={() => setIconFailed(true)} />
             : <span className="sb-brand-fallback" aria-hidden="true">S</span>}
-          <span className="sb-brand-name">Slack Bridge</span>
+          <span className="sb-brand-name">Möbius for Slack</span>
         </div>
         <div className="sb-toolbar">
           <span className={`sb-conn tone-${view.tone}`} role="status">
@@ -857,7 +857,7 @@ export default function App({ token, appId }) {
       </header>
       <div className="sb-layout">
       <aside className="sb-rail">
-        <nav className="sb-rail-views" aria-label="Slack Bridge">
+        <nav className="sb-rail-views" aria-label="Möbius for Slack">
           {PAGES.map(({ id, label, Icon }) => (
             <button key={id} type="button" className="sb-rail-item" aria-current={page === id ? 'page' : undefined}
               onClick={() => go(id)}>
@@ -878,7 +878,7 @@ export default function App({ token, appId }) {
       </aside>
       <main className="sb-main" ref={mainRef}>
       <div className="sb-seg-bar">
-        <div className="sb-seg" role="group" aria-label="Slack Bridge views">
+        <div className="sb-seg" role="group" aria-label="Möbius for Slack views">
           {PAGES.map(({ id, label, Icon }) => {
             // Icons only in the bar; the name is the button's label and tooltip,
             // and only a count waiting on the owner shows.

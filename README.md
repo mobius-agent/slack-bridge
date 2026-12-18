@@ -1,10 +1,10 @@
-# Slack Bridge
+# Möbius for Slack
 
 Use your Möbius from Slack. @mention the bot in a channel or send it a direct
 message. The Möbius agent works on your server and answers in the Slack thread.
 By default, @mention the bot again for each reply in a channel thread, even
 in an existing conversation. DMs do not require mentions. The owner can change
-this default in Slack Bridge Settings → Channel thread replies. When automatic
+this default in Möbius for Slack Settings → Channel thread replies. When automatic
 replies are enabled, a reply to a scheduled post starts a normal Slack chat
 at the replier's access level; it does not reopen the chat that wrote the post.
 Read along can still post its own offers in watched channels. To take up an
@@ -246,7 +246,7 @@ Every allowed person has one of two levels, switched next to their name:
 
   When a request needs more, the agent asks first: it writes one
   self-contained task and asks the owner. The owner gets a notification and
-  sees that exact task under **Waiting for your OK** in Slack Bridge. Approve
+  sees that exact task under **Waiting for your OK** in Möbius for Slack. Approve
   runs it once, in its own chat with full access, and posts the answer in the
   thread. Decline, or no answer within a day, is said in the thread. The
   person's own chat stays confined throughout, and at most 3 requests per
@@ -329,7 +329,7 @@ page, and Google Calendar connected in Möbius (**Settings › Google**).
 Meetings and email use your Google account, so each stays off until you turn
 it on. The **Integrations** page lists **Google Meet meetings** (Google
 Calendar) and **Email from your Gmail**, each with **Turn on**. Pressing it
-opens Möbius's own sheet asking you to allow Slack Bridge that one connection;
+opens Möbius's own sheet asking you to allow Möbius for Slack that one connection;
 from then on the bridge's Full chats get it. **Turn off** needs no
 confirmation and stops any Slack chat using it. Möbius never asks about Google
 when you first open the app.
@@ -439,7 +439,7 @@ the date and its previous post.
   bot, a recurring post waits instead of sending; a one-time post isn't sent
   and shows as missed.
 - **Missed one-time posts.** If a one-time post can't go out at its moment
-  (Slack Bridge isn't running and doesn't catch up within 30 minutes, however
+  (Möbius for Slack isn't running and doesn't catch up within 30 minutes, however
   long it was off; it is paused then; or someone it needs lost access), it is
   listed as missed for a day, and the owner hears about it unless they had
   paused it at that moment.
@@ -455,7 +455,7 @@ the date and its previous post.
   access settings. A move is checked with Slack the same way as a new schedule
   (only someone with Full access can send to anyone but themselves), and the
   owner's notification says where it moved from. A Full access schedule
-  can only be edited while its creator has Full access in Slack Bridge, and so
+  can only be edited while its creator has Full access in Möbius for Slack, and so
   can one that sends direct messages to someone other than its creator. An
   edit is made only when every message the bot is still answering in that
   thread came from the schedule's creator; if someone else wrote in the
@@ -587,10 +587,10 @@ after a button press (**Add Slack tokens**, **Add app-level token**, step
 vault's window never covers the steps. When Create, Delete or the permissions
 check has to wait for the owner to allow `slack-config-token`, the card says
 so (and, as on the app's own page where Möbius draws no key window, to open
-Slack Bridge in Möbius, the only place an app's key request is answered) and reads the answer again every 2 seconds while the app is on
+Möbius for Slack in Möbius, the only place an app's key request is answered) and reads the answer again every 2 seconds while the app is on
 screen. The checks then carry on by themselves, with no second press, and
 **Stop waiting** leaves the wait; three failed reads in a row end it with the
-reason. Create and Delete only wait: one OK wakes every Slack Bridge window
+reason. Create and Delete only wait: one OK wakes every Möbius for Slack window
 waiting for it, and Slack makes a new app for every `apps.manifest.create`, so
 once the token is allowed the card says so and **Create in Slack** takes its
 own press (the vault's window also covers Delete's **Keep it**, so the
@@ -630,7 +630,7 @@ later (after a lost answer, Slack not finding the app, or Finish cleanup)
 gives up only the configuration token and names the app's other keys, to
 delete in Settings › Keys if they still hold its tokens. Möbius deletes
 each key unless another app, your agents or a site you allowed still use it;
-then only Slack Bridge stops using it. On a Möbius without give-up, the message
+then only Möbius for Slack stops using it. On a Möbius without give-up, the message
 after deleting names the keys to delete in Settings › Keys instead.
 `bot.app` comes from the `connection_info.app_id` in Slack's Socket Mode
 `hello` (the `app_id` in the socket address is hashed). When the app the job
@@ -758,7 +758,7 @@ To set up an existing app by hand instead:
    `connections:write`, add the bot scopes and events listed in the app window,
    turn on the App Home Messages tab, turn on Interactivity (no request URL
    is needed with Socket Mode), and reinstall the app.
-2. Open Slack Bridge in Möbius and tap **Add Slack tokens**. Paste the bot token
+2. Open Möbius for Slack in Möbius and tap **Add Slack tokens**. Paste the bot token
    (`xoxb-…`) and the app-level token (`xapp-…`) into the key vault prompts.
    The app itself never sees them.
 3. Invite the bot to a channel (`/invite @YourApp`) and @mention it.

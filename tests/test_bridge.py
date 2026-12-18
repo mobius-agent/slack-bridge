@@ -1,4 +1,4 @@
-"""Slack Bridge behaviour against a simulated Slack and Möbius.
+"""Möbius for Slack behaviour against a simulated Slack and Möbius.
 
 Run: python3 -m pytest -q tests  (from the app folder)
 """

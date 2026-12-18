@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Slack Bridge's service: the agent tool read_skill.
+"""Möbius for Slack's service: the agent tool read_skill.
 
 Slack chats get only an index of the owner's shared skills and open one with
 this tool when a request needs it. The platform says who is calling: a run
@@ -41,7 +41,7 @@ def dispatch(request: dict) -> dict:
   args = body.get("arguments") if isinstance(body.get("arguments"), dict) else {}
   storage = os.environ.get("APP_STORAGE_DIR")
   if not storage:
-    return fail("Slack Bridge's storage isn't available right now.", 503)
+    return fail("Möbius for Slack's storage isn't available right now.", 503)
   actor = request.get("actor") if isinstance(request.get("actor"), dict) else {}
   found, text = core.read_shared_skill(storage, str(args.get("name") or ""), full_access(actor))
   return ok(text) if found else fail(text, 404)

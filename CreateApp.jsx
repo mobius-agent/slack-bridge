@@ -31,7 +31,7 @@ const DEFAULT_NAME = 'Mobius'
 // configuration token for an app it made).
 const CREATE_REQUEST = (() => {
   const request = configRequest(['validate', 'create'],
-    'Creates the Slack Bridge app in your Slack workspace through Slack\'s app manifest API, and sets its icon.')
+    'Creates Möbius for Slack’s app in your Slack workspace through Slack\'s app manifest API, and sets its icon.')
   request.sites[0].paths.push('/api/apps.icon.set')
   return request
 })()
@@ -49,7 +49,7 @@ async function setIcon(token, slackAppId) {
     const res = await fetch(`/api/keys/use/${CONFIG_KEY}/slack.com/api/apps.icon.set`, {
       method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form,
     })
-    if (res.headers.get('X-Vault-Denied')) return 'Slack Bridge isn’t allowed to set it yet.'
+    if (res.headers.get('X-Vault-Denied')) return 'Möbius for Slack isn’t allowed to set it yet.'
     const body = await res.json().catch(() => null)
     if (body?.ok) return ''
     return body?.error ? `Slack said: ${body.error}.` : `Slack answered unexpectedly (HTTP ${res.status}).`
@@ -171,8 +171,8 @@ function Step({ n, title, done, now, children }) {
 }
 
 const SIGNIN_WORDS = {
-  denied: 'You declined Slack Bridge’s sign-in. Allow it in Möbius Settings › Keys, then press Allow again.',
-  paused: 'Slack Bridge’s sign-in is paused. Switch it back on in Möbius Settings › Keys.',
+  denied: 'You declined Möbius for Slack’s sign-in. Allow it in Möbius Settings › Keys, then press Allow again.',
+  paused: 'Möbius for Slack’s sign-in is paused. Switch it back on in Möbius Settings › Keys.',
   error: 'Möbius couldn’t reach your key vault. Try again in a moment.',
 }
 
@@ -275,29 +275,29 @@ export function CreateApp({ token, needs, keysReady, connected, asking, onAddTok
 
   // Borrowing the configuration token first asks the owner to allow it.
   // Checking carries on by itself once they do. Creating only waits: one OK
-  // wakes every Slack Bridge window waiting for it, and Slack makes a new app
+  // wakes every Möbius for Slack window waiting for it, and Slack makes a new app
   // for every apps.manifest.create, so an OK given in Möbius's window never
   // creates by itself; Create in Slack takes its own press here.
   async function allowed(create, current) {
     let waited = false
     const status = await waitForConfigKey(token, CREATE_REQUEST, {
       live: current,
-      onWaiting: () => { waited = true; setWaiting(true); setMessage(`Allow Slack Bridge to use your Slack configuration token ${ANSWER_WHERE}, pasting it there if it’s new. ${create ? 'Then press Create in Slack.' : 'Checking carries on by itself.'}`) },
+      onWaiting: () => { waited = true; setWaiting(true); setMessage(`Allow Möbius for Slack to use your Slack configuration token ${ANSWER_WHERE}, pasting it there if it’s new. ${create ? 'Then press Create in Slack.' : 'Checking carries on by itself.'}`) },
     })
     if (status === 'gone') return false
     setWaiting(false)
     if (status === 'granted' && create && waited) {
       press.current = null; setPhase('idle')
-      setMessage('Slack Bridge may use your Slack configuration token now. Press Create in Slack to create the app.')
+      setMessage('Möbius for Slack may use your Slack configuration token now. Press Create in Slack to create the app.')
       return false
     }
     if (status === 'granted') { setMessage(''); return true }
     setPhase('needs-key')
     setMessage(status === 'denied'
-      ? `You declined Slack Bridge’s use of your Slack configuration token. Allow it in Settings › Keys › ${CONFIG_KEY}, then try again.`
+      ? `You declined Möbius for Slack’s use of your Slack configuration token. Allow it in Settings › Keys › ${CONFIG_KEY}, then try again.`
       : status === 'paused'
-        ? `Slack Bridge’s use of your Slack configuration token is paused. Switch it back on in Settings › Keys › ${CONFIG_KEY}.`
-        : 'Möbius couldn’t tell whether Slack Bridge may use your Slack configuration token. Try again.')
+        ? `Möbius for Slack’s use of your Slack configuration token is paused. Switch it back on in Settings › Keys › ${CONFIG_KEY}.`
+        : 'Möbius couldn’t tell whether Möbius for Slack may use your Slack configuration token. Try again.')
     return false
   }
 
@@ -386,7 +386,7 @@ export function CreateApp({ token, needs, keysReady, connected, asking, onAddTok
         </p>
         <IconNote created={created} />
         <ol className="sbc-steps">
-          <Step n={1} title="Allow Slack Bridge to sign in" done={allowed} now={current === 1}>
+          <Step n={1} title="Allow Möbius for Slack to sign in" done={allowed} now={current === 1}>
             <p className="sbc-step-how">Möbius asks you in a dialog over this window. Its details came straight from Slack, so there’s nothing to paste.</p>
             {SIGNIN_WORDS[allow] && <p className="sbc-msg bad" role="alert">{SIGNIN_WORDS[allow]}</p>}
             <div className="sbc-step-actions">

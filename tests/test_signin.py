@@ -97,7 +97,7 @@ def test_bot_calls_and_file_downloads_borrow_the_resolved_key_and_the_app_key_st
 
 @pytest.mark.parametrize("code, words", [
   ("not_signed_in", "Press Add to Slack"),
-  ("reauth_required", "signed Slack Bridge out"),
+  ("reauth_required", "signed Möbius for Slack out"),
 ])
 def test_a_sign_in_the_vault_needs_reads_as_needs_keys(monkeypatch, code, words):
   refused = answer(409, {"detail": "Sign in first.", "code": code})
