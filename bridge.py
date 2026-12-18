@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Slack Bridge job: keeps one Slack Socket Mode connection open and turns
+"""Möbius for Slack job: keeps one Slack Socket Mode connection open and turns
 Slack messages into agent turns on this Möbius, posting each answer back into
 its Slack thread.
 
@@ -44,11 +44,11 @@ BOT_SIGNIN_FILE = "bot-key.json"
 KEYS_ALLOWED_FILE = "keys-allowed.json"
 # A borrow with that key answers 409 with one of these until it is signed in (again).
 SIGNIN_NEEDED = {
-  "not_signed_in": "Slack Bridge isn't added to Slack yet. Press Add to Slack in Slack Bridge's Settings.",
-  "reauth_required": "Slack signed Slack Bridge out. Press Add to Slack in Slack Bridge's Settings to sign in again.",
+  "not_signed_in": "Möbius for Slack isn't added to Slack yet. Press Add to Slack in Möbius for Slack's Settings.",
+  "reauth_required": "Slack signed Möbius for Slack out. Press Add to Slack in Möbius for Slack's Settings to sign in again.",
 }
 # Signed in, but slack-app-token is another Slack app's: events would come from one app and replies go out as another.
-SIGNIN_OTHER_APP = ("Slack Bridge is added to Slack, but its app-level token (slack-app-token) is from another "
+SIGNIN_OTHER_APP = ("Möbius for Slack is added to Slack, but its app-level token (slack-app-token) is from another "
                     "Slack app. Replace it in Settings › Keys with the new app's app-level token.")
 RUN_SECONDS = 100 * 60          # the job's app token lasts 2 hours
 POLL_SECONDS = 4
@@ -135,7 +135,7 @@ class AppMismatch(Exception):
   one app nor dispatches anything with it."""
 
 
-APP_MISMATCH = ("Slack Bridge's bot token and its app-level token (slack-app-token) are from different Slack "
+APP_MISMATCH = ("Möbius for Slack's bot token and its app-level token (slack-app-token) are from different Slack "
                 "apps. Replace one in Settings so both are from the same app.")
 
 
@@ -154,7 +154,7 @@ class AudienceChanged(Exception):
 
 
 AUDIENCE_TRIES = 3  # choices that keep changing past this stop the message
-RESETTING = "Slack Bridge is resetting its Team list after its Slack app was deleted"
+RESETTING = "Möbius for Slack is resetting its Team list after its Slack app was deleted"
 
 
 @dataclass
@@ -498,7 +498,7 @@ class Mobius:
       raise VaultDenied(signin_needed(status, payload))
     if lower.get("x-vault-denied") or status in (401, 403, 404) and b"vault" in payload.lower():
       label = "app-level token" if key == APP_KEY else "bot token"
-      raise VaultDenied(f"The Slack {label} isn't added or allowed for Slack Bridge yet.")
+      raise VaultDenied(f"The Slack {label} isn't added or allowed for Möbius for Slack yet.")
     if status == 429:
       raise SlackError("ratelimited")
     if status >= 400:
@@ -884,7 +884,7 @@ class Bridge:
     if notify:
       await asyncio.to_thread(self.api.request, "POST", "/api/notifications/send", {
         "title": "Slack access request",
-        "body": f"{who['name']} asked to use the Möbius bot in {where}. Allow or block them in Slack Bridge.",
+        "body": f"{who['name']} asked to use the Möbius bot in {where}. Allow or block them in Möbius for Slack.",
         "source_type": "app", "source_id": str(self.api.app_id),
         "target": f"/shell/?app={self.api.app_id}",
         "tag": f"slack-access.{who['id']}",
@@ -1929,7 +1929,7 @@ class Bridge:
         body += f" (from {item.get('asked_where')})"
       body += f": {core.describe_when(item)}." if change.kind == "added" else "."
       if change.kind == "added":
-        body += " It runs with web access only; give it full access in Slack Bridge if it needs more."
+        body += " It runs with web access only; give it full access in Möbius for Slack if it needs more."
       await asyncio.to_thread(self.api.request, "POST", "/api/notifications/send", {
         "title": "Slack schedule " + change.kind, "body": body[:900],
         "source_type": "app", "source_id": str(self.api.app_id),
@@ -2202,7 +2202,7 @@ class Bridge:
     if paused or run.get("pending") or late:
       self.state.log(where=item.get("where"), outcome="run now dropped",
                      detail=f"{item['title']}: " + ("it is paused" if paused else "it was already running"
-                                                   if run.get("pending") else "Slack Bridge wasn't running then"))
+                                                   if run.get("pending") else "Möbius for Slack wasn't running then"))
       self.state.save()
       await self.publish_schedules()
       return False
@@ -2222,7 +2222,7 @@ class Bridge:
     paused = run.pop("paused_slot", None) == slot
     run["slot"] = slot
     detail = ("It was paused at its time, so it wasn't sent." if paused else
-              "Slack Bridge wasn't running at its time, so it wasn't sent.")
+              "Möbius for Slack wasn't running at its time, so it wasn't sent.")
     run["last"] = {"outcome": "missed", "detail": detail, "at": int(now)}
     self.state.log(where=item.get("where"), outcome="scheduled post missed",
                    detail=f"{item['title']}: {detail}")
@@ -2498,7 +2498,7 @@ class Bridge:
           try:
             await self.post(item["channel"], item["thread_ts"],
                             f"{core.decider(item)} approved it, but Möbius couldn't start the task. "
-                            "The owner can see what went wrong in Slack Bridge; ask again later.")
+                            "The owner can see what went wrong in Möbius for Slack; ask again later.")
           except SlackError:
             pass
       self.state.save()
@@ -4230,7 +4230,7 @@ async def run(api: Mobius, state: State, origin: str) -> int:
     if why == "setup":
       state.log(outcome="reconnecting", detail="The Slack app setup changed in the window; connecting with it.")
     elif why == "update":
-      state.log(outcome="reconnecting", detail="A new version of Slack Bridge was applied; reconnecting with it.")
+      state.log(outcome="reconnecting", detail="A new version of Möbius for Slack was applied; reconnecting with it.")
   except VaultDenied as exc:
     stopped = {"state": "needs_keys", "detail": str(exc)[:200]}
   except SlackError as exc:  # a dead token: the next run reports it again and waits

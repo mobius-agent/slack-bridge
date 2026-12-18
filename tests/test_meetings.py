@@ -51,8 +51,8 @@ def test_google_calendar_and_gmail_are_asked_for_only_when_turned_on():
 
 def test_a_chat_without_google_points_the_owner_to_integrations():
   prompt = core.system_prompt("12", core.FULL)
-  assert "turn on Google Meet meetings in Slack Bridge › Integrations" in prompt
-  assert "turn on Email in Slack Bridge › Integrations" in prompt
+  assert "turn on Google Meet meetings in Möbius for Slack › Integrations" in prompt
+  assert "turn on Email in Möbius for Slack › Integrations" in prompt
   assert "and don't draft one" in prompt
 
 

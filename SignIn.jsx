@@ -144,7 +144,7 @@ export async function askForSignin(token, key) {
       method: 'POST',
       body: JSON.stringify({
         key, inject: INJECT, sites: BOT_SITES,
-        reason: 'Signs Slack Bridge in to your Slack workspace with Add to Slack, so it can read and answer messages sent to the bot and download the files people send it.',
+        reason: 'Signs Möbius for Slack in to your Slack workspace with Add to Slack, so it can read and answer messages sent to the bot and download the files people send it.',
       }),
     })
     if (!res.ok) return 'error'
@@ -255,7 +255,7 @@ export function AddToSlack({ token, signin, scopes, small = false, quiet = false
     const status = signin.clientId ? { client_id: signin.clientId } : await signinStatus(token, signin.key)
     if (!status?.client_id) {
       try { tab?.close() } catch { /* already gone */ }
-      setMessage('Allow Slack Bridge to sign in first (the step above), then press Add to Slack again.')
+      setMessage('Allow Möbius for Slack to sign in first (the step above), then press Add to Slack again.')
       return
     }
     const state = randomState()
@@ -326,7 +326,7 @@ export function AddToSlack({ token, signin, scopes, small = false, quiet = false
       if (!start?.state || !start?.redirect_uri || !status?.client_id) {
         try { tab?.close() } catch { /* already gone */ }
         setMessage(started.status === 403 || started.status === 404
-          ? 'Allow Slack Bridge to sign in first (the step above), then press Add to Slack again.'
+          ? 'Allow Möbius for Slack to sign in first (the step above), then press Add to Slack again.'
           : 'Möbius couldn’t start the sign-in. Try again in a moment.')
         return
       }

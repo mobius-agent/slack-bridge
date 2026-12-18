@@ -27,7 +27,7 @@ export const configRequest = (methods, reason) => ({
   sites: [{ host: 'slack.com', methods: ['POST'], paths: methods.map((m) => `/api/apps.manifest.${m}`) }],
 })
 const CONFIG_REQUEST = configRequest(['export', 'update'],
-  'Reads and updates the Slack Bridge app\'s own permissions and events through Slack\'s app manifest API.')
+  'Reads and updates the Möbius for Slack app\'s own permissions and events through Slack\'s app manifest API.')
 
 export const SLACK_APP_CSS = `
   .sba-list { margin: 4px 0 0; padding: 0; list-style: none; }
@@ -138,8 +138,8 @@ export async function slackCall(token, key, method, params, { headers = {}, onHe
     const code = refused?.code || refused?.detail?.code
     if (code === 'not_signed_in' || code === 'reauth_required') {
       throw new Problem('signin', code === 'reauth_required'
-        ? 'Slack signed Slack Bridge out. Press Add to Slack to sign in again.'
-        : 'Slack Bridge isn\'t added to Slack yet. Press Add to Slack first.')
+        ? 'Slack signed Möbius for Slack out. Press Add to Slack to sign in again.'
+        : 'Möbius for Slack isn\'t added to Slack yet. Press Add to Slack first.')
     }
   }
   // The vault marks its own answers X-Vault-Denied. X-Vault-Key on one (or
@@ -150,7 +150,7 @@ export async function slackCall(token, key, method, params, { headers = {}, onHe
     if (res.headers.get('X-Vault-Key') || answer?.error === 'upstream') {
       throw new Problem('network', 'Slack’s answer didn’t come back through Möbius.')
     }
-    throw new Problem('vault', 'Slack Bridge isn\'t allowed to use that token yet.')
+    throw new Problem('vault', 'Möbius for Slack isn\'t allowed to use that token yet.')
   }
   const body = await res.json().catch(() => null)
   // Slack answers 200 with { ok }; anything else (a gateway timeout, another
@@ -212,7 +212,7 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 // Where the owner answers this app's key request: only Möbius's window over
 // the app, which the Möbius workspace draws. Settings › Keys answers agents'
 // requests, not an app's, and the app's own page draws no window.
-export const ANSWER_WHERE = 'in the window over this app (if no window shows, as on this app’s own page, open Slack Bridge in Möbius: the window shows there)'
+export const ANSWER_WHERE = 'in the window over this app (if no window shows, as on this app’s own page, open Möbius for Slack in Möbius: the window shows there)'
 
 // Asks to borrow the configuration token and, while the owner answers
 // (pasting the token there if it's new), waits for that answer, so the button
@@ -266,7 +266,7 @@ export async function freshConfigToken(token, live = () => true) {
 export const FRESH_WORDS = {
   waiting: 'Paste a fresh one in the window over this app. Get it from Slack’s apps page, under Your App Configuration Tokens.',
   declined: 'Nothing changed.',
-  paused: `Slack Bridge’s use of ${CONFIG_KEY} is paused. Switch it back on in Settings › Keys.`,
+  paused: `Möbius for Slack’s use of ${CONFIG_KEY} is paused. Switch it back on in Settings › Keys.`,
 }
 
 const LABEL = {
@@ -332,17 +332,17 @@ export function SlackApp({ token, needs, botReady, botKey = BOT_KEY }) {
     try {
       const status = await waitForConfigKey(token, CONFIG_REQUEST, {
         live: current,
-        onWaiting: () => { setWaiting(true); setMessage(`Allow Slack Bridge to use your Slack configuration token ${ANSWER_WHERE}. If you don’t have one, create it under “Your App Configuration Tokens” on api.slack.com/apps and paste it there. Checking carries on by itself.`) },
+        onWaiting: () => { setWaiting(true); setMessage(`Allow Möbius for Slack to use your Slack configuration token ${ANSWER_WHERE}. If you don’t have one, create it under “Your App Configuration Tokens” on api.slack.com/apps and paste it there. Checking carries on by itself.`) },
       })
       if (status === 'gone') return
       setWaiting(false)
       if (status !== 'granted') {
         setPhase('needs-key')
         setMessage(status === 'denied'
-          ? 'You declined Slack Bridge’s use of your Slack configuration token. Allow it in Settings › Keys › slack-config-token to edit the app from here.'
+          ? 'You declined Möbius for Slack’s use of your Slack configuration token. Allow it in Settings › Keys › slack-config-token to edit the app from here.'
           : status === 'paused'
-            ? 'Slack Bridge’s use of your Slack configuration token is paused. Switch it back on in Settings › Keys › slack-config-token.'
-            : 'Möbius couldn’t tell whether Slack Bridge may use your Slack configuration token. Check again.')
+            ? 'Möbius for Slack’s use of your Slack configuration token is paused. Switch it back on in Settings › Keys › slack-config-token.'
+            : 'Möbius couldn’t tell whether Möbius for Slack may use your Slack configuration token. Check again.')
         return
       }
       setMessage('')
@@ -417,7 +417,7 @@ export function SlackApp({ token, needs, botReady, botKey = BOT_KEY }) {
       <summary>Check and fix it from Möbius <span>(optional)</span></summary>
       <div className="sba-body">
       {!botReady ? (
-        <p className="sba-msg">Add the Slack tokens first. Then Slack Bridge can check and edit its Slack app’s permissions from here.</p>
+        <p className="sba-msg">Add the Slack tokens first. Then Möbius for Slack can check and edit its Slack app’s permissions from here.</p>
       ) : !plan ? (
         <>
           <p className="sba-msg">Instead of the steps above, Möbius can check the bridge’s Slack app and add any permission or event it’s missing. Useful when a new version of the bridge needs something new.</p>
@@ -514,7 +514,7 @@ export function SlackApp({ token, needs, botReady, botKey = BOT_KEY }) {
 export const DELETED_FILE = 'deleted-app.json' // { appId, name, at }
 
 const DELETE_REQUEST = configRequest(['delete'],
-  'Deletes the Slack Bridge app from your Slack workspace through Slack\'s app manifest API, when you press Delete.')
+  'Deletes the Möbius for Slack app from your Slack workspace through Slack\'s app manifest API, when you press Delete.')
 
 export const DELETE_APP_CSS = `
   .sbd-confirm { margin-top: 14px; padding: 14px 16px; border-radius: 14px; max-width: 560px;
@@ -623,7 +623,7 @@ const GRANT_HOLD_MS = 60 * 1000
 export const resetPending = (reset) => !!reset?.at && !reset.done_at
 
 export class ResetPending extends Error {
-  constructor() { super('Slack Bridge is still turning integrations off after your Slack app was deleted, so nothing was turned on. Try again in a minute.') }
+  constructor() { super('Möbius for Slack is still turning integrations off after your Slack app was deleted, so nothing was turned on. Try again in a minute.') }
 }
 
 // Saves one grant (save) in order with resets. undo withdraws it again if it
@@ -1158,7 +1158,7 @@ function tokenWords({ removed, kept, failed, left = [] }) {
   } else if (setupToo) words.push('Removed your Slack configuration token from Möbius.')
   if (kept.length) words.push(`Kept ${list(kept)} in Settings › Keys, since something else uses ${kept.length === 1 ? 'it' : 'them'}.`)
   if (failed.length) words.push(`Couldn’t remove ${list(failed)}; delete ${failed.length === 1 ? 'it' : 'them'} in Settings › Keys.`)
-  if (left.length) words.push(`Slack Bridge left ${list(left)} in Settings › Keys: delete ${left.length === 1 ? 'it' : 'them'} there if ${left.length === 1 ? 'it' : 'they'} still ${left.length === 1 ? 'holds' : 'hold'} the deleted app’s tokens, and not a newer app’s.`)
+  if (left.length) words.push(`Möbius for Slack left ${list(left)} in Settings › Keys: delete ${left.length === 1 ? 'it' : 'them'} there if ${left.length === 1 ? 'it' : 'they'} still ${left.length === 1 ? 'holds' : 'hold'} the deleted app’s tokens, and not a newer app’s.`)
   return words.join(' ')
 }
 
@@ -1323,23 +1323,23 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
       let waited = false
       const status = await waitForConfigKey(token, DELETE_REQUEST, {
         live: () => wanted(attempt),
-        onWaiting: () => { waited = true; setPhase('allowing'); setMessage(`Allow Slack Bridge to use your Slack configuration token ${ANSWER_WHERE}, pasting a fresh one there if asked. Then press Delete for good, or Keep it.`) },
+        onWaiting: () => { waited = true; setPhase('allowing'); setMessage(`Allow Möbius for Slack to use your Slack configuration token ${ANSWER_WHERE}, pasting a fresh one there if asked. Then press Delete for good, or Keep it.`) },
       })
       if (status === 'gone' || !wanted(attempt)) return
       // Möbius's window covers Keep it while it asks, so an OK given there
       // only allows the token: deleting still takes its own press here.
       if (status === 'granted' && waited) {
         setPhase('confirm')
-        setMessage(`Slack Bridge may use your Slack configuration token now. Press Delete for good to delete ${name}, or Keep it.`)
+        setMessage(`Möbius for Slack may use your Slack configuration token now. Press Delete for good to delete ${name}, or Keep it.`)
         return
       }
       if (status !== 'granted') {
         setPhase('needs-key')
         setMessage(status === 'denied'
-          ? `You declined Slack Bridge’s use of your Slack configuration token for deleting. Allow it in Settings › Keys › ${CONFIG_KEY}, then try again.`
+          ? `You declined Möbius for Slack’s use of your Slack configuration token for deleting. Allow it in Settings › Keys › ${CONFIG_KEY}, then try again.`
           : status === 'paused'
-            ? `Slack Bridge’s use of your Slack configuration token is paused. Switch it back on in Settings › Keys › ${CONFIG_KEY}.`
-            : 'Möbius couldn’t tell whether Slack Bridge may use your Slack configuration token. Press Delete again.')
+            ? `Möbius for Slack’s use of your Slack configuration token is paused. Switch it back on in Settings › Keys › ${CONFIG_KEY}.`
+            : 'Möbius couldn’t tell whether Möbius for Slack may use your Slack configuration token. Press Delete again.')
         return
       }
       setPhase('deleting'); setMessage('')
@@ -1514,7 +1514,7 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
             <li>Slack removes the app and its bot from your workspace, for everyone. It can’t be undone.</li>
             <li>{setup ? 'Its tokens stop working, and Möbius removes them.' : 'The bridge disconnects, and Möbius removes the app’s tokens, which stop working.'} Your Slack configuration token is removed too; Create new app asks for a fresh one.</li>
             <li>Your Team list is cleared, and Gmail and Google Meet are turned off in Integrations.</li>
-            <li>Channels, skills and schedules in Slack Bridge stay, ready for a new app.</li>
+            <li>Channels, skills and schedules in Möbius for Slack stay, ready for a new app.</li>
           </ul>
           <div className="sb-actions">
             <button type="button" className="sb-btn danger" onClick={() => remove()} disabled={busy}>
