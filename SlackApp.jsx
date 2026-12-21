@@ -1,101 +1,39 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { CheckCircleFilled, ExclamationMarkCircle, ExternalLink, Key, Reload, Trash } from '@openai/apps-sdk-ui/components/Icon'
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { Key, Trash } from '@openai/apps-sdk-ui/components/Icon'
 import { SIGNIN_FILE } from './SignIn.jsx'
 
-// Keeps the bridge's own Slack app's permissions and events in step with what
-// the bridge needs, through Slack's app manifest API: the same way Slack Bot
-// Maker edits its bots. It only ever adds what is missing and keeps anything
-// else the app has; Slack then asks for one reinstall when permissions grew.
+// The bridge's own Slack app, through Slack's app manifest API: the same way
+// Slack Bot Maker manages its bots. Shared by Create new app and Delete Slack
+// app.
 //
 // The workspace's app configuration token (Bot Maker's slack-config-token)
-// stays in the key vault: the window borrows it for exactly the manifest
-// export and update methods and never sees it.
+// stays in the key vault: the window borrows it for Slack's app manifest
+// and icon methods and never sees it.
 
 export const CONFIG_KEY = 'slack-config-token'
 export const BOT_KEY = 'slack-bot-token'
-const APP_KEY = 'slack-app-token'
+export const APP_KEY = 'slack-app-token'
 const SAVED = 'slack-app.json' // { appId, checkedAt }
 const CREATED = 'created-app.json' // CreateApp.jsx's app being set up
 const CONFIG_TOKEN_PAGE = 'https://api.slack.com/apps'
 
-// What each use of the configuration token asks the vault for. Each asks
-// only for the manifest methods it calls; a grant that lacks some waits for
-// the owner to widen it, and keeps working for what it already covers.
-export const configRequest = (methods, reason) => ({
+// The one request every use of the configuration token makes: creating,
+// checking, updating and deleting the app, and setting its icon. The owner
+// allows it once per pasted token instead of once per action, and deleting
+// keeps the grant, so a delete followed by Create asks nothing more.
+const CONFIG_REQUEST = {
   key: CONFIG_KEY,
-  reason,
-  sites: [{ host: 'slack.com', methods: ['POST'], paths: methods.map((m) => `/api/apps.manifest.${m}`) }],
-})
-const CONFIG_REQUEST = configRequest(['export', 'update'],
-  'Reads and updates the Möbius for Slack app\'s own permissions and events through Slack\'s app manifest API.')
+  reason: 'Creates, updates and deletes Möbius for Slack’s app in your Slack workspace through Slack\'s app manifest API, and sets its icon.',
+  sites: [{
+    host: 'slack.com',
+    methods: ['POST'],
+    paths: [...['validate', 'create', 'export', 'update', 'delete'].map((m) => `/api/apps.manifest.${m}`), '/api/apps.icon.set'],
+  }],
+}
 
 export const SLACK_APP_CSS = `
-  .sba-list { margin: 4px 0 0; padding: 0; list-style: none; }
-  .sba-item { display: flex; gap: 10px; align-items: flex-start; padding: 7px 0; font-size: 14px; line-height: 1.4; }
-  .sba-item svg { flex: none; margin-top: 1px; }
-  .sba-item.ok svg { color: var(--green-text); }
-  .sba-item.missing svg { color: var(--warning-text); }
-  .sba-item code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
-  .sba-msg { font-size: 14px; line-height: 1.5; margin: 0; }
-  .sba-msg.bad { color: var(--danger-text); }
-  .sba-done { padding: 12px; border-radius: 12px; font-size: 14px; line-height: 1.5;
-    background: color-mix(in srgb, var(--green) 10%, transparent); }
-  .sba-steps { margin: 10px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px;
-    font-size: 14px; line-height: 1.5; }
-  .sba-steps a { color: var(--accent-text); }
-  .sba-steps code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px;
-    padding: 1px 6px; border-radius: 6px; background: var(--surface-2); }
-  .sba-hint { font-size: 13px; color: var(--muted); line-height: 1.5; margin: 12px 0 0; }
-  .sba-done a { color: var(--accent-text); font-weight: 600; display: inline-flex; align-items: center; gap: 4px; }
-  .sba-fold { margin-top: 16px; border-top: 1px solid var(--border); padding-top: 8px; }
-  .sba-fold > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; gap: 8px;
-    font-size: 14px; font-weight: 600; list-style: none; border-radius: 8px; }
-  .sba-fold > summary::-webkit-details-marker { display: none; }
-  .sba-fold > summary::before { content: ''; width: 7px; height: 7px; flex: none; margin: 0 4px 0 2px;
-    border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(-45deg); }
-  .sba-fold[open] > summary::before { transform: rotate(45deg); }
-  .sba-fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .sba-fold > summary span { font-weight: 400; color: var(--muted); }
-  .sba-body { padding: 4px 0 4px; }
-  @media (prefers-reduced-motion: no-preference) { .sba-fold > summary::before { transition: transform .15s; } }
+  .sb-key-spot { display: block; width: 100%; max-width: 560px; }
 `
-
-// Which of the bridge's needs this exported manifest lacks, and the manifest
-// with them added. Nothing the app already has is removed or changed.
-export function planUpdate(manifest, { scopes, events }) {
-  const m = manifest || {}
-  const haveScopes = new Set(m.oauth_config?.scopes?.bot || [])
-  const subs = m.settings?.event_subscriptions || {}
-  const haveEvents = new Set(subs.bot_events || [])
-  const home = m.features?.app_home || {}
-  const missing = {
-    scopes: scopes.filter((s) => !haveScopes.has(s)),
-    events: events.filter((e) => !haveEvents.has(e)),
-    socket: m.settings?.socket_mode_enabled !== true,
-    interactive: m.settings?.interactivity?.is_enabled !== true,
-    messages: home.messages_tab_enabled !== true || home.messages_tab_read_only_enabled === true,
-  }
-  const needed = missing.scopes.length || missing.events.length || missing.socket || missing.messages
-    || missing.interactive
-  if (!needed) return { missing, next: null }
-  const oauth = m.oauth_config || {}
-  const next = {
-    ...m,
-    oauth_config: { ...oauth, scopes: { ...(oauth.scopes || {}), bot: [...haveScopes, ...missing.scopes] } },
-    settings: {
-      ...(m.settings || {}),
-      socket_mode_enabled: true,
-      // With Socket Mode, button presses arrive over the same connection: no request URL.
-      interactivity: { ...(m.settings?.interactivity || {}), is_enabled: true },
-      event_subscriptions: { ...subs, bot_events: [...haveEvents, ...missing.events] },
-    },
-    features: {
-      ...(m.features || {}),
-      app_home: { ...home, messages_tab_enabled: true, messages_tab_read_only_enabled: false },
-    },
-  }
-  return { missing, next }
-}
 
 // code: Slack's own error code, when Slack refused the call.
 export class Problem extends Error {
@@ -182,11 +120,11 @@ export async function findAppId(token, botKey) {
 
 // Answers granted, pending, denied or paused. A grant that doesn't cover
 // every method asked for waits on the owner's answer to widening it.
-export async function askForConfigKey(token, request = CONFIG_REQUEST) {
+export async function askForConfigKey(token) {
   const res = await fetch('/api/keys/requests', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(request),
+    body: JSON.stringify(CONFIG_REQUEST),
   })
   if (!res.ok) throw new Problem('network', 'Möbius couldn\'t reach your key vault.')
   const body = await res.json()
@@ -212,7 +150,7 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 // Where the owner answers this app's key request: only Möbius's window over
 // the app, which the Möbius workspace draws. Settings › Keys answers agents'
 // requests, not an app's, and the app's own page draws no window.
-export const ANSWER_WHERE = 'in the window over this app (if no window shows, as on this app’s own page, open Möbius for Slack in Möbius: the window shows there)'
+export const ANSWER_WHERE = 'in the box Möbius shows here (if none shows, as on this app’s own page, open Möbius for Slack in Möbius: it shows there)'
 
 // Asks to borrow the configuration token and, while the owner answers
 // (pasting the token there if it's new), waits for that answer, so the button
@@ -222,8 +160,8 @@ export const ANSWER_WHERE = 'in the window over this app (if no window shows, as
 // this wait belongs to, so a card that went away or a Stop waiting acts on
 // nothing. onWaiting runs once, when the owner has to answer first. Three
 // failed reads in a row throw, so the card says why and can be pressed again.
-export async function waitForConfigKey(token, request = CONFIG_REQUEST, { live = () => true, onWaiting } = {}) {
-  let status = await askForConfigKey(token, request)
+export async function waitForConfigKey(token, { live = () => true, onWaiting } = {}) {
+  let status = await askForConfigKey(token)
   if (!live()) return 'gone'
   if (status === 'pending') onWaiting?.()
   let failed = 0
@@ -232,7 +170,7 @@ export async function waitForConfigKey(token, request = CONFIG_REQUEST, { live =
     if (!live()) return 'gone'
     if (window.mobius.visible === false) continue
     try {
-      status = await askForConfigKey(token, request)
+      status = await askForConfigKey(token)
       failed = 0
     } catch {
       if (++failed >= 3) throw new Problem('network', 'Möbius stopped answering while waiting for your OK on the Slack configuration token. Try again.')
@@ -264,242 +202,9 @@ export async function freshConfigToken(token, live = () => true) {
 }
 
 export const FRESH_WORDS = {
-  waiting: 'Paste a fresh one in the window over this app. Get it from Slack’s apps page, under Your App Configuration Tokens.',
+  waiting: 'Paste a fresh one in the box Möbius shows here. Get it from Slack’s apps page, under Your App Configuration Tokens.',
   declined: 'Nothing changed.',
   paused: `Möbius for Slack’s use of ${CONFIG_KEY} is paused. Switch it back on in Settings › Keys.`,
-}
-
-const LABEL = {
-  socket: 'Socket Mode on',
-  interactive: 'Interactivity on, for the Approve and Decline buttons',
-  messages: 'App Home Messages tab on, and people may send messages',
-}
-
-export function SlackApp({ token, needs, botReady, botKey = BOT_KEY }) {
-  // phase: idle | checking | needs-key | ready | saving | saved | error
-  const [phase, setPhase] = useState('idle')
-  const [message, setMessage] = useState('')
-  const [appId, setAppId] = useState('')
-  const [plan, setPlan] = useState(null)
-  const [manifest, setManifest] = useState(null)
-  const [reinstall, setReinstall] = useState(false)
-  const [stale, setStale] = useState('') // Slack's words, while the owner declined a fresh token
-  const [waiting, setWaiting] = useState(false) // a check waits for the owner's OK on the token
-  const live = useRef(true)
-  const press = useRef(null) // the Check press a wait belongs to; Stop waiting clears it
-  // The bot a check and its plan were made for (index.jsx passes the signed-in
-  // key once Add to Slack signs in). A check or plan for another bot is
-  // dropped, with the app it found or remembered, so nothing it offers is
-  // sent to the wrong app.
-  const botNow = useRef(botKey)
-  botNow.current = botKey
-  const botSeen = useRef(botKey)
-  useEffect(() => () => { live.current = false }, [])
-  useEffect(() => {
-    if (botSeen.current === botKey) return
-    botSeen.current = botKey
-    press.current = null
-    setWaiting(false); setPlan(null); setManifest(null); setAppId(''); setStale(''); setReinstall(false)
-    setPhase('idle'); setMessage('')
-  }, [botKey])
-
-  function stopWaiting() {
-    press.current = null
-    setWaiting(false); setPhase('idle'); setMessage('')
-  }
-
-  // Slack rejected the configuration token: ask for a fresh one over this
-  // window. True once it's pasted, so the caller tries again.
-  const renewed = useCallback(async (words) => {
-    setPhase('renewing'); setStale(''); setMessage(`${words} ${FRESH_WORDS.waiting}`)
-    let result
-    try { result = await freshConfigToken(token, () => live.current) } catch (err) { result = err.message }
-    if (result === 'saved') return true
-    if (result === 'gone') return false
-    setPhase('error')
-    setStale(result === 'declined' ? words : '')
-    setMessage(result === 'declined' ? `${words} ${FRESH_WORDS.declined}`
-      : result === 'paused' ? FRESH_WORDS.paused : `${words} ${typeof result === 'string' ? result : ''}`.trim())
-    return false
-  }, [token])
-
-  const check = useCallback(async () => {
-    const mine = {}
-    press.current = mine
-    const bot = botKey
-    const current = () => live.current && press.current === mine && botNow.current === bot
-    setPhase('checking'); setMessage('')
-    try {
-      const status = await waitForConfigKey(token, CONFIG_REQUEST, {
-        live: current,
-        onWaiting: () => { setWaiting(true); setMessage(`Allow Möbius for Slack to use your Slack configuration token ${ANSWER_WHERE}. If you don’t have one, create it under “Your App Configuration Tokens” on api.slack.com/apps and paste it there. Checking carries on by itself.`) },
-      })
-      if (status === 'gone') return
-      setWaiting(false)
-      if (status !== 'granted') {
-        setPhase('needs-key')
-        setMessage(status === 'denied'
-          ? 'You declined Möbius for Slack’s use of your Slack configuration token. Allow it in Settings › Keys › slack-config-token to edit the app from here.'
-          : status === 'paused'
-            ? 'Möbius for Slack’s use of your Slack configuration token is paused. Switch it back on in Settings › Keys › slack-config-token.'
-            : 'Möbius couldn’t tell whether Möbius for Slack may use your Slack configuration token. Check again.')
-        return
-      }
-      setMessage('')
-      const id = appId || await findAppId(token, bot)
-      if (!current()) return
-      setAppId(id)
-      const exported = await slackCall(token, CONFIG_KEY, 'apps.manifest.export', { app_id: id })
-      if (!current()) return
-      setManifest(exported.manifest)
-      setPlan(planUpdate(exported.manifest, needs))
-      setPhase('ready')
-      try { await window.mobius.storage.set(SAVED, { appId: id, checkedAt: Date.now() }) } catch { /* only a hint */ }
-    } catch (err) {
-      if (!current()) return
-      setWaiting(false)
-      if (err.kind === 'stale-config') { if (await renewed(err.message)) check(); return }
-      setPhase('error'); setMessage(err.message || 'Couldn’t check the Slack app.')
-    }
-  }, [token, appId, needs, botKey, renewed]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Remember the app found last time, so a check skips that lookup. Checking
-  // itself waits for a tap: configuration tokens last 12 hours, so checking on
-  // every open mostly reported an expired token.
-  useEffect(() => {
-    window.mobius.storage.get(SAVED).then((saved) => {
-      if (saved?.appId) setAppId(saved.appId)
-    }).catch(() => {})
-  }, [])
-
-  async function save() {
-    if (!plan?.next) return
-    const bot = botKey
-    const id = appId
-    setPhase('saving'); setMessage('')
-    try {
-      // The app checked must be the one the bridge's bot belongs to now: a
-      // remembered app id, or a check from before the bot changed, isn't proof.
-      const now = await findAppId(token, bot)
-      if (!live.current || botNow.current !== bot) return
-      if (now !== id) {
-        setPlan(null); setManifest(null); setAppId('')
-        setPhase('error')
-        setMessage('The bridge’s bot belongs to a different Slack app than the one checked, so nothing was changed. Check again.')
-        return
-      }
-      const result = await slackCall(token, CONFIG_KEY, 'apps.manifest.update', {
-        app_id: id, manifest: JSON.stringify(plan.next),
-      })
-      setReinstall(!!result.permissions_updated)
-      setManifest(plan.next)
-      setPlan(planUpdate(plan.next, needs))
-      setPhase('saved')
-    } catch (err) {
-      if (err.kind === 'stale-config') { if (await renewed(err.message)) save(); return }
-      setPhase('error'); setMessage(err.message || 'Couldn’t update the Slack app.')
-    }
-  }
-
-  const busy = phase === 'checking' || phase === 'saving' || phase === 'renewing'
-  const items = plan ? [
-    ...needs.scopes.map((s) => ({ key: s, text: <>Permission <code>{s}</code></>, ok: !plan.missing.scopes.includes(s) })),
-    ...needs.events.map((e) => ({ key: e, text: <>Event <code>{e}</code></>, ok: !plan.missing.events.includes(e) })),
-    { key: 'socket', text: LABEL.socket, ok: !plan.missing.socket },
-    { key: 'interactive', text: LABEL.interactive, ok: !plan.missing.interactive },
-    { key: 'messages', text: LABEL.messages, ok: !plan.missing.messages },
-  ] : []
-  const missingCount = items.filter((i) => !i.ok).length
-  const name = manifest?.display_information?.name
-
-  return (
-    <details className="sba-fold">
-      <summary>Check and fix it from Möbius <span>(optional)</span></summary>
-      <div className="sba-body">
-      {!botReady ? (
-        <p className="sba-msg">Add the Slack tokens first. Then Möbius for Slack can check and edit its Slack app’s permissions from here.</p>
-      ) : !plan ? (
-        <>
-          <p className="sba-msg">Instead of the steps above, Möbius can check the bridge’s Slack app and add any permission or event it’s missing. Useful when a new version of the bridge needs something new.</p>
-          <p className="sba-msg" style={{ marginTop: 10 }}>Editing uses a Slack <b>configuration token</b>. It stays in your Möbius key vault and is only ever sent to slack.com. This app never sees it. If Slack Bot Maker is connected to this workspace, the same token works, and you only allow it.</p>
-          <ol className="sba-steps">
-            <li>Open <a href={CONFIG_TOKEN_PAGE} target="_blank" rel="noreferrer">Slack’s apps page</a>, scroll to <b>Your App Configuration Tokens</b> and press <b>Generate Token</b>.</li>
-            <li>Pick the bridge’s workspace, then copy the <b>Access Token</b> (it starts with <code>xoxe.xoxp-</code>).</li>
-            <li>Press <b>Check Slack app</b> below. Möbius asks you to allow it, and that’s where you paste the token.</li>
-          </ol>
-        </>
-      ) : null}
-
-      {plan && (
-        <>
-          <p className="sba-msg">
-            {missingCount === 0
-              ? <>{name ? <b>{name}</b> : 'The Slack app'} has everything the bridge needs.</>
-              : <>{name ? <b>{name}</b> : 'The Slack app'} is missing {missingCount} {missingCount === 1 ? 'thing' : 'things'} the bridge needs.</>}
-          </p>
-          {missingCount > 0 && (
-            <ul className="sba-list">
-              {items.filter((i) => !i.ok).map((i) => (
-                <li key={i.key} className="sba-item missing">
-                  <ExclamationMarkCircle width={18} height={18} aria-hidden="true" /><span>{i.text}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-          <details style={{ marginTop: 8 }}>
-            <summary className="sb-row-hint" style={{ cursor: 'pointer', minHeight: 32, display: 'flex', alignItems: 'center' }}>
-              Everything the bridge needs ({items.length - missingCount} of {items.length} set)
-            </summary>
-            <ul className="sba-list">
-              {items.map((i) => (
-                <li key={i.key} className={`sba-item ${i.ok ? 'ok' : 'missing'}`}>
-                  {i.ok ? <CheckCircleFilled width={18} height={18} aria-hidden="true" />
-                    : <ExclamationMarkCircle width={18} height={18} aria-hidden="true" />}
-                  <span>{i.text}</span>
-                </li>
-              ))}
-            </ul>
-          </details>
-        </>
-      )}
-
-      {phase === 'saved' && (
-        <div className="sba-done" role="status" style={{ marginTop: 12 }}>
-          Saved in Slack.{reinstall ? (
-            <> Its permissions grew, so Slack needs one reinstall before they apply:{' '}
-              <a href={`https://api.slack.com/apps/${appId}/install-on-team`} target="_blank" rel="noreferrer">
-                Reinstall in Slack<ExternalLink width={14} height={14} aria-hidden="true" />
-              </a>. The bot token normally stays the same.</>
-          ) : ' Nothing to reinstall.'}
-        </div>
-      )}
-
-      {message && <p className={`sba-msg ${phase === 'error' ? 'bad' : ''}`} role={phase === 'error' ? 'alert' : undefined} style={{ marginTop: 10 }}>{message}</p>}
-
-      {botReady && (
-        <>
-        <div className="sb-actions">
-          {stale && (
-            <button type="button" className="sb-btn" onClick={async () => { if (await renewed(stale)) check() }} disabled={busy}>
-              <Key width={18} height={18} aria-hidden="true" />Paste a fresh token
-            </button>
-          )}
-          {plan?.next && phase !== 'saved' && (
-            <button type="button" className="sb-btn" onClick={save} disabled={busy}>
-              {phase === 'saving' ? 'Saving…' : `Add ${missingCount === 1 ? 'it' : `all ${missingCount}`} to Slack`}
-            </button>
-          )}
-          <button type="button" className={(plan?.next && phase !== 'saved') || stale ? 'sb-btn quiet' : 'sb-btn'} onClick={check} disabled={busy}>
-            <Reload width={18} height={18} />{waiting ? 'Waiting for your OK…' : phase === 'checking' ? 'Checking…' : plan ? 'Check again' : 'Check Slack app'}
-          </button>
-          {waiting && <button type="button" className="sb-btn quiet" onClick={stopWaiting}>Stop waiting</button>}
-        </div>
-        <p className="sba-hint">Slack’s configuration tokens last 12 hours. When one runs out, Möbius asks you for a fresh one in a window over this app.</p>
-        </>
-      )}
-      </div>
-    </details>
-  )
 }
 
 // Delete Slack app: removes the bridge's Slack app from the workspace through
@@ -512,9 +217,6 @@ export function SlackApp({ token, needs, botReady, botKey = BOT_KEY }) {
 // treat it as no app yet (no stale "connected"), until a Slack app connects.
 
 export const DELETED_FILE = 'deleted-app.json' // { appId, name, at }
-
-const DELETE_REQUEST = configRequest(['delete'],
-  'Deletes the Möbius for Slack app from your Slack workspace through Slack\'s app manifest API, when you press Delete.')
 
 export const DELETE_APP_CSS = `
   .sbd-confirm { margin-top: 14px; padding: 14px 16px; border-radius: 14px; max-width: 560px;
@@ -979,7 +681,8 @@ export function runCleanup(token, record, own = []) {
         break
       }
     }
-    const giving = [...(journal.tokens || [])]
+    // A delete recorded before the configuration token was kept still names it: keep it.
+    const giving = (journal.tokens || []).filter((key) => key !== CONFIG_KEY)
     const given = !stuck && giving.length ? await giveUpTokens(token, giving) : { ...none }
     given.left = stuck ? [] : (journal.keys || []).filter((key) => !own.includes(key))
     let finished = false
@@ -1102,9 +805,9 @@ function OwedCleanup({ owed }) {
 // can't tell an app whether a key still holds the value it saw, so these are
 // given up only in the moment Slack confirms the delete, read again then
 // (the owner's choice); a delete settled later names them for Settings › Keys
-// instead. The configuration token is given up on every delete (the owner
-// chose that; Slack expires it after 12 hours anyway), so Create new app asks
-// for a fresh one when pressed.
+// instead. The configuration token is kept on delete (the owner chose that,
+// replacing giving it up; Slack expires it after 12 hours anyway), so a
+// Create new app right after asks nothing more.
 async function ownKeysOf(appId) {
   const store = window.mobius.storage
   const read = (key) => store.get(key).catch(() => null)
@@ -1181,42 +884,76 @@ export function stillDeleted(deleted, status, signin) {
 }
 
 // The app Settings offers to delete: the one the bridge answers with, else
-// the one recorded on setting up or checking it.
+// the one recorded on setting up or checking it. unfinished: an app Create
+// new app made that isn't the one the bridge answers with (CREATED), which
+// gets its own Delete.
 function useKnownApp(status, signin) {
-  const [known, setKnown] = useState(null)
+  const [records, setRecords] = useState({}) // { created, saved, signin }: CREATED, SAVED, SIGNIN_FILE
   useEffect(() => {
     const store = window.mobius.storage
     const read = (key) => store.get(key).catch(() => null)
-    Promise.all([read(CREATED), read(SAVED), read(SIGNIN_FILE)]).then(([created, saved, signin]) => {
-      if (created?.appId) setKnown({ id: created.appId, name: created.name || '' })
-      else if (saved?.appId) setKnown({ id: saved.appId, name: '' })
-      else if (signin?.appId) setKnown({ id: signin.appId, name: '' })
-    })
+    Promise.all([read(CREATED), read(SAVED), read(SIGNIN_FILE)])
+      .then(([created, saved, signin]) => setRecords({ created, saved, signin }))
   }, [])
+  const { created, saved } = records
+  const made = created?.appId ? { id: created.appId, name: created.name || '' } : null
   const live = liveApp(status, signin)
-  if (live) return { id: live, name: status.bot.name || (known?.id === live ? known.name : '') }
-  return known
+  if (!live) {
+    const app = made || (saved?.appId ? { id: saved.appId, name: saved.name || '' }
+      : records.signin?.appId ? { id: records.signin.appId, name: '' } : null)
+    return { app, unfinished: null }
+  }
+  // A name recorded for this exact app is its own. Without one, Slack's name
+  // for the bot (bots.info) is shown as the bot's, with the app's id: a bot
+  // and its app may be named differently.
+  const name = [created, saved].find((r) => r?.appId === live && r.name)?.name || ''
+  const bot = !name && status.bot.title ? status.bot.title : ''
+  return {
+    app: { id: live, name: name || (bot ? `the Slack app ${live} (bot ${bot})` : ''), bot },
+    unfinished: made && made.id !== live ? made : null,
+  }
 }
 
 // Settings' Delete Slack app card. deleted: DELETED_FILE's record; signin:
 // useBotSignin's { key, appId }; owed: useOwedCleanup's, while a delete's
 // journal is still open.
 export function DeleteAppCard({ token, status, deleted, signin, botKey, botReady, owed, onDeleted }) {
-  const app = useKnownApp(status, signin)
+  const { app, unfinished } = useKnownApp(status, signin)
+  // Which Delete is under way ('current' | 'unfinished' | ''): the other steps
+  // aside until it settles, so only one confirmation (with the one spot for
+  // its configuration-token prompt) shows.
+  const [open, setOpen] = useState('')
+  const opened = (which) => (on) => setOpen((was) => (on ? which : was === which ? '' : was))
   // A finished one stays to say what happened (keys left to delete by hand too).
   if (owed && (owed.phase !== 'done' || owed.message)) return <OwedCleanup owed={owed} />
   const gone = stillDeleted(deleted, status, signin) && (!app?.id || app.id === deleted.appId)
   // A deleted app leaves nothing to delete, and no "deleted" note either.
-  if (gone || (!app?.id && !botReady)) return null
+  const current = !gone && (!!app?.id || botReady)
+  if (!current && !unfinished) return null
+  const unfinishedName = unfinished?.name || `the Slack app ${unfinished?.id}`
   return (
     <section className="sb-card" aria-labelledby="sbd-card">
       <h2 id="sbd-card">Delete Slack app</h2>
-      <p className="sb-sub" style={{ margin: 0 }}>
-        Removes {app?.name ? <b>{app.name}</b> : 'the bridge’s Slack app'} from your Slack workspace, for
-        example to start over with Create new app. To use a different app instead, you can also just
-        replace its tokens above.
-      </p>
-      <DeleteApp token={token} app={app} botKey={botKey} botReady={botReady} onDeleted={onDeleted} />
+      {current && open !== 'unfinished' && <>
+        <p className="sb-sub" style={{ margin: 0 }}>
+          Removes {app?.bot
+            ? <>the Slack app <a href={`https://api.slack.com/apps/${app.id}`} target="_blank" rel="noreferrer"><code>{app.id}</code></a>, whose bot is <b>{app.bot}</b>,</>
+            : app?.name ? <b>{app.name}</b> : 'the bridge’s Slack app'} from your Slack workspace, for
+          example to start over with Create new app. To use a different app instead, you can also just
+          replace its tokens above.
+        </p>
+        <DeleteApp token={token} app={app} botKey={botKey} botReady={botReady} onDeleted={onDeleted} onActive={opened('current')} />
+      </>}
+      {/* Create new app made another app that isn't set up yet: Home shows
+          its steps, and this deletes exactly that one, never the app above. */}
+      {unfinished && open !== 'current' && <>
+        <p className="sb-sub" style={{ margin: current && open !== 'unfinished' ? '16px 0 0' : 0 }}>
+          {unfinished.name ? <b>{unfinished.name}</b> : unfinishedName}, the app Create new app made
+          (<a href={`https://api.slack.com/apps/${unfinished.id}`} target="_blank" rel="noreferrer"><code>{unfinished.id}</code></a>), isn’t set up yet.
+          Delete it to start over.
+        </p>
+        <DeleteApp token={token} app={unfinished} setup label={`Delete ${unfinishedName}`} onDeleted={onDeleted} onActive={opened('unfinished')} />
+      </>}
     </section>
   )
 }
@@ -1232,15 +969,20 @@ const NO_SUCH_APP = new Set(['app_not_found', 'invalid_app_id'])
 // Möbius never sent it (vault, signin). Anything else, a lost or unreadable
 // answer above all, may have deleted the app.
 const DEFINITE = new Set(['slack', 'stale-config', 'vault', 'signin'])
+// A delete's phases from Delete's press until it settles (see DeleteApp's onActive).
+const ACTIVE = new Set(['finding', 'confirm', 'deleting', 'renewing', 'allowing', 'needs-key', 'asking', 'cleaning', 'owed'])
 
 // app: { id, name } when known. Without an id, the bot key (botKey, when
 // botReady) names the app before the confirmation is shown, and that exact
-// app is what the confirmation deletes. onDeleted(appId, gone) runs after
+// app is what the confirmation deletes. onDeleted(appId, gone, words) runs after
 // the window forgot it (gone: Slack couldn't find it and the owner said it
 // is gone).
 // setup: an app made here that the bridge never connected with, so deleting
 // it leaves no note for Home and doesn't say the bridge disconnects.
-export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = false, label = 'Delete Slack app', setup = false }) {
+// onActive(open): whether this delete is under way (from Delete's press until
+// it settles), so a page with another Delete or a key spot for the same token
+// can step aside: one confirmation, and one spot for its token prompt, at a time.
+export function DeleteApp({ token, app, botKey, botReady, onDeleted, onActive, small = false, label = 'Delete Slack app', setup = false }) {
   const [phase, setPhase] = useState('idle') // idle | finding | confirm | deleting | renewing | allowing | needs-key | asking | cleaning | owed | error | done
   const [message, setMessage] = useState('')
   const [stale, setStale] = useState('') // Slack's words, while the owner declined a fresh token
@@ -1258,6 +1000,10 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
   shownId.current = app?.id || ''
   useEffect(() => () => { live.current = false }, [])
   useEffect(() => { if (phase === 'confirm') confirmRef.current?.focus() }, [phase])
+  const titleId = useId() // each confirmation is named by its own heading
+  const active = ACTIVE.has(phase)
+  useEffect(() => { onActive?.(active) }, [active]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => { onActive?.(false) }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const nameOf = (t) => t?.name || (t?.appId ? `the Slack app ${t.appId}` : 'the bridge’s Slack app')
   const name = nameOf(target || (app?.id ? { appId: app.id, name: app.name } : null))
@@ -1321,7 +1067,7 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
     let journal = null
     try {
       let waited = false
-      const status = await waitForConfigKey(token, DELETE_REQUEST, {
+      const status = await waitForConfigKey(token, {
         live: () => wanted(attempt),
         onWaiting: () => { waited = true; setPhase('allowing'); setMessage(`Allow Möbius for Slack to use your Slack configuration token ${ANSWER_WHERE}, pasting a fresh one there if asked. Then press Delete for good, or Keep it.`) },
       })
@@ -1355,7 +1101,7 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
       // Saved before Slack is asked, so a window closed mid-way still knows,
       // and held as this window's (sending) until Slack's answer is recorded.
       const sender = newId()
-      journal = { op: newId(), appId: id, name: attempt.name || app?.name || '', at: Date.now(), note: !setup, gone: false, tokens: [CONFIG_KEY], keys, phase: 'asked', done: [], sending: { id: sender, at: Date.now() } }
+      journal = { op: newId(), appId: id, name: attempt.name || app?.name || '', at: Date.now(), note: !setup, gone: false, tokens: [], keys, phase: 'asked', done: [], sending: { id: sender, at: Date.now() } }
       try {
         await openDelete(journal)
       } catch (err) {
@@ -1456,7 +1202,7 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
     }
     setOwed(null); setPhase('done')
     setMessage(`${deleted} ${tokenWords(outcome.given)}`.trim())
-    onDeleted?.(record.appId, outcome.record?.gone)
+    onDeleted?.(record.appId, outcome.record?.gone, `${deleted} ${tokenWords(outcome.given)}`.trim())
   }
 
   // The owner settles a delete whose outcome Slack didn't make clear.
@@ -1508,11 +1254,11 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
         </div>
       )}
       {confirming && (
-        <div className="sbd-confirm" role="group" aria-labelledby="sbd-title">
-          <h3 id="sbd-title" tabIndex={-1} ref={confirmRef}>Delete {name} from Slack?</h3>
+        <div className="sbd-confirm" role="group" aria-labelledby={titleId}>
+          <h3 id={titleId} tabIndex={-1} ref={confirmRef}>Delete {name} from Slack?</h3>
           <ul>
             <li>Slack removes the app and its bot from your workspace, for everyone. It can’t be undone.</li>
-            <li>{setup ? 'Its tokens stop working, and Möbius removes them.' : 'The bridge disconnects, and Möbius removes the app’s tokens, which stop working.'} Your Slack configuration token is removed too; Create new app asks for a fresh one.</li>
+            <li>{setup ? 'Its tokens stop working, and Möbius removes them.' : 'The bridge disconnects, and Möbius removes the app’s tokens, which stop working.'} Your Slack configuration token stays in Settings › Keys, so Create new app can use it right away; delete it there if you no longer want it.</li>
             <li>Your Team list is cleared, and Gmail and Google Meet are turned off in Integrations.</li>
             <li>Channels, skills and schedules in Möbius for Slack stay, ready for a new app.</li>
           </ul>
@@ -1523,8 +1269,9 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
             <button type="button" className="sb-btn quiet" onClick={cancel} disabled={phase === 'deleting'}>Keep it</button>
           </div>
           <p className="sbc-hint" style={{ marginTop: 10 }}>
-            Deleting uses your Slack configuration token, the same one Create new app uses. Möbius asks you to allow it.
+            Deleting uses your Slack configuration token, the same one Create new app uses. Möbius asks you to allow it, here.
           </p>
+          <KeySpot name={CONFIG_KEY} />
         </div>
       )}
       {phase === 'cleaning' && <p className="sbd-msg" role="status">Cleaning up in Möbius…</p>}
@@ -1535,4 +1282,32 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
       {phase === 'asking' && owed && <AskingButtons onGone={settleGone} onKeep={settleKept} small={small} />}
     </>
   )
+}
+
+// Claims, on every page, the keys this app asks for in its own spots. Möbius
+// asks a waiting request with no spot on the page in a window over the app,
+// and a spot's claim lasts only while this window is open, so after a reload
+// (or an update) a request still waiting would pop up over Home. A hidden spot
+// keeps it quiet until a page shows that key's real spot, which then takes it.
+// Every ask here is made where its spot shows (the setup steps, Settings' token
+// rows, Delete), so nothing the owner just asked for waits out of sight.
+export function KeyClaims({ names }) {
+  const unique = [...new Set(names.filter(Boolean))]
+  return <div hidden>{unique.map((name) => <KeySpot key={name} name={name} />)}</div>
+}
+
+// Where Möbius asks the owner about this app's request for key ``name``: in
+// the page, at this spot, instead of a window over the app
+// (window.mobius.keys.showRequestIn). Möbius draws its own card here, so the
+// app never sees a pasted token; the spot is empty and takes no room until a
+// request for that key waits. On a Möbius without spots the window shows.
+export function KeySpot({ name }) {
+  const ref = useRef(null)
+  useEffect(() => {
+    const node = ref.current
+    const mark = window.mobius?.keys?.showRequestIn
+    if (!node || typeof mark !== 'function') return undefined
+    return mark(node, name)
+  }, [name])
+  return <div ref={ref} className="sb-key-spot" />
 }

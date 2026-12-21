@@ -1,13 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { CheckCircleFilled, ExternalLink, Key, Plus, Reload } from '@openai/apps-sdk-ui/components/Icon'
-import { ANSWER_WHERE, CONFIG_KEY, DeleteApp, FRESH_WORDS, Problem, configRequest, freshConfigToken, slackCall, waitForConfigKey } from './SlackApp.jsx'
+import { CheckCircleFilled, ExternalLink, Key, Reload } from '@openai/apps-sdk-ui/components/Icon'
+import { ANSWER_WHERE, APP_KEY, BOT_KEY, CONFIG_KEY, DeleteApp, KeySpot, FRESH_WORDS, Problem, askForConfigKey, freshConfigToken, slackCall, waitForConfigKey } from './SlackApp.jsx'
 import { AddToSlack, LOCAL_RETURN, SIGNIN_FILE, askForSignin, keepHeader, nextSignin, signinRedirect } from './SignIn.jsx'
 
 // Create new app: makes the bridge's own Slack app in one step through
 // Slack's app manifest API, the way Slack Bot Maker creates its bots from
 // its "Möbius agent" template, then walks the owner through installing it
 // and adding its two tokens. The manifest carries everything the bridge
-// needs, so SlackApp.jsx's check finds nothing missing afterwards.
+// needs.
 //
 // The configuration token stays in the key vault: the window borrows it for
 // exactly apps.manifest.validate, apps.manifest.create and apps.icon.set.
@@ -20,21 +20,12 @@ import { AddToSlack, LOCAL_RETURN, SIGNIN_FILE, askForSignin, keepHeader, nextSi
 // the address Slack's tab ends on.
 
 const CREATED = 'created-app.json' // { appId, name, at, signin?, previous? }: the app made here, until it connects
-const SAVED = 'slack-app.json' // SlackApp.jsx's remembered app id
+const SAVED = 'slack-app.json' // SlackApp.jsx's remembered app: { appId, name }
 const CONFIG_TOKEN_PAGE = 'https://api.slack.com/apps'
 const COLOR = '#4A154B'
 const NAME_MAX = 35
 
 const DEFAULT_NAME = 'Mobius'
-
-// Creating also sets the new app's icon (apps.icon.set, which takes the same
-// configuration token for an app it made).
-const CREATE_REQUEST = (() => {
-  const request = configRequest(['validate', 'create'],
-    'Creates Möbius for Slack’s app in your Slack workspace through Slack\'s app manifest API, and sets its icon.')
-  request.sites[0].paths.push('/api/apps.icon.set')
-  return request
-})()
 
 // The new app's icon (ICON_JPEG, the Möbius icon at 512 px, Slack's smallest
 // app icon), uploaded to the app Slack just made. Answers '' when Slack took
@@ -71,15 +62,10 @@ export const CREATE_APP_CSS = `
   .sbc-msg { font-size: 14px; line-height: 1.5; margin: 12px 0 0; }
   .sbc-msg.bad { color: var(--danger-text); }
   .sbc-msg.ok { color: var(--green-text); }
-  .sbc-gets { margin: 0 0 14px; }
-  .sbc-gets > summary { cursor: pointer; min-height: 40px; display: flex; align-items: center; font-size: 14px;
-    font-weight: 600; border-radius: 8px; }
-  .sbc-gets > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .sbc-gets ul { margin: 4px 0 0; padding-left: 20px; font-size: 13.5px; line-height: 1.6; }
-  .sbc-gets code, .sbc-steps code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px;
+  .sbc-hint.sbc-why-bad { color: var(--danger-text); }
+  .sbc-steps code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px;
     padding: 1px 6px; border-radius: 6px; background: var(--surface-2); }
-  .sbc-token { margin: 0 0 4px; padding-left: 20px; display: flex; flex-direction: column; gap: 6px;
-    font-size: 14px; line-height: 1.5; }
+  .sbc-token { margin: 0 0 4px; font-size: 14px; line-height: 1.5; }
   .sbc-token a, .sbc-hint a { color: var(--accent-text); }
   .sbc a.sb-btn { text-decoration: none; }
   .sbc .sb-btn:disabled { opacity: .55; cursor: default; }
@@ -97,6 +83,10 @@ export const CREATE_APP_CSS = `
   .sbc-step-title { font-size: 14.5px; font-weight: 650; line-height: 1.35; }
   .sbc-step-how { font-size: 13.5px; color: var(--muted); line-height: 1.5; margin: 0; }
   .sbc-step-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .sbc-video { display: block; width: 100%; max-width: 360px; height: auto; aspect-ratio: 1; border-radius: 12px;
+    border: 1px solid var(--border); background: #1d1233; }
+  .sbc-video[hidden] { display: none; }
+  .sbc-howto { display: flex; flex-direction: column; gap: 10px; margin: 0 0 10px; }
   .sbc-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .sbs-msg { flex-basis: 100%; }
   .sbs-msg.bad { color: var(--danger-text); }
@@ -141,6 +131,54 @@ export function nameProblem(name) {
   return ''
 }
 
+// The token steps show Slack's own pages as short recordings instead of
+// written directions. They live in the tracked static/store/ tree, which ships
+// with the source and needs no manifest static_assets. The names carry a
+// content hash: the app asset route answers byte ranges, which Safari needs
+// to play video, only for hashed names, and a new recording gets a new name.
+const APP_TOKEN_VIDEO = {
+  src: 'store/howto/app-token-712b347fa2cc.mp4',
+  still: 'store/howto/app-token-4472b2c3250f.jpg',
+  words: 'A 20-second walkthrough of Slack’s Basic Information page: scroll to App-Level Tokens, '
+    + 'press Generate Token and Scopes, name the token, press Add Scope and pick connections:write, '
+    + 'press Generate, copy the xapp- token, then press Done.',
+}
+const CONFIG_TOKEN_VIDEO = {
+  src: 'store/howto/config-token-719176f06dd9.mp4',
+  still: 'store/howto/config-token-5f48082cc987.jpg',
+  words: 'A 15-second walkthrough of Slack’s apps page: under Your App Configuration Tokens press Generate Token, '
+    + 'choose your workspace, press Generate, copy the Access Token, then paste it in Möbius.',
+}
+
+// Plays silently on a loop; with reduced motion it waits for a press. The
+// written directions (children) show until the recording actually loads, so
+// a missing file or network never shows an empty box. Metadata alone doesn't
+// mean the frames play: a fetch or decode that fails later brings the
+// directions back for good.
+function Walkthrough({ appId, video, children }) {
+  const [still] = useState(() => !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+  const [ready, setReady] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const at = (path) => `/app-assets/by-id/${appId}/${path}`
+  return <>
+    {(!ready || failed) && children}
+    {appId && !failed && (
+      <video className="sbc-video" src={at(video.src)} poster={at(video.still)} width={600} height={600}
+        ref={(v) => { if (v) v.muted = true }} muted loop playsInline autoPlay={!still} controls hidden={!ready}
+        preload={still ? 'metadata' : 'auto'} aria-label={video.words} onLoadedMetadata={() => setReady(true)}
+        onError={() => setFailed(true)} />
+    )}
+  </>
+}
+
+function TokenWalkthrough({ appId }) {
+  return (
+    <Walkthrough appId={appId} video={APP_TOKEN_VIDEO}>
+      <p className="sbc-step-how">Press <b>Create app-level token in Slack</b>. Under <b>App-Level Tokens</b> press <b>Generate Token and Scopes</b>, add <code>connections:write</code>, generate and copy the <code>xapp-…</code> token.</p>
+    </Walkthrough>
+  )
+}
+
 const links = (appId) => ({
   install: `https://api.slack.com/apps/${appId}/install-on-team`,
   appToken: `https://api.slack.com/apps/${appId}/general`,
@@ -170,24 +208,57 @@ function Step({ n, title, done, now, children }) {
   )
 }
 
+// Why a token step's box shows nothing for key `name`: the owner said Not now, paused the key, or
+// the vault didn't answer. A declined image download (sites-denied) is settled and needs nothing.
+function TokenWords({ name, state }) {
+  const words = state === 'denied'
+    ? `You declined Möbius for Slack’s use of ${name}. Allow it in Settings › Keys › ${name}, then press Check again.`
+    : state === 'paused' ? `Möbius for Slack’s use of ${name} is paused. Switch it back on in Settings › Keys › ${name}, then press Check again.`
+      : state === 'error' ? `Möbius couldn’t ask your key vault for ${name}.` : ''
+  return words ? <p className="sbc-msg bad" role="alert">{words}</p> : null
+}
+
+// The answers that leave no card in a token step's spot: each required key in
+// one gets its own words above, and one button asks for every key again.
+const RECHECK = new Set(['error', 'denied', 'paused'])
+const recheckable = (states) => states.some((s) => RECHECK.has(s))
+function Recheck({ states, asking, onAddTokens }) {
+  if (!recheckable(states)) return null
+  return (
+    <button type="button" className="sb-btn small" onClick={onAddTokens} disabled={asking}>
+      <Key width={16} height={16} aria-hidden="true" />{asking ? 'Asking…' : states.includes('error') ? 'Try again' : 'Check again'}
+    </button>
+  )
+}
+
 const SIGNIN_WORDS = {
-  denied: 'You declined Möbius for Slack’s sign-in. Allow it in Möbius Settings › Keys, then press Allow again.',
+  denied: 'You declined Möbius for Slack’s sign-in. Allow it in Möbius Settings › Keys, then press Allow sign-in again.',
   paused: 'Möbius for Slack’s sign-in is paused. Switch it back on in Möbius Settings › Keys.',
   error: 'Möbius couldn’t reach your key vault. Try again in a moment.',
 }
+// Its sign-in key was deleted in Settings › Keys: Slack's client details for
+// this app went with it, so only deleting it and creating a new one helps.
+const signinGone = (name) => `Its sign-in was deleted from Settings › Keys, so ${name} can’t be finished. Delete it in Settings › Delete Slack app, then create a new app.`
 
 // Lives on Home and shows only while no Slack app is connected: there is no
 // replacing a connected app from here.
 // keysReady: the bot's key (pasted token or Add to Slack sign-in) and the
 // app-level token are allowed; connected: a Slack app is connected.
-// signin: SignIn.jsx useBotSignin; appKey: the app-level token's request status;
-// liveKey: the key the bridge's bot answers with, from its status.
-export function CreateApp({ token, needs, keysReady, connected, asking, onAddTokens, signin, appKey, liveKey }) {
+// signin: SignIn.jsx useBotSignin; keys: each token's request status by key
+// name (undefined until asked); liveKey: the key the bridge's bot answers with,
+// from its status; connectedApp: the Slack app the bridge is verified to
+// answer with while connected ('' otherwise).
+// notice: what Settings' Delete Slack app just did, shown until the owner moves on.
+export function CreateApp({ token, appId, needs, keysReady, connected, connectedApp = '', asking, onAddTokens, signin, keys = {}, liveKey, notice = '' }) {
+  const appKey = keys[APP_KEY]
   const [name, setName] = useState(DEFAULT_NAME)
   const [phase, setPhase] = useState('idle') // idle | checking | creating | needs-key | checked | error
-  const [message, setMessage] = useState('')
+  const [message, setMessage] = useState(notice)
   const [created, setCreated] = useState(null) // { appId, name, at, signin? }
   const [orphan, setOrphan] = useState(null) // { id, name }: made for Add to Slack, but the vault didn't keep its client
+  // Its Delete is under way: the form's token spot steps aside, so Möbius asks
+  // for the configuration token in that confirmation, the only spot showing.
+  const [orphanOpen, setOrphanOpen] = useState(false)
   const [loaded, setLoaded] = useState(false)
   // Add to Slack's return address (LOCAL_RETURN: the owner pastes it back);
   // null: paste tokens as before; undefined: still asking.
@@ -238,9 +309,14 @@ export function CreateApp({ token, needs, keysReady, connected, asking, onAddTok
     setAllow(status); setAllowing(false)
     return status
   }
-  // Asked only from step 1's Allow (or right after Create new app), never on
-  // open: the dialog would cover the steps before the owner reads them.
+  // Asked on open too: the vault usually allows a key kept from Slack's own
+  // answer by itself, and when it does ask, Möbius draws that card in the
+  // Add to Slack step's spot rather than over the steps.
   const signinKey = created?.signin || ''
+  const signedInHere = signin?.key === signinKey && signin.signedIn === true
+  useEffect(() => {
+    if (signinKey && !signedInHere && allow === '') askToSignIn(signinKey)
+  }, [signinKey, signedInHere]) // eslint-disable-line react-hooks/exhaustive-deps
   // While the dialog waits on the owner, check now and then whether they allowed it.
   useEffect(() => {
     if (!signinKey || allow !== 'pending') return undefined
@@ -248,13 +324,94 @@ export function CreateApp({ token, needs, keysReady, connected, asking, onAddTok
     return () => clearInterval(timer)
   }, [signinKey, allow]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Once the bridge answers in Slack the app is set up: forget it, so a
-  // later outage never brings the setup steps back.
+  // The Create screen asks for the configuration token as soon as it shows,
+  // so a missing one gets Möbius's paste field in its spot before any press.
+  // cfg: '' | granted | pending | denied | paused | error; cfgSaved: the
+  // owner answered while this screen waited.
+  const [cfg, setCfg] = useState('')
+  const [cfgSaved, setCfgSaved] = useState(false)
+  // Whether Slack takes the allowed token, from apps.manifest.validate (it
+  // makes nothing): '' | checking | ok | unknown (no clear answer: Create
+  // stays on and reports) | { bad: Slack's words } | renewing.
+  const [tokenCheck, setTokenCheck] = useState('')
+  const onCreateScreen = loaded && !connected && !created
+  async function checkConfigKey() {
+    let status
+    try { status = await askForConfigKey(token) } catch { status = 'error' }
+    if (!live.current) return
+    setCfg((was) => {
+      if (was === 'pending' && status === 'granted') setCfgSaved(true)
+      return status
+    })
+  }
+  async function checkToken() {
+    setTokenCheck('checking')
+    let result = 'ok'
+    try {
+      await slackCall(token, CONFIG_KEY, 'apps.manifest.validate', { manifest: JSON.stringify(bridgeManifest(DEFAULT_NAME, needs, null)) })
+    } catch (err) {
+      // A refused manifest is about the settings, not the token.
+      result = err?.kind === 'stale-config' ? { bad: err.message }
+        : err?.kind === 'slack' && err.code === 'invalid_manifest' ? 'ok' : 'unknown'
+    }
+    if (live.current) setTokenCheck(result)
+  }
+  // Slack stopped taking the token: ask for a fresh one in this screen's spot.
+  async function renewToken() {
+    setTokenCheck('renewing')
+    let result
+    try { result = await freshConfigToken(token, () => live.current) } catch { result = 'error' }
+    if (!live.current) return
+    if (result === 'saved') { setCfgSaved(true); checkToken() } else setTokenCheck({ bad: tokenCheck?.bad || '' })
+  }
   useEffect(() => {
-    if (!connected || !created) return
+    if (onCreateScreen && cfg === '') checkConfigKey()
+  }, [onCreateScreen]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (onCreateScreen && cfg === 'granted' && tokenCheck === '') checkToken()
+    if (cfg !== 'granted' && tokenCheck !== '') setTokenCheck('')
+  }, [onCreateScreen, cfg]) // eslint-disable-line react-hooks/exhaustive-deps
+  // While the field waits, check now and then whether the owner pasted it.
+  useEffect(() => {
+    if (!onCreateScreen || cfg !== 'pending') return undefined
+    const timer = setInterval(() => { if (window.mobius.visible !== false) checkConfigKey() }, 4000)
+    return () => clearInterval(timer)
+  }, [onCreateScreen, cfg]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Declined or paused: the owner changes that in Settings › Keys, so ask
+  // again when they come back (Check again does the same by hand). Create
+  // stays off until the new answer is granted and Slack takes the token.
+  useEffect(() => {
+    if (!onCreateScreen || (cfg !== 'denied' && cfg !== 'paused')) return undefined
+    const off = window.mobius.onVisibilityChange?.((visible) => { if (visible) checkConfigKey() })
+    return () => { off?.() }
+  }, [onCreateScreen, cfg]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The steps ask for their tokens as soon as they show, so Möbius draws its
+  // paste field in the app-level token step's spot before any press. With Add
+  // to Slack that is only the app-level token, and that step shows only once
+  // this app's sign-in in SIGNIN_FILE is done (until then the ask would
+  // include the bot token, and the step has no spot for Möbius's card).
+  // Asked once per app these steps show for, whatever an earlier ask
+  // answered: a remembered Not now or pause may be settled since, and only a
+  // fresh ask puts a card in the spot.
+  const tokensAsked = useRef('')
+  const stepsReady = !!created && (!created.signin || (signin?.key === created.signin && signin.signedIn === true))
+  useEffect(() => {
+    if (!stepsReady || connected || asking) return
+    if (tokensAsked.current === created.appId) return
+    tokensAsked.current = created.appId
+    onAddTokens()
+  }, [stepsReady, connected, asking, created?.appId]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Once the bridge is verified to answer in Slack with this very app, it is
+  // set up: forget it, so a later outage never brings the setup steps back.
+  // An earlier app still (or briefly) connected keeps it, and with it
+  // Settings' Delete for the unfinished app.
+  useEffect(() => {
+    if (!created || !connectedApp || connectedApp !== created.appId) return
     setCreated(null)
     window.mobius.storage.set(CREATED, null).catch(() => {})
-  }, [connected, created])
+  }, [connectedApp, created])
 
   const problem = nameProblem(name)
   const busy = phase === 'checking' || phase === 'creating' || phase === 'renewing'
@@ -277,18 +434,18 @@ export function CreateApp({ token, needs, keysReady, connected, asking, onAddTok
   // Checking carries on by itself once they do. Creating only waits: one OK
   // wakes every Möbius for Slack window waiting for it, and Slack makes a new app
   // for every apps.manifest.create, so an OK given in Möbius's window never
-  // creates by itself; Create in Slack takes its own press here.
+  // creates by itself; Create takes its own press here.
   async function allowed(create, current) {
     let waited = false
-    const status = await waitForConfigKey(token, CREATE_REQUEST, {
+    const status = await waitForConfigKey(token, {
       live: current,
-      onWaiting: () => { waited = true; setWaiting(true); setMessage(`Allow Möbius for Slack to use your Slack configuration token ${ANSWER_WHERE}, pasting it there if it’s new. ${create ? 'Then press Create in Slack.' : 'Checking carries on by itself.'}`) },
+      onWaiting: () => { waited = true; setWaiting(true); setMessage(`Allow Möbius for Slack to use your Slack configuration token ${ANSWER_WHERE}, pasting it there if it’s new. ${create ? 'Then press Create.' : 'Checking carries on by itself.'}`) },
     })
     if (status === 'gone') return false
     setWaiting(false)
     if (status === 'granted' && create && waited) {
       press.current = null; setPhase('idle')
-      setMessage('Möbius for Slack may use your Slack configuration token now. Press Create in Slack to create the app.')
+      setMessage('Möbius for Slack may use your Slack configuration token now. Press Create to create the app.')
       return false
     }
     if (status === 'granted') { setMessage(''); return true }
@@ -333,7 +490,7 @@ export function CreateApp({ token, needs, keysReady, connected, asking, onAddTok
       // it, so nothing is saved and the owner deletes it and creates again.
       if (redirectUri && !kept) {
         setOrphan({ id: result.app_id, name: name.trim() }); setPhase('error')
-        setMessage(`Slack made ${name.trim()}, but Möbius couldn’t keep the details it needs for Add to Slack (${refused || 'no answer'}). Delete it below, then press Create in Slack again.`)
+        setMessage(`Slack made ${name.trim()}, but Möbius couldn’t keep the details it needs for Add to Slack (${refused || 'no answer'}). Delete it below, then press Create again.`)
         return
       }
       const entry = { appId: result.app_id, name: name.trim(), at: Date.now() }
@@ -355,10 +512,10 @@ export function CreateApp({ token, needs, keysReady, connected, asking, onAddTok
             ...(next.previous ? { previous: next.previous } : {}),
           })
         }
-        // Settings' permissions check follows the new app.
-        await window.mobius.storage.set(SAVED, { appId: result.app_id })
+        // Settings' Delete Slack app follows the new app, by the name it was made with.
+        await window.mobius.storage.set(SAVED, { appId: result.app_id, name: entry.name })
       } catch { /* the steps still show until this window closes */ }
-      if (entry.signin) askToSignIn(entry.signin)
+      // The Add to Slack step asks for entry.signin by itself once these steps show.
     } catch (err) {
       if (!current()) return
       setWaiting(false)
@@ -375,50 +532,66 @@ export function CreateApp({ token, needs, keysReady, connected, asking, onAddTok
     const mine = signin?.key === created.signin
     const signedIn = mine && signin.signedIn === true
     const allowed = signedIn || allow === 'granted'
-    const appTokenIn = appKey === 'granted'
-    const current = !allowed ? 1 : !signedIn ? 2 : !appTokenIn ? 3 : 4
+    // Permission to use slack-app-token isn't proof it holds this app's token:
+    // a key kept from an earlier app is allowed at once. Only the bridge can
+    // tell (it connects only when the token's app is the one signed in), and
+    // once it does this card is gone, so step 2 never ticks itself here and
+    // its directions stay until Slack connects.
+    const appTokenAllowed = appKey === 'granted'
+    const current = !signedIn ? 1 : 2
     return (
       <section className="sb-card sbc" aria-labelledby="sbc-made">
         <div className="sbc-head"><h2 id="sbc-made">Finish setting up {created.name}</h2></div>
         <p className="sbc-sub">
           <b>{created.name}</b> now exists in your Slack workspace with everything the bridge needs.
-          Allow it, add it to Slack and give it one token to switch it on.
+          Add it to Slack and give it one token to switch it on.
         </p>
         <IconNote created={created} />
         <ol className="sbc-steps">
-          <Step n={1} title="Allow Möbius for Slack to sign in" done={allowed} now={current === 1}>
-            <p className="sbc-step-how">Möbius asks you in a dialog over this window. Its details came straight from Slack, so there’s nothing to paste.</p>
-            {SIGNIN_WORDS[allow] && <p className="sbc-msg bad" role="alert">{SIGNIN_WORDS[allow]}</p>}
-            <div className="sbc-step-actions">
-              <button type="button" className="sb-btn small" onClick={() => askToSignIn(created.signin)} disabled={allowing}>
-                <Key width={16} height={16} aria-hidden="true" />{allowing ? 'Asking…' : allow === 'pending' ? 'Check again' : 'Allow'}
-              </button>
-            </div>
-          </Step>
-          <Step n={2} title="Add to Slack" done={signedIn} now={current === 2}>
+          <Step n={1} title="Add to Slack" done={signedIn} now={current === 1}>
             <p className="sbc-step-how">Press <b>Add to Slack</b>, pick your workspace and press <b>Allow</b>.{mine && signin.paste ? ' Then paste the address of the page that can’t load back here.' : ''} That installs {created.name} and signs the bridge in, with no bot token to copy.</p>
-            {current === 2 && mine && (
+            {current === 1 && allowed && mine && (
               <div className="sbc-step-actions">
                 <AddToSlack token={token} signin={signin} scopes={needs.scopes} small />
               </div>
             )}
-          </Step>
-          <Step n={3} title="Add its app-level token" done={appTokenIn} now={current === 3}>
-            <p className="sbc-step-how">Press <b>Get token in Slack</b>. Under <b>App-Level Tokens</b> press <b>Generate Token and Scopes</b>, add <code>connections:write</code> and generate. Copy the <code>xapp-…</code> token.</p>
-            <p className="sbc-step-how">Then press <b>Add app-level token</b>. Möbius asks you to allow it, and that’s where you paste it. If Settings › Keys already holds <code>slack-app-token</code> from another Slack app, replace its value there.</p>
-            <div className="sbc-step-actions">
-              <a className="sb-btn small quiet" href={l.appToken} target="_blank" rel="noreferrer">Get token in Slack<ExternalLink width={14} height={14} aria-hidden="true" /></a>
-              <button type="button" className="sb-btn small" onClick={onAddTokens} disabled={asking}>
-                <Key width={16} height={16} aria-hidden="true" />{asking ? 'Asking…' : 'Add app-level token'}
+            {/* Möbius usually allows the sign-in by itself (its details came
+                straight from Slack); only when it asks does this show. */}
+            {!allowed && SIGNIN_WORDS[allow] && <p className="sbc-msg bad" role="alert">{SIGNIN_WORDS[allow]}</p>}
+            {!allowed && allow === 'gone' && <p className="sbc-msg bad" role="alert">{signinGone(created.name)}</p>}
+            {!allowed && allow && allow !== 'gone' && <div className="sbc-step-actions">
+              <button type="button" className="sb-btn small" onClick={() => askToSignIn(created.signin)} disabled={allowing}>
+                <Key width={16} height={16} aria-hidden="true" />{allowing ? 'Asking…' : allow === 'pending' ? 'Check again' : 'Allow sign-in'}
               </button>
+            </div>}
+            {!allowed && <KeySpot name={created.signin} />}
+          </Step>
+          {/* Its title shows from the start; what to do, and Möbius's paste
+              field, only once Add to Slack is done. */}
+          <Step n={2} title="Add its app-level token" done={false} now={current === 2}>
+            {signedIn && <>
+            <TokenWalkthrough appId={appId} />
+            <div className="sbc-step-actions">
+              <a className="sb-btn small quiet" href={l.appToken} target="_blank" rel="noreferrer">Create app-level token in Slack<ExternalLink width={14} height={14} aria-hidden="true" /></a>
+              <Recheck states={[appKey]} asking={asking} onAddTokens={onAddTokens} />
             </div>
+            <TokenWords name={APP_KEY} state={appKey} />
+            <KeySpot name={APP_KEY} />
+            {/* Allowed: the bridge connects on its own once the token is this
+                app's, and then greets whoever pressed Add to Slack in a direct
+                message (greet_installer). */}
+            {appTokenAllowed && (
+              <p className="sbc-step-how" role="status">
+                Möbius for Slack may use <code>{APP_KEY}</code>. Waiting for Slack to connect {created.name}; it will message you in Slack when setup is done.
+                If it doesn’t within a few minutes, <code>{APP_KEY}</code> may still hold another Slack app’s token: replace its value in Settings › Keys with {created.name}’s.
+              </p>
+            )}
+            </>}
           </Step>
         </ol>
         <div className="sb-actions">
           <a className="sb-btn quiet" href={l.settings} target="_blank" rel="noreferrer">Open it in Slack<ExternalLink width={14} height={14} aria-hidden="true" /></a>
         </div>
-        <DeleteApp token={token} app={{ id: created.appId, name: created.name }} setup
-          label="Delete it and start over" onDeleted={(_id, gone) => { setCreated(null); setPhase('idle'); setMessage(gone ? `Forgot ${created.name} here, as you said it’s already deleted in Slack. Create a new app whenever you’re ready.` : `Deleted ${created.name} from Slack.`) }} />
       </section>
     )
   }
@@ -443,28 +616,44 @@ export function CreateApp({ token, needs, keysReady, connected, asking, onAddTok
             </div>
           </Step>
           <Step n={2} title="Get its app-level token" done={tokensIn} now={false}>
-            <p className="sbc-step-how">Press <b>Get token in Slack</b>. Under <b>App-Level Tokens</b> press <b>Generate Token and Scopes</b>, add <code>connections:write</code> and generate. Copy the <code>xapp-…</code> token.</p>
+            <TokenWalkthrough appId={appId} />
             <div className="sbc-step-actions">
-              <a className="sb-btn small quiet" href={l.appToken} target="_blank" rel="noreferrer">Get token in Slack<ExternalLink width={14} height={14} aria-hidden="true" /></a>
+              <a className="sb-btn small quiet" href={l.appToken} target="_blank" rel="noreferrer">Create app-level token in Slack<ExternalLink width={14} height={14} aria-hidden="true" /></a>
             </div>
           </Step>
           <Step n={3} title="Add both tokens to Möbius" done={tokensIn} now={current === 3}>
-            <p className="sbc-step-how">Press <b>Add Slack tokens</b>. Möbius asks you to allow each one, and that’s where you paste it. If Settings › Keys already holds <code>slack-bot-token</code> or <code>slack-app-token</code> from another Slack app, replace their values there with these new ones.</p>
-            <div className="sbc-step-actions">
-              <button type="button" className="sb-btn small" onClick={onAddTokens} disabled={asking}>
-                <Key width={16} height={16} aria-hidden="true" />{asking ? 'Asking…' : 'Add Slack tokens'}
-              </button>
-            </div>
+            <p className="sbc-step-how">Paste each one in its box below. If Settings › Keys already holds <code>slack-bot-token</code> or <code>slack-app-token</code> from another Slack app, replace their values there with these new ones.</p>
+            {recheckable([keys[BOT_KEY], appKey]) && (
+              <div className="sbc-step-actions">
+                <Recheck states={[keys[BOT_KEY], appKey]} asking={asking} onAddTokens={onAddTokens} />
+              </div>
+            )}
+            <TokenWords name={BOT_KEY} state={keys[BOT_KEY]} />
+            <TokenWords name={APP_KEY} state={appKey} />
+            <KeySpot name={BOT_KEY} />
+            <KeySpot name={APP_KEY} />
           </Step>
         </ol>
         <div className="sb-actions">
           <a className="sb-btn quiet" href={l.settings} target="_blank" rel="noreferrer">Open it in Slack<ExternalLink width={14} height={14} aria-hidden="true" /></a>
         </div>
-        <DeleteApp token={token} app={{ id: created.appId, name: created.name }} setup
-          label="Delete it and start over" onDeleted={(_id, gone) => { setCreated(null); setPhase('idle'); setMessage(gone ? `Forgot ${created.name} here, as you said it’s already deleted in Slack. Create a new app whenever you’re ready.` : `Deleted ${created.name} from Slack.`) }} />
       </section>
     )
   }
+
+  // Create stays off until the token is allowed and Slack takes it; this says why.
+  const tokenBad = typeof tokenCheck === 'object' || tokenCheck === 'renewing'
+  const tokenReady = cfg === 'granted' && (tokenCheck === 'ok' || tokenCheck === 'unknown')
+  const showHowTo = cfg !== 'granted' || tokenBad
+  const offWhy = tokenReady ? ''
+    : cfg === '' ? 'Checking for your configuration token…'
+    : cfg === 'pending' ? 'Create turns on once you paste your configuration token above.'
+    : cfg === 'denied' ? `You declined Möbius for Slack’s use of your configuration token. Allow it in Settings › Keys › ${CONFIG_KEY} to turn Create on.`
+    : cfg === 'paused' ? `Möbius for Slack’s use of your configuration token is paused. Switch it back on in Settings › Keys › ${CONFIG_KEY} to turn Create on.`
+    : cfg === 'error' ? 'Möbius couldn’t tell whether you have a configuration token.'
+    : tokenCheck === 'renewing' ? FRESH_WORDS.waiting
+    : tokenBad ? `${tokenCheck.bad} Paste a fresh one to turn Create on.`
+    : 'Checking your configuration token with Slack…'
 
   return (
     <section className="sb-card sbc" aria-labelledby="sbc-title">
@@ -476,26 +665,31 @@ export function CreateApp({ token, needs, keysReady, connected, asking, onAddTok
           aria-invalid={!!problem} aria-describedby="sbc-name-hint" />
         <span className="sbc-hint" id="sbc-name-hint">{problem || 'The name people @mention in Slack.'}</span>
       </label>
-      <details className="sbc-gets">
-        <summary>What it gets ({needs.scopes.length} permissions, {needs.events.length} events)</summary>
-        <ul>
-          {needs.scopes.map((s) => <li key={s}>Permission <code>{s}</code></li>)}
-          {needs.events.map((e) => <li key={e}>Event <code>{e}</code></li>)}
-        </ul>
-      </details>
-      <p className="sbc-label" style={{ margin: '0 0 6px' }}>Creating uses a Slack configuration token</p>
-      <ol className="sbc-token">
-        <li>Open <a href={CONFIG_TOKEN_PAGE} target="_blank" rel="noreferrer">Slack’s apps page</a>, scroll to <b>Your App Configuration Tokens</b> and press <b>Generate Token</b> for your workspace.</li>
-        <li>Copy the <b>Access Token</b> (it starts with <code>xoxe.xoxp-</code>), then press <b>Create in Slack</b>. Möbius asks you to allow it, and that’s where you paste it.</li>
-      </ol>
-      <p className="sbc-hint">It stays in your Möbius key vault and is only sent to slack.com. If Slack Bot Maker is connected to this workspace, the same token works. They last 12 hours.</p>
+      {/* Once the token is allowed the how-to goes; it comes back only if Slack refuses it. */}
+      {showHowTo && <>
+        <p className="sbc-label" style={{ margin: '0 0 6px' }}>Creating uses a Slack configuration token</p>
+        <div className="sbc-howto">
+          <Walkthrough appId={appId} video={CONFIG_TOKEN_VIDEO}>
+            <p className="sbc-token">
+              Press <b>Get configuration token in Slack</b>. Under <b>Your App Configuration Tokens</b> press <b>Generate Token</b> for your workspace and copy the <b>Access Token</b> (it starts with <code>xoxe.xoxp-</code>). {cfg === 'granted' ? <>Then press <b>Create</b>.</> : <>Paste it in the box below, then press <b>Create</b>.</>}
+            </p>
+          </Walkthrough>
+          <div className="sbc-step-actions">
+            <a className="sb-btn small quiet" href={CONFIG_TOKEN_PAGE} target="_blank" rel="noreferrer">Get configuration token in Slack<ExternalLink width={14} height={14} aria-hidden="true" /></a>
+          </div>
+        </div>
+      </>}
+      {!orphanOpen && <KeySpot name={CONFIG_KEY} />}
+      {cfgSaved && tokenReady && !message && (
+        <p className="sbc-msg ok" role="status">Configuration token saved. Press Create.</p>
+      )}
       {message && (
         <p className={`sbc-msg ${phase === 'error' ? 'bad' : phase === 'checked' ? 'ok' : ''}`}
           role={phase === 'error' ? 'alert' : 'status'}>{message}</p>
       )}
       {orphan && phase === 'error' && (
-        <DeleteApp token={token} app={orphan} setup label={`Delete ${orphan.name}`}
-          onDeleted={(_id, gone) => { setOrphan(null); setPhase('idle'); setMessage(`${gone ? `Forgot ${orphan.name} here, as you said it’s already deleted in Slack.` : `Deleted ${orphan.name} from Slack.`} Press Create in Slack to make it again.`) }} />
+        <DeleteApp token={token} app={orphan} setup label={`Delete ${orphan.name}`} onActive={setOrphanOpen}
+          onDeleted={(_id, gone) => { setOrphan(null); setPhase('idle'); setMessage(`${gone ? `Forgot ${orphan.name} here, as you said it’s already deleted in Slack.` : `Deleted ${orphan.name} from Slack.`} Press Create to make it again.`) }} />
       )}
       <div className="sb-actions">
         {orphan && phase === 'error' && (
@@ -506,15 +700,22 @@ export function CreateApp({ token, needs, keysReady, connected, asking, onAddTok
             <Key width={18} height={18} aria-hidden="true" />Paste a fresh token
           </button>
         )}
-        <button type="button" className={stale ? 'sb-btn quiet' : 'sb-btn'} onClick={() => run(true)} disabled={busy}>
-          {phase === 'creating' ? <Reload width={18} height={18} className="sbc-spin" aria-hidden="true" /> : <Plus width={18} height={18} aria-hidden="true" />}
-          {phase === 'creating' ? 'Creating…' : 'Create in Slack'}
-        </button>
-        <button type="button" className="sb-btn quiet" onClick={() => run(false)} disabled={busy}>
-          {phase === 'checking' ? 'Checking…' : 'Check with Slack'}
+        {tokenBad && (
+          <button type="button" className="sb-btn" onClick={renewToken} disabled={tokenCheck === 'renewing'}>
+            <Key width={18} height={18} aria-hidden="true" />Paste a fresh token
+          </button>
+        )}
+        {(cfg === 'error' || cfg === 'denied' || cfg === 'paused') && (
+          <button type="button" className="sb-btn quiet" onClick={() => { setCfg(''); checkConfigKey() }}>Check again</button>
+        )}
+        <button type="button" className={stale || tokenBad ? 'sb-btn quiet' : 'sb-btn'} onClick={() => run(true)}
+          disabled={busy || !tokenReady} aria-describedby={offWhy ? 'sbc-create-why' : undefined}>
+          {phase === 'creating' ? <Reload width={18} height={18} className="sbc-spin" aria-hidden="true" /> : null}
+          {phase === 'creating' ? 'Creating…' : 'Create'}
         </button>
         {waiting && <button type="button" className="sb-btn quiet" onClick={stopWaiting}>Stop waiting</button>}
       </div>
+      {offWhy && <p className={`sbc-hint${tokenBad || cfg === 'denied' || cfg === 'paused' || cfg === 'error' ? ' sbc-why-bad' : ''}`} id="sbc-create-why" role="status" style={{ marginTop: 10 }}>{offWhy}</p>}
     </section>
   )
 }
