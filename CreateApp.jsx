@@ -339,6 +339,9 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
     let status
     try { status = await askForConfigKey(token) } catch { status = 'error' }
     if (!live.current) return
+    noteCfg(status)
+  }
+  function noteCfg(status) {
     setCfg((was) => {
       if (was === 'pending' && status === 'granted') setCfgSaved(true)
       return status
@@ -380,8 +383,10 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
   // Declined or paused: the owner changes that in Settings › Keys, so ask
   // again when they come back (Check again does the same by hand). Create
   // stays off until the new answer is granted and Slack takes the token.
+  // Granted is asked again too: the token may have been deleted or switched
+  // off there meanwhile, and the how-to has to come back.
   useEffect(() => {
-    if (!onCreateScreen || (cfg !== 'denied' && cfg !== 'paused')) return undefined
+    if (!onCreateScreen || (cfg !== 'denied' && cfg !== 'paused' && cfg !== 'granted')) return undefined
     const off = window.mobius.onVisibilityChange?.((visible) => { if (visible) checkConfigKey() })
     return () => { off?.() }
   }, [onCreateScreen, cfg]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -439,10 +444,13 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
     let waited = false
     const status = await waitForConfigKey(token, {
       live: current,
-      onWaiting: () => { waited = true; setWaiting(true); setMessage(`Allow Möbius for Slack to use your Slack configuration token ${ANSWER_WHERE}, pasting it there if it’s new. ${create ? 'Then press Create.' : 'Checking carries on by itself.'}`) },
+      // The answer on opening may be out of date (the token deleted or
+      // switched off since): the how-to and its walkthrough show again.
+      onWaiting: () => { waited = true; setWaiting(true); noteCfg('pending'); setMessage(`Allow Möbius for Slack to use your Slack configuration token ${ANSWER_WHERE}, pasting it there if it’s new. ${create ? 'Then press Create.' : 'Checking carries on by itself.'}`) },
     })
     if (status === 'gone') return false
     setWaiting(false)
+    noteCfg(status)
     if (status === 'granted' && create && waited) {
       press.current = null; setPhase('idle')
       setMessage('Möbius for Slack may use your Slack configuration token now. Press Create to create the app.')
