@@ -146,6 +146,7 @@ const CSS = `
     background: var(--accent-fill, var(--accent)); color: var(--accent-fg, #fff); font: 700 11px/18px var(--font);
     text-align: center; font-variant-numeric: tabular-nums; }
   .sb-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .sb-page-head h1 { font-size: 22px; margin: 4px 0 6px; font-weight: 650; }
   @media (max-width: 980px) {
     .sb-layout { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0; }
     .sb-main { padding: 0 18px 48px; }
@@ -173,7 +174,6 @@ const CSS = `
   .sb-pill-count { font-size: 12px; font-weight: 600; min-width: 22px; padding: 1px 7px; border-radius: 99px;
     background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--muted); text-align: center; }
   .sb-pill-count.alert { background: var(--accent-fill); color: var(--accent-fg); }
-  .sb-page-head h1 { font-size: 22px; margin: 4px 0 6px; font-weight: 650; }
   .sb-wrap { max-width: 860px; display: flex; flex-direction: column; gap: 16px; }
   .sb-hero { display: flex; gap: 16px; align-items: center; padding: 20px; border-radius: 16px;
     background: var(--surface); border: 1px solid var(--border); }
