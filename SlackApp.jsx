@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Key, Trash } from '@openai/apps-sdk-ui/components/Icon'
 import { SIGNIN_FILE } from './SignIn.jsx'
 
@@ -919,6 +919,11 @@ function useKnownApp(status, signin) {
 // journal is still open.
 export function DeleteAppCard({ token, status, deleted, signin, botKey, botReady, owed, onDeleted }) {
   const { app, unfinished } = useKnownApp(status, signin)
+  // Which Delete is under way ('current' | 'unfinished' | ''): the other steps
+  // aside until it settles, so only one confirmation (with the one spot for
+  // its configuration-token prompt) shows.
+  const [open, setOpen] = useState('')
+  const opened = (which) => (on) => setOpen((was) => (on ? which : was === which ? '' : was))
   // A finished one stays to say what happened (keys left to delete by hand too).
   if (owed && (owed.phase !== 'done' || owed.message)) return <OwedCleanup owed={owed} />
   const gone = stillDeleted(deleted, status, signin) && (!app?.id || app.id === deleted.appId)
@@ -929,7 +934,7 @@ export function DeleteAppCard({ token, status, deleted, signin, botKey, botReady
   return (
     <section className="sb-card" aria-labelledby="sbd-card">
       <h2 id="sbd-card">Delete Slack app</h2>
-      {current && <>
+      {current && open !== 'unfinished' && <>
         <p className="sb-sub" style={{ margin: 0 }}>
           Removes {app?.bot
             ? <>the Slack app <a href={`https://api.slack.com/apps/${app.id}`} target="_blank" rel="noreferrer"><code>{app.id}</code></a>, whose bot is <b>{app.bot}</b>,</>
@@ -937,17 +942,17 @@ export function DeleteAppCard({ token, status, deleted, signin, botKey, botReady
           example to start over with Create new app. To use a different app instead, you can also just
           replace its tokens above.
         </p>
-        <DeleteApp token={token} app={app} botKey={botKey} botReady={botReady} onDeleted={onDeleted} />
+        <DeleteApp token={token} app={app} botKey={botKey} botReady={botReady} onDeleted={onDeleted} onActive={opened('current')} />
       </>}
       {/* Create new app made another app that isn't set up yet: Home shows
           its steps, and this deletes exactly that one, never the app above. */}
-      {unfinished && <>
-        <p className="sb-sub" style={{ margin: current ? '16px 0 0' : 0 }}>
+      {unfinished && open !== 'current' && <>
+        <p className="sb-sub" style={{ margin: current && open !== 'unfinished' ? '16px 0 0' : 0 }}>
           {unfinished.name ? <b>{unfinished.name}</b> : unfinishedName}, the app Create new app made
           (<a href={`https://api.slack.com/apps/${unfinished.id}`} target="_blank" rel="noreferrer"><code>{unfinished.id}</code></a>), isn’t set up yet.
           Delete it to start over.
         </p>
-        <DeleteApp token={token} app={unfinished} setup label={`Delete ${unfinishedName}`} onDeleted={onDeleted} />
+        <DeleteApp token={token} app={unfinished} setup label={`Delete ${unfinishedName}`} onDeleted={onDeleted} onActive={opened('unfinished')} />
       </>}
     </section>
   )
@@ -964,6 +969,8 @@ const NO_SUCH_APP = new Set(['app_not_found', 'invalid_app_id'])
 // Möbius never sent it (vault, signin). Anything else, a lost or unreadable
 // answer above all, may have deleted the app.
 const DEFINITE = new Set(['slack', 'stale-config', 'vault', 'signin'])
+// A delete's phases from Delete's press until it settles (see DeleteApp's onActive).
+const ACTIVE = new Set(['finding', 'confirm', 'deleting', 'renewing', 'allowing', 'needs-key', 'asking', 'cleaning', 'owed'])
 
 // app: { id, name } when known. Without an id, the bot key (botKey, when
 // botReady) names the app before the confirmation is shown, and that exact
@@ -972,7 +979,10 @@ const DEFINITE = new Set(['slack', 'stale-config', 'vault', 'signin'])
 // is gone).
 // setup: an app made here that the bridge never connected with, so deleting
 // it leaves no note for Home and doesn't say the bridge disconnects.
-export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = false, label = 'Delete Slack app', setup = false }) {
+// onActive(open): whether this delete is under way (from Delete's press until
+// it settles), so a page with another Delete or a key spot for the same token
+// can step aside: one confirmation, and one spot for its token prompt, at a time.
+export function DeleteApp({ token, app, botKey, botReady, onDeleted, onActive, small = false, label = 'Delete Slack app', setup = false }) {
   const [phase, setPhase] = useState('idle') // idle | finding | confirm | deleting | renewing | allowing | needs-key | asking | cleaning | owed | error | done
   const [message, setMessage] = useState('')
   const [stale, setStale] = useState('') // Slack's words, while the owner declined a fresh token
@@ -990,6 +1000,10 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
   shownId.current = app?.id || ''
   useEffect(() => () => { live.current = false }, [])
   useEffect(() => { if (phase === 'confirm') confirmRef.current?.focus() }, [phase])
+  const titleId = useId() // each confirmation is named by its own heading
+  const active = ACTIVE.has(phase)
+  useEffect(() => { onActive?.(active) }, [active]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => { onActive?.(false) }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const nameOf = (t) => t?.name || (t?.appId ? `the Slack app ${t.appId}` : 'the bridge’s Slack app')
   const name = nameOf(target || (app?.id ? { appId: app.id, name: app.name } : null))
@@ -1240,11 +1254,11 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, small = fal
         </div>
       )}
       {confirming && (
-        <div className="sbd-confirm" role="group" aria-labelledby="sbd-title">
-          <h3 id="sbd-title" tabIndex={-1} ref={confirmRef}>Delete {name} from Slack?</h3>
+        <div className="sbd-confirm" role="group" aria-labelledby={titleId}>
+          <h3 id={titleId} tabIndex={-1} ref={confirmRef}>Delete {name} from Slack?</h3>
           <ul>
             <li>Slack removes the app and its bot from your workspace, for everyone. It can’t be undone.</li>
-            <li>{setup ? 'Its tokens stop working, and Möbius removes them.' : 'The bridge disconnects, and Möbius removes the app’s tokens, which stop working.'} Your Slack configuration token is removed too; Create new app asks for a fresh one.</li>
+            <li>{setup ? 'Its tokens stop working, and Möbius removes them.' : 'The bridge disconnects, and Möbius removes the app’s tokens, which stop working.'} Your Slack configuration token stays in Settings › Keys, so Create new app can use it right away; delete it there if you no longer want it.</li>
             <li>Your Team list is cleared, and Gmail and Google Meet are turned off in Integrations.</li>
             <li>Channels, skills and schedules in Möbius for Slack stay, ready for a new app.</li>
           </ul>

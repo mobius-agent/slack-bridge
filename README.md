@@ -579,7 +579,7 @@ it, the card says where to add one by hand). It borrows a Slack configuration
 token (`slack-config-token`, the same key Slack Bot Maker uses) from the key
 vault for just those three methods. The card then lists the remaining steps: install it,
 generate its app-level token, and add both tokens. It remembers the new app in
-`created-app.json` until the bridge connects, and then the card disappears.
+`created-app.json` until the bridge's status shows it connected with that very app (`bot.app` with `bot.verified`), and then the card disappears; an earlier app still connecting keeps the record. Settings shows one Delete confirmation at a time, each named by its own heading, and while a Delete is under way it holds the only spot for the configuration-token prompt (the Create form's spot steps aside for its recovery Delete).
 To drop a made app and start another, **Delete Slack app** in Settings deletes
 it in Slack and clears the card (see **Delete Slack app** below). A finished
 delete in Settings goes back to Home, which says what was deleted on the

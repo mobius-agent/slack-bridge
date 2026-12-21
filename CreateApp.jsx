@@ -246,15 +246,19 @@ const signinGone = (name) => `Its sign-in was deleted from Settings › Keys, so
 // app-level token are allowed; connected: a Slack app is connected.
 // signin: SignIn.jsx useBotSignin; keys: each token's request status by key
 // name (undefined until asked); liveKey: the key the bridge's bot answers with,
-// from its status.
+// from its status; connectedApp: the Slack app the bridge is verified to
+// answer with while connected ('' otherwise).
 // notice: what Settings' Delete Slack app just did, shown until the owner moves on.
-export function CreateApp({ token, appId, needs, keysReady, connected, asking, onAddTokens, signin, keys = {}, liveKey, notice = '' }) {
+export function CreateApp({ token, appId, needs, keysReady, connected, connectedApp = '', asking, onAddTokens, signin, keys = {}, liveKey, notice = '' }) {
   const appKey = keys[APP_KEY]
   const [name, setName] = useState(DEFAULT_NAME)
   const [phase, setPhase] = useState('idle') // idle | checking | creating | needs-key | checked | error
   const [message, setMessage] = useState(notice)
   const [created, setCreated] = useState(null) // { appId, name, at, signin? }
   const [orphan, setOrphan] = useState(null) // { id, name }: made for Add to Slack, but the vault didn't keep its client
+  // Its Delete is under way: the form's token spot steps aside, so Möbius asks
+  // for the configuration token in that confirmation, the only spot showing.
+  const [orphanOpen, setOrphanOpen] = useState(false)
   const [loaded, setLoaded] = useState(false)
   // Add to Slack's return address (LOCAL_RETURN: the owner pastes it back);
   // null: paste tokens as before; undefined: still asking.
@@ -399,13 +403,15 @@ export function CreateApp({ token, appId, needs, keysReady, connected, asking, o
     onAddTokens()
   }, [stepsReady, connected, asking, created?.appId]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Once the bridge answers in Slack the app is set up: forget it, so a
-  // later outage never brings the setup steps back.
+  // Once the bridge is verified to answer in Slack with this very app, it is
+  // set up: forget it, so a later outage never brings the setup steps back.
+  // An earlier app still (or briefly) connected keeps it, and with it
+  // Settings' Delete for the unfinished app.
   useEffect(() => {
-    if (!connected || !created) return
+    if (!created || !connectedApp || connectedApp !== created.appId) return
     setCreated(null)
     window.mobius.storage.set(CREATED, null).catch(() => {})
-  }, [connected, created])
+  }, [connectedApp, created])
 
   const problem = nameProblem(name)
   const busy = phase === 'checking' || phase === 'creating' || phase === 'renewing'
@@ -673,7 +679,7 @@ export function CreateApp({ token, appId, needs, keysReady, connected, asking, o
           </div>
         </div>
       </>}
-      <KeySpot name={CONFIG_KEY} />
+      {!orphanOpen && <KeySpot name={CONFIG_KEY} />}
       {cfgSaved && tokenReady && !message && (
         <p className="sbc-msg ok" role="status">Configuration token saved. Press Create.</p>
       )}
@@ -682,7 +688,7 @@ export function CreateApp({ token, appId, needs, keysReady, connected, asking, o
           role={phase === 'error' ? 'alert' : 'status'}>{message}</p>
       )}
       {orphan && phase === 'error' && (
-        <DeleteApp token={token} app={orphan} setup label={`Delete ${orphan.name}`}
+        <DeleteApp token={token} app={orphan} setup label={`Delete ${orphan.name}`} onActive={setOrphanOpen}
           onDeleted={(_id, gone) => { setOrphan(null); setPhase('idle'); setMessage(`${gone ? `Forgot ${orphan.name} here, as you said it’s already deleted in Slack.` : `Deleted ${orphan.name} from Slack.`} Press Create to make it again.`) }} />
       )}
       <div className="sb-actions">
