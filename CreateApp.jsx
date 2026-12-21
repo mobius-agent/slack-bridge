@@ -20,7 +20,7 @@ import { AddToSlack, LOCAL_RETURN, SIGNIN_FILE, askForSignin, keepHeader, nextSi
 // the address Slack's tab ends on.
 
 const CREATED = 'created-app.json' // { appId, name, at, signin?, previous? }: the app made here, until it connects
-const SAVED = 'slack-app.json' // SlackApp.jsx's remembered app id
+const SAVED = 'slack-app.json' // SlackApp.jsx's remembered app: { appId, name }
 const CONFIG_TOKEN_PAGE = 'https://api.slack.com/apps'
 const COLOR = '#4A154B'
 const NAME_MAX = 35
@@ -152,17 +152,21 @@ const CONFIG_TOKEN_VIDEO = {
 
 // Plays silently on a loop; with reduced motion it waits for a press. The
 // written directions (children) show until the recording actually loads, so
-// a missing file or network never shows an empty box.
+// a missing file or network never shows an empty box. Metadata alone doesn't
+// mean the frames play: a fetch or decode that fails later brings the
+// directions back for good.
 function Walkthrough({ appId, video, children }) {
   const [still] = useState(() => !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
   const [ready, setReady] = useState(false)
+  const [failed, setFailed] = useState(false)
   const at = (path) => `/app-assets/by-id/${appId}/${path}`
   return <>
-    {!ready && children}
-    {appId && (
+    {(!ready || failed) && children}
+    {appId && !failed && (
       <video className="sbc-video" src={at(video.src)} poster={at(video.still)} width={600} height={600}
         ref={(v) => { if (v) v.muted = true }} muted loop playsInline autoPlay={!still} controls hidden={!ready}
-        preload={still ? 'metadata' : 'auto'} aria-label={video.words} onLoadedMetadata={() => setReady(true)} />
+        preload={still ? 'metadata' : 'auto'} aria-label={video.words} onLoadedMetadata={() => setReady(true)}
+        onError={() => setFailed(true)} />
     )}
   </>
 }
@@ -204,14 +208,27 @@ function Step({ n, title, done, now, children }) {
   )
 }
 
-// Why the app-level token step's box shows nothing: the owner said Not now, paused the key, or
-// the vault didn't answer (Try again asks once more).
-function TokenWords({ state }) {
-  const words = state === 'denied' || state === 'sites-denied'
-    ? `You declined Möbius for Slack’s use of ${APP_KEY}. Allow it in Settings › Keys › ${APP_KEY}.`
-    : state === 'paused' ? `Möbius for Slack’s use of ${APP_KEY} is paused. Switch it back on in Settings › Keys › ${APP_KEY}.`
-      : state === 'error' ? 'Möbius couldn’t ask your key vault for the token.' : ''
+// Why a token step's box shows nothing for key `name`: the owner said Not now, paused the key, or
+// the vault didn't answer. A declined image download (sites-denied) is settled and needs nothing.
+function TokenWords({ name, state }) {
+  const words = state === 'denied'
+    ? `You declined Möbius for Slack’s use of ${name}. Allow it in Settings › Keys › ${name}, then press Check again.`
+    : state === 'paused' ? `Möbius for Slack’s use of ${name} is paused. Switch it back on in Settings › Keys › ${name}, then press Check again.`
+      : state === 'error' ? `Möbius couldn’t ask your key vault for ${name}.` : ''
   return words ? <p className="sbc-msg bad" role="alert">{words}</p> : null
+}
+
+// The answers that leave no card in a token step's spot: each required key in
+// one gets its own words above, and one button asks for every key again.
+const RECHECK = new Set(['error', 'denied', 'paused'])
+const recheckable = (states) => states.some((s) => RECHECK.has(s))
+function Recheck({ states, asking, onAddTokens }) {
+  if (!recheckable(states)) return null
+  return (
+    <button type="button" className="sb-btn small" onClick={onAddTokens} disabled={asking}>
+      <Key width={16} height={16} aria-hidden="true" />{asking ? 'Asking…' : states.includes('error') ? 'Try again' : 'Check again'}
+    </button>
+  )
 }
 
 const SIGNIN_WORDS = {
@@ -227,10 +244,12 @@ const signinGone = (name) => `Its sign-in was deleted from Settings › Keys, so
 // replacing a connected app from here.
 // keysReady: the bot's key (pasted token or Add to Slack sign-in) and the
 // app-level token are allowed; connected: a Slack app is connected.
-// signin: SignIn.jsx useBotSignin; appKey: the app-level token's request status;
-// liveKey: the key the bridge's bot answers with, from its status.
+// signin: SignIn.jsx useBotSignin; keys: each token's request status by key
+// name (undefined until asked); liveKey: the key the bridge's bot answers with,
+// from its status.
 // notice: what Settings' Delete Slack app just did, shown until the owner moves on.
-export function CreateApp({ token, appId, needs, keysReady, connected, asking, onAddTokens, signin, appKey, liveKey, notice = '' }) {
+export function CreateApp({ token, appId, needs, keysReady, connected, asking, onAddTokens, signin, keys = {}, liveKey, notice = '' }) {
+  const appKey = keys[APP_KEY]
   const [name, setName] = useState(DEFAULT_NAME)
   const [phase, setPhase] = useState('idle') // idle | checking | creating | needs-key | checked | error
   const [message, setMessage] = useState(notice)
@@ -354,20 +373,31 @@ export function CreateApp({ token, appId, needs, keysReady, connected, asking, o
     const timer = setInterval(() => { if (window.mobius.visible !== false) checkConfigKey() }, 4000)
     return () => clearInterval(timer)
   }, [onCreateScreen, cfg]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Declined or paused: the owner changes that in Settings › Keys, so ask
+  // again when they come back (Check again does the same by hand). Create
+  // stays off until the new answer is granted and Slack takes the token.
+  useEffect(() => {
+    if (!onCreateScreen || (cfg !== 'denied' && cfg !== 'paused')) return undefined
+    const off = window.mobius.onVisibilityChange?.((visible) => { if (visible) checkConfigKey() })
+    return () => { off?.() }
+  }, [onCreateScreen, cfg]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // The steps ask for their tokens as soon as they show, so Möbius draws its
   // paste field in the app-level token step's spot before any press. With Add
   // to Slack that is only the app-level token, and that step shows only once
   // this app's sign-in in SIGNIN_FILE is done (until then the ask would
   // include the bot token, and the step has no spot for Möbius's card).
+  // Asked once per app these steps show for, whatever an earlier ask
+  // answered: a remembered Not now or pause may be settled since, and only a
+  // fresh ask puts a card in the spot.
   const tokensAsked = useRef('')
   const stepsReady = !!created && (!created.signin || (signin?.key === created.signin && signin.signedIn === true))
   useEffect(() => {
-    if (!stepsReady || connected || asking || appKey !== undefined) return
+    if (!stepsReady || connected || asking) return
     if (tokensAsked.current === created.appId) return
     tokensAsked.current = created.appId
     onAddTokens()
-  }, [stepsReady, connected, asking, appKey, created?.appId]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [stepsReady, connected, asking, created?.appId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Once the bridge answers in Slack the app is set up: forget it, so a
   // later outage never brings the setup steps back.
@@ -476,8 +506,8 @@ export function CreateApp({ token, appId, needs, keysReady, connected, asking, o
             ...(next.previous ? { previous: next.previous } : {}),
           })
         }
-        // Settings' permissions check follows the new app.
-        await window.mobius.storage.set(SAVED, { appId: result.app_id })
+        // Settings' Delete Slack app follows the new app, by the name it was made with.
+        await window.mobius.storage.set(SAVED, { appId: result.app_id, name: entry.name })
       } catch { /* the steps still show until this window closes */ }
       // The Add to Slack step asks for entry.signin by itself once these steps show.
     } catch (err) {
@@ -496,8 +526,13 @@ export function CreateApp({ token, appId, needs, keysReady, connected, asking, o
     const mine = signin?.key === created.signin
     const signedIn = mine && signin.signedIn === true
     const allowed = signedIn || allow === 'granted'
-    const appTokenIn = appKey === 'granted'
-    const current = !signedIn ? 1 : !appTokenIn ? 2 : 3
+    // Permission to use slack-app-token isn't proof it holds this app's token:
+    // a key kept from an earlier app is allowed at once. Only the bridge can
+    // tell (it connects only when the token's app is the one signed in), and
+    // once it does this card is gone, so step 2 never ticks itself here and
+    // its directions stay until Slack connects.
+    const appTokenAllowed = appKey === 'granted'
+    const current = !signedIn ? 1 : 2
     return (
       <section className="sb-card sbc" aria-labelledby="sbc-made">
         <div className="sbc-head"><h2 id="sbc-made">Finish setting up {created.name}</h2></div>
@@ -527,29 +562,27 @@ export function CreateApp({ token, appId, needs, keysReady, connected, asking, o
           </Step>
           {/* Its title shows from the start; what to do, and Möbius's paste
               field, only once Add to Slack is done. */}
-          <Step n={2} title="Add its app-level token" done={appTokenIn} now={current === 2}>
+          <Step n={2} title="Add its app-level token" done={false} now={current === 2}>
             {signedIn && <>
             <TokenWalkthrough appId={appId} />
             <div className="sbc-step-actions">
               <a className="sb-btn small quiet" href={l.appToken} target="_blank" rel="noreferrer">Create app-level token in Slack<ExternalLink width={14} height={14} aria-hidden="true" /></a>
-              {appKey === 'error' && (
-                <button type="button" className="sb-btn small" onClick={onAddTokens} disabled={asking}>
-                  <Key width={16} height={16} aria-hidden="true" />{asking ? 'Asking…' : 'Try again'}
-                </button>
-              )}
+              <Recheck states={[appKey]} asking={asking} onAddTokens={onAddTokens} />
             </div>
-            <TokenWords state={appKey} />
+            <TokenWords name={APP_KEY} state={appKey} />
             <KeySpot name={APP_KEY} />
+            {/* Allowed: the bridge connects on its own once the token is this
+                app's, and then greets whoever pressed Add to Slack in a direct
+                message (greet_installer). */}
+            {appTokenAllowed && (
+              <p className="sbc-step-how" role="status">
+                Möbius for Slack may use <code>{APP_KEY}</code>. Waiting for Slack to connect {created.name}; it will message you in Slack when setup is done.
+                If it doesn’t within a few minutes, <code>{APP_KEY}</code> may still hold another Slack app’s token: replace its value in Settings › Keys with {created.name}’s.
+              </p>
+            )}
             </>}
           </Step>
         </ol>
-        {/* Both steps done: the bridge connects on its own and then greets
-            whoever pressed Add to Slack in a direct message (greet_installer). */}
-        {current === 3 && (
-          <p className="sbc-msg ok" role="status">
-            You’re all set. Waiting for Slack to finish connecting {created.name}; it will message you in Slack when setup is done.
-          </p>
-        )}
         <div className="sb-actions">
           <a className="sb-btn quiet" href={l.settings} target="_blank" rel="noreferrer">Open it in Slack<ExternalLink width={14} height={14} aria-hidden="true" /></a>
         </div>
@@ -584,14 +617,13 @@ export function CreateApp({ token, appId, needs, keysReady, connected, asking, o
           </Step>
           <Step n={3} title="Add both tokens to Möbius" done={tokensIn} now={current === 3}>
             <p className="sbc-step-how">Paste each one in its box below. If Settings › Keys already holds <code>slack-bot-token</code> or <code>slack-app-token</code> from another Slack app, replace their values there with these new ones.</p>
-            {appKey === 'error' && (
+            {recheckable([keys[BOT_KEY], appKey]) && (
               <div className="sbc-step-actions">
-                <button type="button" className="sb-btn small" onClick={onAddTokens} disabled={asking}>
-                  <Key width={16} height={16} aria-hidden="true" />{asking ? 'Asking…' : 'Try again'}
-                </button>
+                <Recheck states={[keys[BOT_KEY], appKey]} asking={asking} onAddTokens={onAddTokens} />
               </div>
             )}
-            <TokenWords state={appKey} />
+            <TokenWords name={BOT_KEY} state={keys[BOT_KEY]} />
+            <TokenWords name={APP_KEY} state={appKey} />
             <KeySpot name={BOT_KEY} />
             <KeySpot name={APP_KEY} />
           </Step>
@@ -667,7 +699,7 @@ export function CreateApp({ token, appId, needs, keysReady, connected, asking, o
             <Key width={18} height={18} aria-hidden="true" />Paste a fresh token
           </button>
         )}
-        {cfg === 'error' && (
+        {(cfg === 'error' || cfg === 'denied' || cfg === 'paused') && (
           <button type="button" className="sb-btn quiet" onClick={() => { setCfg(''); checkConfigKey() }}>Check again</button>
         )}
         <button type="button" className={stale || tokenBad ? 'sb-btn quiet' : 'sb-btn'} onClick={() => run(true)}

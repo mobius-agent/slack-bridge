@@ -1135,7 +1135,7 @@ export default function App({ token, appId }) {
         {error && <p className="sb-note" role="alert">{error}</p>}
 
         <CreateApp token={token} appId={appId} needs={NEEDS} keysReady={keysReady} connected={appConnected}
-          asking={asking} onAddTokens={askForKeys} signin={signin} appKey={keys[APP_KEY]} liveKey={status?.bot?.key}
+          asking={asking} onAddTokens={askForKeys} signin={signin} keys={keys} liveKey={status?.bot?.key}
           notice={deletedNote} />
 
         {fresh && status?.confinement === 'unavailable' && (

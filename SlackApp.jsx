@@ -884,43 +884,71 @@ export function stillDeleted(deleted, status, signin) {
 }
 
 // The app Settings offers to delete: the one the bridge answers with, else
-// the one recorded on setting up or checking it.
+// the one recorded on setting up or checking it. unfinished: an app Create
+// new app made that isn't the one the bridge answers with (CREATED), which
+// gets its own Delete.
 function useKnownApp(status, signin) {
-  const [known, setKnown] = useState(null)
+  const [records, setRecords] = useState({}) // { created, saved, signin }: CREATED, SAVED, SIGNIN_FILE
   useEffect(() => {
     const store = window.mobius.storage
     const read = (key) => store.get(key).catch(() => null)
-    Promise.all([read(CREATED), read(SAVED), read(SIGNIN_FILE)]).then(([created, saved, signin]) => {
-      if (created?.appId) setKnown({ id: created.appId, name: created.name || '' })
-      else if (saved?.appId) setKnown({ id: saved.appId, name: '' })
-      else if (signin?.appId) setKnown({ id: signin.appId, name: '' })
-    })
+    Promise.all([read(CREATED), read(SAVED), read(SIGNIN_FILE)])
+      .then(([created, saved, signin]) => setRecords({ created, saved, signin }))
   }, [])
+  const { created, saved } = records
+  const made = created?.appId ? { id: created.appId, name: created.name || '' } : null
   const live = liveApp(status, signin)
-  // The app's own name, never the bot's @handle, which Slack numbers when taken (mobius2).
-  if (live) return { id: live, name: status.bot.app_name || (known?.id === live ? known.name : '') }
-  return known
+  if (!live) {
+    const app = made || (saved?.appId ? { id: saved.appId, name: saved.name || '' }
+      : records.signin?.appId ? { id: records.signin.appId, name: '' } : null)
+    return { app, unfinished: null }
+  }
+  // A name recorded for this exact app is its own. Without one, Slack's name
+  // for the bot (bots.info) is shown as the bot's, with the app's id: a bot
+  // and its app may be named differently.
+  const name = [created, saved].find((r) => r?.appId === live && r.name)?.name || ''
+  const bot = !name && status.bot.title ? status.bot.title : ''
+  return {
+    app: { id: live, name: name || (bot ? `the Slack app ${live} (bot ${bot})` : ''), bot },
+    unfinished: made && made.id !== live ? made : null,
+  }
 }
 
 // Settings' Delete Slack app card. deleted: DELETED_FILE's record; signin:
 // useBotSignin's { key, appId }; owed: useOwedCleanup's, while a delete's
 // journal is still open.
 export function DeleteAppCard({ token, status, deleted, signin, botKey, botReady, owed, onDeleted }) {
-  const app = useKnownApp(status, signin)
+  const { app, unfinished } = useKnownApp(status, signin)
   // A finished one stays to say what happened (keys left to delete by hand too).
   if (owed && (owed.phase !== 'done' || owed.message)) return <OwedCleanup owed={owed} />
   const gone = stillDeleted(deleted, status, signin) && (!app?.id || app.id === deleted.appId)
   // A deleted app leaves nothing to delete, and no "deleted" note either.
-  if (gone || (!app?.id && !botReady)) return null
+  const current = !gone && (!!app?.id || botReady)
+  if (!current && !unfinished) return null
+  const unfinishedName = unfinished?.name || `the Slack app ${unfinished?.id}`
   return (
     <section className="sb-card" aria-labelledby="sbd-card">
       <h2 id="sbd-card">Delete Slack app</h2>
-      <p className="sb-sub" style={{ margin: 0 }}>
-        Removes {app?.name ? <b>{app.name}</b> : 'the bridge’s Slack app'} from your Slack workspace, for
-        example to start over with Create new app. To use a different app instead, you can also just
-        replace its tokens above.
-      </p>
-      <DeleteApp token={token} app={app} botKey={botKey} botReady={botReady} onDeleted={onDeleted} />
+      {current && <>
+        <p className="sb-sub" style={{ margin: 0 }}>
+          Removes {app?.bot
+            ? <>the Slack app <a href={`https://api.slack.com/apps/${app.id}`} target="_blank" rel="noreferrer"><code>{app.id}</code></a>, whose bot is <b>{app.bot}</b>,</>
+            : app?.name ? <b>{app.name}</b> : 'the bridge’s Slack app'} from your Slack workspace, for
+          example to start over with Create new app. To use a different app instead, you can also just
+          replace its tokens above.
+        </p>
+        <DeleteApp token={token} app={app} botKey={botKey} botReady={botReady} onDeleted={onDeleted} />
+      </>}
+      {/* Create new app made another app that isn't set up yet: Home shows
+          its steps, and this deletes exactly that one, never the app above. */}
+      {unfinished && <>
+        <p className="sb-sub" style={{ margin: current ? '16px 0 0' : 0 }}>
+          {unfinished.name ? <b>{unfinished.name}</b> : unfinishedName}, the app Create new app made
+          (<a href={`https://api.slack.com/apps/${unfinished.id}`} target="_blank" rel="noreferrer"><code>{unfinished.id}</code></a>), isn’t set up yet.
+          Delete it to start over.
+        </p>
+        <DeleteApp token={token} app={unfinished} setup label={`Delete ${unfinishedName}`} onDeleted={onDeleted} />
+      </>}
     </section>
   )
 }

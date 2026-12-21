@@ -588,10 +588,20 @@ Create form until the owner moves to another page. The Create form asks for
 form's own spot before any press; **Create** stays off, with a line saying why,
 until the token is allowed and Slack takes it (an `apps.manifest.validate`
 check, which makes nothing; a rejected token offers **Paste a fresh token**).
-The setup steps ask for their tokens as soon as they show (with Add to Slack
-only `slack-app-token`, once the sign-in is the new app's), so Möbius draws the
-paste field in the app-level token step's own spot; the step says why when it was declined or
-paused, and offers **Try again** when the vault didn't answer. Settings' token
+A declined or paused `slack-config-token` offers **Check again** and is asked
+again when the owner comes back to the window; Create stays off until that
+answer is granted. The token steps show Slack walkthrough videos; their
+written directions show until a video loads and come back if it fails to play.
+The setup steps ask for their tokens as soon as they show, once for each new
+app whatever an earlier ask answered (with Add to Slack only
+`slack-app-token`, once the sign-in is the new app's), so Möbius draws the
+paste field in the token step's own spot. For each required token the step
+says why when it was declined or paused, or the vault didn't answer, and
+offers **Check again** (or **Try again**) to ask for them again. Allowing
+`slack-app-token` doesn't finish the Add to Slack step: a key kept from an
+earlier app is allowed at once, so the step keeps its directions and says
+to replace the key's value if Slack doesn't connect, until the bridge
+connects with the new app and the card goes. Settings' token
 rows still ask only on **Add Slack tokens** / **Add app-level token**. When Create, Delete or the permissions
 check has to wait for the owner to allow `slack-config-token`, the card says
 so (and, as on the app's own page where Möbius draws no key window, to open
@@ -622,10 +632,14 @@ takes `renew`.
 To move to a different Slack app later, swap its tokens into `slack-bot-token`
 and `slack-app-token` in Settings › Keys.
 **Delete Slack app** (Settings, and the setup card for an app Möbius couldn't finish) deletes the app through
-`apps.manifest.delete`, then gives up the keys holding its tokens
-(`POST /api/keys/<key>/give-up`): always `slack-config-token` (Slack expires
-it after 12 hours anyway; Create new app asks for a fresh one when pressed),
-and the app's own keys right when Slack confirms the delete, while the window
+`apps.manifest.delete`. While Create new app's app isn't set up yet and the
+bridge's status still names an earlier app, Settings offers a separate Delete
+pinned to the unfinished app beside the one for the earlier app. The card
+names the app by the name it was made with when one is saved for that exact
+app; otherwise it shows the app's id and labels Slack's `bots.info` name as
+the bot's, since a bot and its app may be named differently. Deleting then
+gives up the keys holding the app's tokens (`POST /api/keys/<key>/give-up`)
+right when Slack confirms the delete, while the window
 that asked still holds the operation (so no other window can record or clean
 it up first): the hold is renewed before the keys are looked up and checked
 again right before they are given up, and they go only when they are still
