@@ -45,7 +45,8 @@ def bridge_with(tmp_path, history=(), replies=(), owner=None, access=None):
       api.calls.append((method, params or {}))
       return {"ok": True, "messages": list(replies)}
     if method == "users.conversations":
-      return {"ok": True, "channels": [{"id": "CDEV", "name": "dev"}, {"id": "CSEC", "name": "sec", "is_private": True}]}
+      return {"ok": True, "channels": [{"id": "CDEV", "name": "dev"}, {"id": "CSEC", "name": "sec", "is_private": True},
+                                       {"id": "CPART", "name": "partners", "is_ext_shared": True}]}
     return slack(method, params, **kw)
 
   def fake_request(method, path, body=None, **kw):
@@ -261,7 +262,15 @@ def test_the_owner_deleting_a_note_removes_it(tmp_path):
   asyncio.run(b.tick_watch())
   assert [n["id"] for n in b.notes("CDEV")] == ["n2"]
   assert published_channels(api)["notes"]["CDEV"]["notes"] == [{"id": "n2", "text": "right", "by": "x", "at": 0}]
-  assert {c["name"] for c in published_channels(api)["channels"]} == {"dev", "sec"}
+  assert {c["name"] for c in published_channels(api)["channels"]} == {"dev", "sec", "partners"}
+
+
+def test_the_channel_list_marks_channels_shared_with_another_organisation(tmp_path):
+  # The Learn hint says Memory only where learning can reach it.
+  api, b = bridge_with(tmp_path)
+  asyncio.run(b.tick_watch())
+  shared = {c["name"]: c["shared"] for c in published_channels(api)["channels"]}
+  assert shared == {"dev": False, "sec": False, "partners": True}
 
 
 # Watched channels ---------------------------------------------------------------

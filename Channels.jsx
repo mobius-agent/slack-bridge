@@ -242,11 +242,20 @@ function watchLine(w, limits) {
   )
 }
 
-function learnLine(l, on, limits) {
+// What learning keeps, while it is on. A channel shared with another
+// organisation adds only skills; a list from an older bridge doesn't say.
+function learnKeeps(shared) {
+  if (shared === true) return 'Adds Skills only: shared with another organisation · '
+  if (shared === false) return 'Saves lasting facts to Memory and adds Skills · '
+  return ''
+}
+
+function learnLine(l, on, limits, shared) {
   if (!on) return 'Off. What it already saved stays in Memory and Skills.'
+  const keeps = learnKeeps(shared)
   const days = limits.backfill_days || 30
-  if (!l || !l.read_from) return `Starts within a few minutes, reading back ${days} days.`
-  if (l.learning) return 'Reading now.'
+  if (!l || !l.read_from) return `${keeps}Starts within a few minutes, reading back ${days} days.`
+  if (l.learning) return `${keeps}Reading now.`
   const last = l.last || {}
   const failed = last.outcome === 'failed'
   const outcome = last.outcome ? (
@@ -255,7 +264,7 @@ function learnLine(l, on, limits) {
   const lead = l.more ? `Reading back ${days} days` : `Reads new messages about every ${limits.every_hours || 24} hours`
   return (
     <>
-      {lead}{l.last_run ? <> · last {ago(l.last_run)}</> : null}{outcome && <>: {outcome}</>}
+      {keeps}{lead}{l.last_run ? <> · last {ago(l.last_run)}</> : null}{outcome && <>: {outcome}</>}
     </>
   )
 }
@@ -409,7 +418,7 @@ export function Channels({ state }) {
               <div className="sbc-opt">
                 <span className="sbc-opt-text">
                   <span id={`sbc-learn-${c.id}`}>Learn from this channel</span>
-                  <span className="sbc-opt-hint">{learnLine(learn[c.id], learning, learnLimits)}</span>
+                  <span className="sbc-opt-hint">{learnLine(learn[c.id], learning, learnLimits, c.shared)}</span>
                 </span>
                 <button type="button" role="switch" className="sbp-toggle" aria-checked={learning}
                   aria-labelledby={`sbc-learn-${c.id}`} disabled={busy} onClick={() => setLearning(c.id, !learning)}>

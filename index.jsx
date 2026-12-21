@@ -146,6 +146,7 @@ const CSS = `
     background: var(--accent-fill, var(--accent)); color: var(--accent-fg, #fff); font: 700 11px/18px var(--font);
     text-align: center; font-variant-numeric: tabular-nums; }
   .sb-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .sb-page-head h1 { font-size: 22px; margin: 4px 0 6px; font-weight: 650; }
   @media (max-width: 980px) {
     .sb-layout { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0; }
     .sb-main { padding: 0 18px 48px; }
@@ -154,7 +155,7 @@ const CSS = `
     .sb-head-settings { display: inline-flex; }
     .sb-header { padding: max(12px, env(safe-area-inset-top)) 18px 10px; }
     .sb-header::after { left: 18px; right: 18px; }
-    .sb-page-head h1 { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+    .sb-page-head h1 { font-size: 18px; }
   }
   @media (max-width: 680px) {
     .sb-root { --sb-control: 38px; --sb-meta: 13px; --sb-body: 15px; }
@@ -173,7 +174,6 @@ const CSS = `
   .sb-pill-count { font-size: 12px; font-weight: 600; min-width: 22px; padding: 1px 7px; border-radius: 99px;
     background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--muted); text-align: center; }
   .sb-pill-count.alert { background: var(--accent-fill); color: var(--accent-fg); }
-  .sb-page-head h1 { font-size: 22px; margin: 4px 0 6px; font-weight: 650; }
   .sb-wrap { max-width: 860px; display: flex; flex-direction: column; gap: 16px; }
   .sb-hero { display: flex; gap: 16px; align-items: center; padding: 20px; border-radius: 16px;
     background: var(--surface); border: 1px solid var(--border); }
@@ -265,6 +265,12 @@ const CSS = `
   @media (prefers-reduced-motion: reduce) { .sb-spinner { animation: sb-fade 1.6s ease-in-out infinite alternate; } }
   @keyframes sb-fade { from { opacity: 1 } to { opacity: .35 } }
 `
+
+// A page's title. It stays visible on narrow windows, where the menu bar
+// shows icons only.
+function PageHead({ title }) {
+  return <header className="sb-page-head"><h1>{title}</h1></header>
+}
 
 function api(token, path, options = {}) {
   return fetch(path, {
@@ -903,94 +909,41 @@ export default function App({ token, appId }) {
       </div>
       {page === 'scheduled' ? (
         <div className="sb-wrap">
-          <header className="sb-page-head">
-            <h1>Scheduled tasks</h1>
-            <p className="sb-sub">
-              People you allow can ask the bot to post on a schedule. Each post is written fresh by
-              your Möbius on your AI plan and goes to the channel where it was asked for, to another
-              channel the bot is in that the person asking belongs to, or as a direct message to one
-              person who may use the bot (only people with full access can message someone else). A
-              schedule can run hourly, at a set time on selected days, or just once. Every schedule can only search
-              the web until you give it full access below. It waits while the person who set it up
-              can’t use the bot. You get a notification when one is added or fails.
-            </p>
-          </header>
+          <PageHead title="Scheduled tasks" />
           <Schedules state={schedules} />
         </div>
       ) : page === 'channels' ? (
         <div className="sb-wrap">
-          <header className="sb-page-head">
-            <h1>Channels</h1>
-            <p className="sb-sub">
-              Before answering, the bot reads the thread, recent messages and its notes for the channel.
-              Switch a channel on to let it <b>read along</b>: it checks new talk at most every 30 minutes
-              (5 at Quick pace) on your AI plan, using only the web, and offers help at most
-              {' '}{channels.limits.offers_per_day || 3} times a channel a day. Every channel also <b>learns</b> unless you
-              switch it off: about once a day a locked-down chat with no web reads what people wrote there,
-              saves the lasting facts to your <b>Memory</b> and adds learned <b>Skills</b>; when it starts, it
-              reads back 30 days. A channel shared with another organisation only adds skills.
-            </p>
-          </header>
+          <PageHead title="Channels" />
           <section className="sb-card">
             <Channels state={channels} />
           </section>
         </div>
       ) : page === 'skills' ? (
         <div className="sb-wrap">
-          <header className="sb-page-head">
-            <h1>Skills</h1>
-            <p className="sb-sub">
-              What the bot knows before it answers. Every chat sees each skill’s name and when to use it,
-              and opens the full instructions when a request needs them.
-            </p>
-          </header>
+          <PageHead title="Skills" />
           <Skills shared={shared} channels={channels} drafts={drafts} />
         </div>
       ) : page === 'team' ? (
         <div className="sb-wrap">
-          <header className="sb-page-head">
-            <h1>Team</h1>
-            <p className="sb-sub">
-              Everyone in your workspace gets <b>Limited</b>: web research and PR reviews, nothing of
-              yours. Bigger tasks wait for your OK on Home. <b>Full</b> runs as you and can approve
-              suggestions in Slack. Guests are ignored; outsiders appear here as requests.
-            </p>
-          </header>
+          <PageHead title="Team" />
           <section className="sb-card">
             <People state={people} />
           </section>
         </div>
       ) : page === 'integrations' ? (
         <div className="sb-wrap">
-          <header className="sb-page-head">
-            <h1>Integrations</h1>
-            <p className="sb-sub">
-              Connect the tools you use and let the bot do tasks across them. Each stays off until you
-              turn it on. Then everyone with full access can use it, or only the people you choose.
-            </p>
-          </header>
+          <PageHead title="Integrations" />
           <Integrations integrations={integrations} audiences={audiences} people={people.people} />
         </div>
       ) : page === 'usage' ? (
         <div className="sb-wrap">
-          <header className="sb-page-head">
-            <h1>Usage</h1>
-            <p className="sb-sub">
-              How much your team uses the bot: requests people sent it, scheduled posts, offers made while
-              reading along and learning runs, day by day since counting started, with how fast it answers, which
-              model answered, and the tokens and estimated cost it used on your AI plan.
-            </p>
-          </header>
+          <PageHead title="Usage" />
           <Usage usage={status?.usage} />
         </div>
       ) : page === 'logs' ? (
         <div className="sb-wrap">
-          <header className="sb-page-head">
-            <h1>Logs</h1>
-            <p className="sb-sub">
-              The latest requests people sent the bot in Slack, and what happened to each.
-            </p>
-          </header>
+          <PageHead title="Logs" />
           <section className="sb-card">
             <h2>Recent requests</h2>
             {activity.length === 0 && <p className="sb-empty">Nothing yet. @mention the bot in Slack to try it.</p>}
@@ -1025,13 +978,7 @@ export default function App({ token, appId }) {
         </div>
       ) : page === 'settings' ? (
         <div className="sb-wrap">
-          <header className="sb-page-head">
-            <h1>Settings</h1>
-            <p className="sb-sub">
-              The Slack tokens the bridge connects with, which of its chats show in your Möbius chat list,
-              and how your Slack app needs to be set up.
-            </p>
-          </header>
+          <PageHead title="Settings" />
           {waitingForKeys && (
             <section className={`sb-hero tone-${view.tone}`} aria-live="polite">
               <div className="sb-orb" aria-hidden="true" />
