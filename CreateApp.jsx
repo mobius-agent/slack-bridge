@@ -354,7 +354,12 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
       return status
     })
   }
+  // Each Slack check takes a number; a grant that changes (lost, or Slack's
+  // fresh-token window opened) makes the running check's answer out of date,
+  // so only the newest check may turn Create on or off.
+  const tokenRun = useRef(0)
   async function checkToken() {
+    const n = ++tokenRun.current
     setTokenCheck('checking')
     let result = 'ok'
     try {
@@ -364,10 +369,11 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
       result = err?.kind === 'stale-config' ? { bad: err.message }
         : err?.kind === 'slack' && err.code === 'invalid_manifest' ? 'ok' : 'unknown'
     }
-    if (live.current) setTokenCheck(result)
+    if (live.current && n === tokenRun.current) setTokenCheck(result)
   }
   // Slack stopped taking the token: ask for a fresh one in this screen's spot.
   async function renewToken() {
+    tokenRun.current += 1
     setTokenCheck('renewing')
     let result
     try { result = await freshConfigToken(token, () => live.current) } catch { result = 'error' }
@@ -379,7 +385,10 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
   }, [onCreateScreen]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (onCreateScreen && cfg === 'granted' && tokenCheck === '') checkToken()
-    if (cfg !== 'granted' && tokenCheck !== '') setTokenCheck('')
+    if (cfg !== 'granted') {
+      tokenRun.current += 1
+      if (tokenCheck !== '') setTokenCheck('')
+    }
   }, [onCreateScreen, cfg]) // eslint-disable-line react-hooks/exhaustive-deps
   // While the field waits, check now and then whether the owner pasted it.
   useEffect(() => {
@@ -669,6 +678,12 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
   const tokenBad = typeof tokenCheck === 'object' || tokenCheck === 'renewing'
   const tokenReady = cfg === 'granted' && (tokenCheck === 'ok' || tokenCheck === 'unknown')
   const showHowTo = cfg !== 'granted' || tokenBad
+  // Paused, declined or unreadable: no paste box shows, so getting a new token
+  // (the walkthrough and its video) isn't the next step; Settings or Check again is.
+  const recovery = cfg === 'denied' ? <>You declined Möbius for Slack’s use of it. Allow it in Settings › Keys › <code>{CONFIG_KEY}</code>, then press <b>Create</b>.</>
+    : cfg === 'paused' ? <>Möbius for Slack’s use of it is paused. Switch it back on in Settings › Keys › <code>{CONFIG_KEY}</code>, then press <b>Create</b>.</>
+    : cfg === 'error' ? <>Möbius couldn’t ask your key vault about it. Press <b>Check again</b>.</>
+    : null
   const offWhy = tokenReady ? ''
     : cfg === '' ? 'Checking for your configuration token…'
     : cfg === 'pending' ? 'Create turns on once you paste your configuration token above.'
@@ -693,18 +708,16 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
       {showHowTo && <>
         <p className="sbc-label" style={{ margin: '0 0 6px' }}>Creating uses a Slack configuration token</p>
         <div className="sbc-howto">
-          <Walkthrough appId={appId} video={CONFIG_TOKEN_VIDEO}>
-            <p className="sbc-token">
-              Press <b>Get configuration token in Slack</b>. Under <b>Your App Configuration Tokens</b> press <b>Generate Token</b> for your workspace and copy the <b>Access Token</b> (it starts with <code>xoxe.xoxp-</code>). {cfg === 'granted' ? <>Then press <b>Create</b>.</>
-                : cfg === 'denied' ? <>Then allow Möbius for Slack’s use of it in Settings › Keys › <code>{CONFIG_KEY}</code> and press <b>Create</b>.</>
-                : cfg === 'paused' ? <>Then switch Möbius for Slack’s use of it back on in Settings › Keys › <code>{CONFIG_KEY}</code> and press <b>Create</b>.</>
-                : cfg === 'error' ? <>Then press <b>Check again</b>.</>
-                : <>Paste it in the box below, then press <b>Create</b>.</>}
-            </p>
-          </Walkthrough>
-          <div className="sbc-step-actions">
-            <a className="sb-btn small quiet" href={CONFIG_TOKEN_PAGE} target="_blank" rel="noreferrer">Get configuration token in Slack<ExternalLink width={14} height={14} aria-hidden="true" /></a>
-          </div>
+          {recovery ? <p className="sbc-token">{recovery}</p> : <>
+            <Walkthrough appId={appId} video={CONFIG_TOKEN_VIDEO}>
+              <p className="sbc-token">
+                Press <b>Get configuration token in Slack</b>. Under <b>Your App Configuration Tokens</b> press <b>Generate Token</b> for your workspace and copy the <b>Access Token</b> (it starts with <code>xoxe.xoxp-</code>). {cfg === 'granted' ? <>Then press <b>Create</b>.</> : <>Paste it in the box below, then press <b>Create</b>.</>}
+              </p>
+            </Walkthrough>
+            <div className="sbc-step-actions">
+              <a className="sb-btn small quiet" href={CONFIG_TOKEN_PAGE} target="_blank" rel="noreferrer">Get configuration token in Slack<ExternalLink width={14} height={14} aria-hidden="true" /></a>
+            </div>
+          </>}
         </div>
       </>}
       {!orphanOpen && <KeySpot name={CONFIG_KEY} />}
