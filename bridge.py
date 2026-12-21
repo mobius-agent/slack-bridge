@@ -3149,7 +3149,8 @@ class Bridge:
     return await asyncio.to_thread(read)
 
   async def refresh_channel_list(self) -> None:
-    """The channels the bot is in, for the window's list."""
+    """The channels the bot is in, for the window's list. `shared` marks a
+    channel shared with another organisation, whose learning adds only skills."""
     found, cursor = [], ""
     for _ in range(5):
       params = {"types": "public_channel,private_channel", "exclude_archived": "true", "limit": 200}
@@ -3158,7 +3159,8 @@ class Bridge:
       got = await self.slack("users.conversations", params)
       for c in got.get("channels") or []:
         found.append({"id": c.get("id"), "name": c.get("name") or c.get("id"),
-                      "private": bool(c.get("is_private"))})
+                      "private": bool(c.get("is_private")),
+                      "shared": bool(c.get("is_ext_shared") or c.get("is_pending_ext_shared"))})
       cursor = (got.get("response_metadata") or {}).get("next_cursor") or ""
       if not cursor:
         break
