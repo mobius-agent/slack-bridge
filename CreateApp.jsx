@@ -392,8 +392,10 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
     if (!live.current || n !== tokenRun.current) return
     if (result === 'saved') { setCfgSaved(true); checkToken() } else setTokenCheck({ bad: tokenCheck?.bad || '' })
   }
+  // Each time the form opens, not only the first: a connection can hide it for
+  // a while with its last answer kept, and the key may have changed since.
   useEffect(() => {
-    if (onCreateScreen && cfg === '') checkConfigKey()
+    if (onCreateScreen) checkConfigKey()
   }, [onCreateScreen]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (onCreateScreen && cfg === 'granted' && tokenCheck === '') checkToken()
