@@ -62,10 +62,13 @@ export const CREATE_APP_CSS = `
   .sbc-msg { font-size: 14px; line-height: 1.5; margin: 12px 0 0; }
   .sbc-msg.bad { color: var(--danger-text); }
   .sbc-msg.ok { color: var(--green-text); }
+  .sbc-hint.sbc-why { margin-top: 10px; }
   .sbc-hint.sbc-why-bad { color: var(--danger-text); }
   .sbc-steps code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px;
     padding: 1px 6px; border-radius: 6px; background: var(--surface-2); }
   .sbc-token { margin: 0 0 4px; font-size: 14px; line-height: 1.5; }
+  .sbc-token.sbc-recovery { margin-bottom: 18px; }
+  .sbc-token.sbc-recovery:empty, .sbc-hint.sbc-why:empty { margin: 0; }
   .sbc-token a, .sbc-hint a { color: var(--accent-text); }
   .sbc a.sb-btn { text-decoration: none; }
   .sbc .sb-btn:disabled { opacity: .55; cursor: default; }
@@ -405,24 +408,24 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
     const timer = setInterval(() => { if (window.mobius.visible !== false) checkConfigKey() }, 4000)
     return () => clearInterval(timer)
   }, [onCreateScreen, cfg]) // eslint-disable-line react-hooks/exhaustive-deps
-  // Declined or paused: the owner changes that in Settings › Keys, so ask
-  // again when they come back (Check again does the same by hand). Create
-  // stays off until the new answer is granted and Slack takes the token.
-  // Granted is asked again too: the token may have been deleted or switched
-  // off there meanwhile, and the how-to has to come back.
-  // onVisibilityChange also calls back at once on subscribing, which happens
-  // on every change of answer, just after a read: only hidden-to-shown asks.
+  // The owner changes the answer in Settings › Keys (allows, switches off,
+  // deletes), so ask again whenever they come back, whatever this screen shows
+  // (Check again does the same by hand). Listening as long as the form shows
+  // also catches a return while a read is still on its way: the new read
+  // takes the newer number, so the old answer is dropped.
+  // onVisibilityChange also calls back at once on subscribing, just as the
+  // opening read starts: only hidden-to-shown asks.
   // Settings open beside the app may never hide it, so paused and declined
   // name Check again instead of relying on this.
   useEffect(() => {
-    if (!onCreateScreen || (cfg !== 'denied' && cfg !== 'paused' && cfg !== 'granted')) return undefined
+    if (!onCreateScreen) return undefined
     let shown = window.mobius.visible !== false
     const off = window.mobius.onVisibilityChange?.((visible) => {
       if (visible && !shown) checkConfigKey()
       shown = visible
     })
     return () => { off?.() }
-  }, [onCreateScreen, cfg]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [onCreateScreen]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // The steps ask for their tokens as soon as they show, so Möbius draws its
   // paste field in the app-level token step's spot before any press. With Add
@@ -699,7 +702,9 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
   // (the walkthrough and its video) isn't the next step; Settings or Check again is.
   // Create stays off until Check again reads the new answer, so that is the
   // press these name. This line is also why Create is off: the line under the
-  // buttons stays empty rather than saying it again.
+  // buttons stays empty rather than saying it again. Both lines are live
+  // regions, and only a change inside one already on the page is announced, so
+  // they stay mounted and are empty when they have nothing to say.
   const recovery = cfg === 'denied' ? <>You declined Möbius for Slack’s use of it. Allow it in Settings › Keys › <code>{CONFIG_KEY}</code>, then press <b>Check again</b>.</>
     : cfg === 'paused' ? <>Möbius for Slack’s use of it is paused. Switch it back on in Settings › Keys › <code>{CONFIG_KEY}</code>, then press <b>Check again</b>.</>
     : cfg === 'error' ? <>Möbius couldn’t ask your key vault about it. Press <b>Check again</b>.</>
@@ -722,21 +727,20 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
         <span className="sbc-hint" id="sbc-name-hint">{problem || 'The name people @mention in Slack.'}</span>
       </label>
       {/* Once the token is allowed the how-to goes; it comes back only if Slack refuses it. */}
-      {showHowTo && <>
-        <p className="sbc-label" style={{ margin: '0 0 6px' }}>Creating uses a Slack configuration token</p>
+      {showHowTo && <p className="sbc-label" style={{ margin: '0 0 6px' }}>Creating uses a Slack configuration token</p>}
+      <p className="sbc-token sbc-recovery" id="sbc-recovery" role="status">{recovery}</p>
+      {showHowTo && !recovery && (
         <div className="sbc-howto">
-          {recovery ? <p className="sbc-token" id="sbc-recovery" role="status">{recovery}</p> : <>
-            <Walkthrough appId={appId} video={CONFIG_TOKEN_VIDEO}>
-              <p className="sbc-token">
-                Press <b>Get configuration token in Slack</b>. Under <b>Your App Configuration Tokens</b> press <b>Generate Token</b> for your workspace and copy the <b>Access Token</b> (it starts with <code>xoxe.xoxp-</code>). {cfg === 'granted' ? <>Then press <b>Create</b>.</> : <>Paste it in the box below, then press <b>Create</b>.</>}
-              </p>
-            </Walkthrough>
-            <div className="sbc-step-actions">
-              <a className="sb-btn small quiet" href={CONFIG_TOKEN_PAGE} target="_blank" rel="noreferrer">Get configuration token in Slack<ExternalLink width={14} height={14} aria-hidden="true" /></a>
-            </div>
-          </>}
+          <Walkthrough appId={appId} video={CONFIG_TOKEN_VIDEO}>
+            <p className="sbc-token">
+              Press <b>Get configuration token in Slack</b>. Under <b>Your App Configuration Tokens</b> press <b>Generate Token</b> for your workspace and copy the <b>Access Token</b> (it starts with <code>xoxe.xoxp-</code>). {cfg === 'granted' ? <>Then press <b>Create</b>.</> : <>Paste it in the box below, then press <b>Create</b>.</>}
+            </p>
+          </Walkthrough>
+          <div className="sbc-step-actions">
+            <a className="sb-btn small quiet" href={CONFIG_TOKEN_PAGE} target="_blank" rel="noreferrer">Get configuration token in Slack<ExternalLink width={14} height={14} aria-hidden="true" /></a>
+          </div>
         </div>
-      </>}
+      )}
       {!orphanOpen && <KeySpot name={CONFIG_KEY} />}
       {cfgSaved && tokenReady && !message && (
         <p className="sbc-msg ok" role="status">Möbius for Slack may use your configuration token now. Press Create.</p>
@@ -773,7 +777,7 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
         </button>
         {waiting && <button type="button" className="sb-btn quiet" onClick={stopWaiting}>Stop waiting</button>}
       </div>
-      {offWhy && <p className={`sbc-hint${tokenBad ? ' sbc-why-bad' : ''}`} id="sbc-create-why" role="status" style={{ marginTop: 10 }}>{offWhy}</p>}
+      <p className={`sbc-hint sbc-why${tokenBad ? ' sbc-why-bad' : ''}`} id="sbc-create-why" role="status">{offWhy}</p>
     </section>
   )
 }
