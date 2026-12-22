@@ -141,14 +141,14 @@ export function nameProblem(name) {
 // to play video, only for hashed names, and a new recording gets a new name.
 const APP_TOKEN_VIDEO = {
   src: 'store/howto/app-token-712b347fa2cc.mp4',
-  still: 'store/howto/app-token-4472b2c3250f.jpg',
+  still: 'store/howto/app-token-61039d032e7b.jpg',
   words: 'A 20-second walkthrough of Slack’s Basic Information page: scroll to App-Level Tokens, '
     + 'press Generate Token and Scopes, name the token, press Add Scope and pick connections:write, '
     + 'press Generate, copy the xapp- token, then press Done.',
 }
 const CONFIG_TOKEN_VIDEO = {
   src: 'store/howto/config-token-719176f06dd9.mp4',
-  still: 'store/howto/config-token-5f48082cc987.jpg',
+  still: 'store/howto/config-token-271c60862a68.jpg',
   words: 'A 15-second walkthrough of Slack’s apps page: under Your App Configuration Tokens press Generate Token, '
     + 'choose your workspace, press Generate, copy the Access Token, then paste it in Möbius.',
 }
