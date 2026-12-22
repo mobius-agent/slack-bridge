@@ -62,10 +62,13 @@ export const CREATE_APP_CSS = `
   .sbc-msg { font-size: 14px; line-height: 1.5; margin: 12px 0 0; }
   .sbc-msg.bad { color: var(--danger-text); }
   .sbc-msg.ok { color: var(--green-text); }
+  .sbc-hint.sbc-why { margin-top: 10px; }
   .sbc-hint.sbc-why-bad { color: var(--danger-text); }
   .sbc-steps code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px;
     padding: 1px 6px; border-radius: 6px; background: var(--surface-2); }
   .sbc-token { margin: 0 0 4px; font-size: 14px; line-height: 1.5; }
+  .sbc-token.sbc-recovery { margin-bottom: 18px; }
+  .sbc-token.sbc-recovery:empty, .sbc-hint.sbc-why:empty { margin: 0; }
   .sbc-token a, .sbc-hint a { color: var(--accent-text); }
   .sbc a.sb-btn { text-decoration: none; }
   .sbc .sb-btn:disabled { opacity: .55; cursor: default; }
@@ -221,6 +224,9 @@ function TokenWords({ name, state }) {
 // The answers that leave no card in a token step's spot: each required key in
 // one gets its own words above, and one button asks for every key again.
 const RECHECK = new Set(['error', 'denied', 'paused'])
+// The configuration token answers the vault documents; askForConfigKey passes
+// any other straight through, and the Create screen reads it as 'error'.
+const CFG_ANSWERS = new Set(['granted', 'pending', 'denied', 'paused'])
 const recheckable = (states) => states.some((s) => RECHECK.has(s))
 function Recheck({ states, asking, onAddTokens }) {
   if (!recheckable(states)) return null
@@ -348,7 +354,10 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
     if (!live.current || n !== cfgRead.current) return
     noteCfg(status)
   }
-  function noteCfg(status) {
+  // Every read lands here (opening, coming back, the timer, a press), so an
+  // undocumented answer can't leave Create checking with Slack for good.
+  function noteCfg(answer) {
+    const status = CFG_ANSWERS.has(answer) ? answer : 'error'
     setCfg((was) => {
       if (was === 'pending' && status === 'granted') setCfgSaved(true)
       return status
@@ -372,16 +381,21 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
     if (live.current && n === tokenRun.current) setTokenCheck(result)
   }
   // Slack stopped taking the token: ask for a fresh one in this screen's spot.
+  // Renewing counts as a check: a grant that changes meanwhile (the token
+  // deleted and pasted again in Settings) clears it, and its late answer
+  // mustn't bring back "Slack says…" over the newer grant's own check.
   async function renewToken() {
-    tokenRun.current += 1
+    const n = ++tokenRun.current
     setTokenCheck('renewing')
     let result
     try { result = await freshConfigToken(token, () => live.current) } catch { result = 'error' }
-    if (!live.current) return
+    if (!live.current || n !== tokenRun.current) return
     if (result === 'saved') { setCfgSaved(true); checkToken() } else setTokenCheck({ bad: tokenCheck?.bad || '' })
   }
+  // Each time the form opens, not only the first: a connection can hide it for
+  // a while with its last answer kept, and the key may have changed since.
   useEffect(() => {
-    if (onCreateScreen && cfg === '') checkConfigKey()
+    if (onCreateScreen) checkConfigKey()
   }, [onCreateScreen]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (onCreateScreen && cfg === 'granted' && tokenCheck === '') checkToken()
@@ -396,16 +410,24 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
     const timer = setInterval(() => { if (window.mobius.visible !== false) checkConfigKey() }, 4000)
     return () => clearInterval(timer)
   }, [onCreateScreen, cfg]) // eslint-disable-line react-hooks/exhaustive-deps
-  // Declined or paused: the owner changes that in Settings › Keys, so ask
-  // again when they come back (Check again does the same by hand). Create
-  // stays off until the new answer is granted and Slack takes the token.
-  // Granted is asked again too: the token may have been deleted or switched
-  // off there meanwhile, and the how-to has to come back.
+  // The owner changes the answer in Settings › Keys (allows, switches off,
+  // deletes), so ask again whenever they come back, whatever this screen shows
+  // (Check again does the same by hand). Listening as long as the form shows
+  // also catches a return while a read is still on its way: the new read
+  // takes the newer number, so the old answer is dropped.
+  // onVisibilityChange also calls back at once on subscribing, just as the
+  // opening read starts: only hidden-to-shown asks.
+  // Settings open beside the app may never hide it, so paused and declined
+  // name Check again instead of relying on this.
   useEffect(() => {
-    if (!onCreateScreen || (cfg !== 'denied' && cfg !== 'paused' && cfg !== 'granted')) return undefined
-    const off = window.mobius.onVisibilityChange?.((visible) => { if (visible) checkConfigKey() })
+    if (!onCreateScreen) return undefined
+    let shown = window.mobius.visible !== false
+    const off = window.mobius.onVisibilityChange?.((visible) => {
+      if (visible && !shown) checkConfigKey()
+      shown = visible
+    })
     return () => { off?.() }
-  }, [onCreateScreen, cfg]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [onCreateScreen]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // The steps ask for their tokens as soon as they show, so Möbius draws its
   // paste field in the app-level token step's spot before any press. With Add
@@ -486,7 +508,7 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
     // Not allowed: the screen takes the answer, and what to do next comes from
     // it (the how-to and the line under Create), so it changes with the key
     // instead of staying behind as this press's message.
-    noteCfg(status === 'denied' || status === 'paused' ? status : 'error')
+    noteCfg(status)
     setPhase('idle'); setMessage('')
     return false
   }
@@ -680,16 +702,18 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
   const showHowTo = cfg !== 'granted' || tokenBad
   // Paused, declined or unreadable: no paste box shows, so getting a new token
   // (the walkthrough and its video) isn't the next step; Settings or Check again is.
-  const recovery = cfg === 'denied' ? <>You declined Möbius for Slack’s use of it. Allow it in Settings › Keys › <code>{CONFIG_KEY}</code>, then press <b>Create</b>.</>
-    : cfg === 'paused' ? <>Möbius for Slack’s use of it is paused. Switch it back on in Settings › Keys › <code>{CONFIG_KEY}</code>, then press <b>Create</b>.</>
+  // Create stays off until Check again reads the new answer, so that is the
+  // press these name. This line is also why Create is off: the line under the
+  // buttons stays empty rather than saying it again. Both lines are live
+  // regions, and only a change inside one already on the page is announced, so
+  // they stay mounted and are empty when they have nothing to say.
+  const recovery = cfg === 'denied' ? <>You declined Möbius for Slack’s use of it. Allow it in Settings › Keys › <code>{CONFIG_KEY}</code>, then press <b>Check again</b>.</>
+    : cfg === 'paused' ? <>Möbius for Slack’s use of it is paused. Switch it back on in Settings › Keys › <code>{CONFIG_KEY}</code>, then press <b>Check again</b>.</>
     : cfg === 'error' ? <>Möbius couldn’t ask your key vault about it. Press <b>Check again</b>.</>
     : null
-  const offWhy = tokenReady ? ''
+  const offWhy = tokenReady || recovery ? ''
     : cfg === '' ? 'Checking for your configuration token…'
     : cfg === 'pending' ? 'Create turns on once you paste your configuration token above.'
-    : cfg === 'denied' ? `You declined Möbius for Slack’s use of your configuration token. Allow it in Settings › Keys › ${CONFIG_KEY} to turn Create on.`
-    : cfg === 'paused' ? `Möbius for Slack’s use of your configuration token is paused. Switch it back on in Settings › Keys › ${CONFIG_KEY} to turn Create on.`
-    : cfg === 'error' ? 'Möbius couldn’t tell whether you have a configuration token.'
     : tokenCheck === 'renewing' ? FRESH_WORDS.waiting
     : tokenBad ? `${tokenCheck.bad} Paste a fresh one to turn Create on.`
     : 'Checking your configuration token with Slack…'
@@ -705,21 +729,20 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
         <span className="sbc-hint" id="sbc-name-hint">{problem || 'The name people @mention in Slack.'}</span>
       </label>
       {/* Once the token is allowed the how-to goes; it comes back only if Slack refuses it. */}
-      {showHowTo && <>
-        <p className="sbc-label" style={{ margin: '0 0 6px' }}>Creating uses a Slack configuration token</p>
+      {showHowTo && <p className="sbc-label" style={{ margin: '0 0 6px' }}>Creating uses a Slack configuration token</p>}
+      <p className="sbc-token sbc-recovery" id="sbc-recovery" role="status">{recovery}</p>
+      {showHowTo && !recovery && (
         <div className="sbc-howto">
-          {recovery ? <p className="sbc-token">{recovery}</p> : <>
-            <Walkthrough appId={appId} video={CONFIG_TOKEN_VIDEO}>
-              <p className="sbc-token">
-                Press <b>Get configuration token in Slack</b>. Under <b>Your App Configuration Tokens</b> press <b>Generate Token</b> for your workspace and copy the <b>Access Token</b> (it starts with <code>xoxe.xoxp-</code>). {cfg === 'granted' ? <>Then press <b>Create</b>.</> : <>Paste it in the box below, then press <b>Create</b>.</>}
-              </p>
-            </Walkthrough>
-            <div className="sbc-step-actions">
-              <a className="sb-btn small quiet" href={CONFIG_TOKEN_PAGE} target="_blank" rel="noreferrer">Get configuration token in Slack<ExternalLink width={14} height={14} aria-hidden="true" /></a>
-            </div>
-          </>}
+          <Walkthrough appId={appId} video={CONFIG_TOKEN_VIDEO}>
+            <p className="sbc-token">
+              Press <b>Get configuration token in Slack</b>. Under <b>Your App Configuration Tokens</b> press <b>Generate Token</b> for your workspace and copy the <b>Access Token</b> (it starts with <code>xoxe.xoxp-</code>). {cfg === 'granted' ? <>Then press <b>Create</b>.</> : <>Paste it in the box below, then press <b>Create</b>.</>}
+            </p>
+          </Walkthrough>
+          <div className="sbc-step-actions">
+            <a className="sb-btn small quiet" href={CONFIG_TOKEN_PAGE} target="_blank" rel="noreferrer">Get configuration token in Slack<ExternalLink width={14} height={14} aria-hidden="true" /></a>
+          </div>
         </div>
-      </>}
+      )}
       {!orphanOpen && <KeySpot name={CONFIG_KEY} />}
       {cfgSaved && tokenReady && !message && (
         <p className="sbc-msg ok" role="status">Möbius for Slack may use your configuration token now. Press Create.</p>
@@ -750,13 +773,13 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
           <button type="button" className="sb-btn quiet" onClick={() => { setCfg(''); checkConfigKey() }}>Check again</button>
         )}
         <button type="button" className={stale || tokenBad ? 'sb-btn quiet' : 'sb-btn'} onClick={() => run(true)}
-          disabled={busy || !tokenReady} aria-describedby={offWhy ? 'sbc-create-why' : undefined}>
+          disabled={busy || !tokenReady} aria-describedby={recovery ? 'sbc-recovery' : offWhy ? 'sbc-create-why' : undefined}>
           {phase === 'creating' ? <Reload width={18} height={18} className="sbc-spin" aria-hidden="true" /> : null}
           {phase === 'creating' ? 'Creating…' : 'Create'}
         </button>
         {waiting && <button type="button" className="sb-btn quiet" onClick={stopWaiting}>Stop waiting</button>}
       </div>
-      {offWhy && <p className={`sbc-hint${tokenBad || cfg === 'denied' || cfg === 'paused' || cfg === 'error' ? ' sbc-why-bad' : ''}`} id="sbc-create-why" role="status" style={{ marginTop: 10 }}>{offWhy}</p>}
+      <p className={`sbc-hint sbc-why${tokenBad ? ' sbc-why-bad' : ''}`} id="sbc-create-why" role="status">{offWhy}</p>
     </section>
   )
 }
