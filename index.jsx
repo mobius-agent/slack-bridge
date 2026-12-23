@@ -93,60 +93,58 @@ const STATES = {
 const CSS = `
   * { box-sizing: border-box; }
   .sb-root { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); color: var(--text); font-family: var(--font);
-    --sb-control: 44px; --sb-meta: 14px; --sb-body: 16px;
-    --sb-edge: color-mix(in srgb, var(--text) 32%, var(--border));
-    --sb-you-text: color-mix(in srgb, var(--accent) 65%, var(--text)); }
-  .sb-header { position: relative; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 16px;
-    padding: max(14px, env(safe-area-inset-top)) 36px 14px; }
-  .sb-header::after { content: ''; position: absolute; left: 44px; right: 44px; bottom: 0; height: 1px; background: var(--border); }
-  .sb-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
-  .sb-brand img, .sb-brand-fallback { width: 34px; height: 34px; border-radius: 9px; flex: none; object-fit: cover; }
+    --sb-control: 40px; --sb-meta: 13px; --sb-body: 14px; }
+  .sb-header { position: relative; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 52px;
+    padding: max(8px, env(safe-area-inset-top)) 24px 8px; border-bottom: 1px solid var(--border-light, var(--border)); }
+  .sb-brand { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .sb-brand img, .sb-brand-fallback { width: 22px; height: 22px; border-radius: 6px; flex: none; object-fit: cover; }
   .sb-brand-fallback { display: flex; align-items: center; justify-content: center; font-weight: 700;
     background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-text, var(--accent)); }
-  .sb-brand-name { margin: 0; font-size: var(--sb-body); font-weight: 650; letter-spacing: -.015em; white-space: nowrap; }
+  .sb-brand-name { margin: 0; font-size: 14.5px; font-weight: 600; letter-spacing: -.01em; white-space: nowrap; }
   .sb-toolbar { display: flex; align-items: center; gap: 8px; }
-  .sb-conn { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: var(--sb-meta); white-space: nowrap; }
-  .sb-conn strong { color: var(--text); font-weight: 600; }
-  .sb-conn-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--sb-tone); flex: none; }
+  .sb-conn { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; white-space: nowrap; }
+  .sb-conn strong { color: inherit; font-weight: 500; }
+  .sb-conn-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--sb-tone); flex: none; }
   .sb-head-settings { display: none; min-height: var(--sb-control); padding: 0 10px; border: 0; border-radius: 10px;
     background: none; color: var(--muted); font: 600 var(--sb-meta) var(--font); cursor: pointer; align-items: center; gap: 6px; }
-  .sb-head-settings[aria-current="page"] { color: var(--accent-text, var(--accent)); background: var(--accent-dim, var(--surface-2)); }
+  .sb-head-settings[aria-current="page"] { color: var(--text); background: var(--sel-fill, var(--surface-2)); }
   .sb-head-settings:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   /* Pinned header; the side menu and the page scroll independently under it. */
-  .sb-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 232px minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr); gap: 28px; padding-left: 44px; }
-  .sb-main { min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 22px 44px 48px 0; }
-  .sb-rail { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: 22px 2px 20px; }
-  .sb-rail-views { display: flex; flex-direction: column; gap: 2px; }
-  .sb-rail-item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: var(--sb-control); padding: 6px 10px;
-    border: 0; border-radius: 10px; background: none; color: var(--text); font: 500 var(--sb-body) var(--font);
-    text-align: left; cursor: pointer; }
+  .sb-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 200px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr); gap: 28px; padding-left: 14px; }
+  .sb-main { min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 20px 28px 48px 0; }
+  .sb-rail { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 14px 0 12px; }
+  .sb-rail-views { display: flex; flex-direction: column; }
+  .sb-rail-item { position: relative; display: flex; align-items: center; gap: 9px; width: 100%; min-height: 36px; padding: 4px 10px;
+    border: 0 solid transparent; border-block-width: 2px; background: none; background-clip: padding-box; border-radius: 10px;
+    color: color-mix(in srgb, var(--text) 78%, var(--bg)); font: 400 14px var(--font); text-align: left; cursor: pointer; }
   @media (hover: hover) { .sb-rail-item:hover { background: var(--surface-2); } }
-  .sb-rail-item[aria-current] { background: var(--accent-dim, var(--surface-2)); color: var(--accent-text, var(--accent)); font-weight: 600; }
+  .sb-rail-item[aria-current] { background: color-mix(in srgb, var(--surface-2) 60%, transparent); background-clip: padding-box; color: var(--text); font-weight: 600; }
+  .sb-rail-item[aria-current]::before { content: ''; position: absolute; inset: 0; border-radius: 10px / 8px; pointer-events: none;
+    border: 1px solid color-mix(in srgb, var(--text) 5%, transparent); border-top-color: color-mix(in srgb, var(--text) 9%, transparent); }
   .sb-rail-item svg { color: var(--muted); flex: none; }
-  .sb-rail-item[aria-current] svg { color: var(--accent-text, var(--accent)); }
+  .sb-rail-item[aria-current] svg { color: var(--text); }
   .sb-rail-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .sb-rail-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sb-rail-total { flex: none; padding-right: 7px; color: var(--muted); font: 500 var(--sb-meta)/22px var(--font);
+  .sb-rail-total { flex: none; color: var(--muted); font: 400 12px/18px var(--font);
     font-variant-numeric: tabular-nums; }
-  .sb-rail-count { flex: none; min-width: 22px; padding: 0 7px; border-radius: 999px; text-align: center;
-    background: var(--accent-dim, var(--surface-2)); color: var(--sb-you-text); font: 600 var(--sb-meta)/22px var(--font); }
-  .sb-rail-foot { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--border); }
+  .sb-rail-count { flex: none; min-width: 18px; padding: 0 5px; border-radius: 999px; text-align: center;
+    background: var(--accent-fill, var(--accent)); color: var(--accent-fg, #fff); font: 600 12px/18px var(--font); }
+  .sb-rail-foot { margin-top: auto; padding-top: 6px; border-top: 1px solid var(--border-light, var(--border)); }
   .sb-seg-bar { display: none; position: sticky; top: 0; z-index: 5; margin: 0 0 10px; padding: 8px 0 6px;
     background: var(--bg); container: sb-views / inline-size; }
-  .sb-seg { display: flex; flex-wrap: wrap; gap: 2px; padding: 3px; border: 1px solid var(--sb-edge);
-    border-radius: 12px; background: var(--surface); }
+  .sb-seg { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px; border: 1px solid var(--border);
+    border-radius: 10px; background: transparent; }
   .sb-seg button { flex: 1 1 0; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
     min-height: var(--sb-control); padding: 0 4px; border: 0; border-radius: 10px; background: none; color: var(--muted);
     font: 600 var(--sb-meta) var(--font); white-space: nowrap; cursor: pointer; position: relative; }
-  .sb-seg button[aria-pressed="true"] { background: var(--accent-dim, var(--surface-2)); color: var(--text);
-    box-shadow: inset 0 0 0 1px var(--accent); }
-  .sb-seg button[aria-pressed="true"] svg { color: var(--accent-text, var(--accent)); }
+  .sb-seg button[aria-pressed="true"] { background: var(--sel-fill, var(--surface-2)); color: var(--text); }
+  .sb-seg button[aria-pressed="true"] svg { color: var(--text); }
   .sb-seg-badge { position: absolute; top: 4px; left: calc(50% + 6px); min-width: 18px; padding: 0 5px; border-radius: 999px;
     background: var(--accent-fill, var(--accent)); color: var(--accent-fg, #fff); font: 700 11px/18px var(--font);
     text-align: center; font-variant-numeric: tabular-nums; }
   .sb-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  .sb-page-head h1 { font-size: 22px; margin: 4px 0 6px; font-weight: 650; }
+  .sb-page-head h1 { font-size: 18px; margin: 0 0 2px; font-weight: 600; letter-spacing: -.015em; }
   @media (max-width: 980px) {
     .sb-layout { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0; }
     .sb-main { padding: 0 18px 48px; }
@@ -154,8 +152,6 @@ const CSS = `
     .sb-seg-bar { display: block; }
     .sb-head-settings { display: inline-flex; }
     .sb-header { padding: max(12px, env(safe-area-inset-top)) 18px 10px; }
-    .sb-header::after { left: 18px; right: 18px; }
-    .sb-page-head h1 { font-size: 18px; }
   }
   @media (max-width: 680px) {
     .sb-root { --sb-control: 38px; --sb-meta: 13px; --sb-body: 15px; }
@@ -164,80 +160,94 @@ const CSS = `
     .sb-head-settings-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
     .sb-conn-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
   }
-  .sb-pills { display: flex; gap: 6px; flex-wrap: wrap; }
-  .sb-pill { min-height: 44px; padding: 0 16px; border: 0; border-radius: 10px; background: transparent;
-    color: var(--muted); font: inherit; font-size: 14.5px; font-weight: 500; cursor: pointer;
-    display: inline-flex; align-items: center; gap: 8px; transition: background .15s, color .15s; }
+  /* One segmented control: page tabs, the time range, and two-way choices. */
+  .sb-pills, .sbp-seg, .sbc-seg, .sbu-ranges { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--border);
+    border-radius: 9px; }
+  .sb-pills, .sbu-ranges { align-self: flex-start; flex-wrap: wrap; }
+  .sb-pill, .sbp-seg button, .sbc-seg button, .sbu-ranges button { position: relative; display: inline-flex; align-items: center;
+    gap: 6px; min-height: 26px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--muted);
+    font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; transition: background .15s, color .15s; }
+  :is(.sb-pill, .sbp-seg button, .sbc-seg button, .sbu-ranges button):is([aria-selected="true"], [aria-pressed="true"], [aria-checked="true"]) {
+    background: var(--sel-fill, var(--surface-2)); color: var(--text); font-weight: 600; }
   @media (hover: hover) { .sb-pill:hover { color: var(--text); background: color-mix(in srgb, var(--surface-2) 60%, transparent); } }
-  .sb-pill[aria-current="page"], .sb-pill[aria-selected="true"], .sb-pill[aria-pressed="true"] { background: var(--surface-2); color: var(--text); font-weight: 600; }
+  .sb-sched:first-child { border-top: 0; }
+  .sb-row > svg { color: var(--muted); flex: none; }
+  .sb-row > svg.sb-log-ok { color: var(--green-text); } .sb-row > svg.sb-log-bad { color: var(--warning-text); }
+  @media (hover: hover) { .sb-btn.quiet:hover, .sb-small:hover { background: var(--hover-wash, var(--surface-2)); } }
+  /* A thumb keeps a 44px tap area on the smaller drawn controls. */
+  @media (pointer: coarse) {
+    .sb-root :is(.sb-rail-item, .sb-seg button, .sb-head-settings, .sbc-notes summary, .sbq-past summary, input:not([type="checkbox"], [type="radio"]), select) { min-height: 44px; }
+    .sb-root :is(.sb-actions, .sb-sched-actions, .sbq-actions, .sbp-actions, .sbk-actions) { row-gap: 14px; }
+    :is(.sb-btn, .sb-small, .sb-link, .sbp-btn, .sbc-add, .sbk-add, .sbp-toggle)::after { content: ''; position: absolute; inset: -7px 0; }
+    :is(.sbk-icon-btn, .sbc-del)::after { content: ''; position: absolute; inset: -7px; }
+    :is(.sb-pill, .sbp-seg button, .sbc-seg button, .sbu-ranges button)::after { content: ''; position: absolute; inset: -9px 0; }
+  }
   .sb-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .sb-pill-count { font-size: 12px; font-weight: 600; min-width: 22px; padding: 1px 7px; border-radius: 99px;
-    background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--muted); text-align: center; }
-  .sb-pill-count.alert { background: var(--accent-fill); color: var(--accent-fg); }
-  .sb-wrap { max-width: 860px; display: flex; flex-direction: column; gap: 16px; }
-  .sb-hero { display: flex; gap: 16px; align-items: center; padding: 20px; border-radius: 16px;
-    background: var(--surface); border: 1px solid var(--border); }
-  .sb-orb { width: 48px; height: 48px; border-radius: 50%; flex: none; position: relative;
-    background: color-mix(in srgb, var(--sb-tone) 18%, transparent); }
-  .sb-orb::after { content: ''; position: absolute; inset: 15px; border-radius: 50%; background: var(--sb-tone); }
+  .sb-pill-count { font-size: 12px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .sb-pill-count.alert { min-width: 18px; padding: 0 5px; border-radius: 99px; text-align: center; background: var(--accent-fill); color: var(--accent-fg); }
+  .sb-wrap { max-width: 760px; display: flex; flex-direction: column; gap: 14px; }
+  .sb-hero { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; border-radius: 12px;
+    background: color-mix(in srgb, var(--surface) 45%, var(--bg)); border: 1px solid var(--border); }
+  .sb-orb { width: 8px; height: 8px; margin: 6px 2px 0; border-radius: 50%; flex: none; position: relative; background: var(--sb-tone);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--sb-tone) 18%, transparent); }
   .sb-orb.busy::before { content: ''; position: absolute; inset: 0; border-radius: 50%;
     border: 2px solid var(--sb-tone); opacity: .5; animation: sb-pulse 1.6s ease-out infinite; }
   @keyframes sb-pulse { from { transform: scale(.7); opacity: .7 } to { transform: scale(1.15); opacity: 0 } }
   .tone-ok { --sb-tone: var(--green); } .tone-busy { --sb-tone: var(--accent); }
   .tone-warn { --sb-tone: var(--warning); } .tone-bad { --sb-tone: var(--danger); }
-  .sb-hero h1 { font-size: 19px; margin: 0 0 4px; font-weight: 650; }
-  .sb-sub { color: var(--muted); font-size: 14px; line-height: 1.45; margin: 0; }
-  .sb-version { color: var(--muted); font-size: 12.5px; margin: 6px 0 0; }
-  .sb-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 18px 20px; }
-  .sb-card h2 { font-size: 15px; margin: 0 0 12px; font-weight: 650; }
+  .sb-hero h1 { font-size: 14.5px; line-height: 20px; margin: 0 0 1px; font-weight: 600; }
+  .sb-sub { color: var(--muted); font-size: 13px; line-height: 1.45; margin: 0; }
+  .sb-version { color: var(--muted); font-size: 12px; margin: 4px 0 0; }
+  .sb-card { background: color-mix(in srgb, var(--surface) 45%, var(--bg)); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+  .sb-card h2 { font-size: 14px; margin: 0 0 8px; font-weight: 600; letter-spacing: -.005em; }
   .sb-warn { border-color: color-mix(in srgb, var(--warning) 45%, var(--border)); }
   .sb-warn h2 { display: flex; align-items: center; gap: 8px; color: var(--warning-text); }
-  .sb-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); }
+  .sb-row { display: flex; align-items: center; gap: 11px; padding: 9px 0; border-top: 1px solid var(--border-light, var(--border)); }
   .sb-row:first-of-type { border-top: 0; }
   .sb-row-main { flex: 1; min-width: 0; }
-  .sb-row-title { font-size: 14px; font-weight: 600; }
+  .sb-row-title { font-size: 14px; font-weight: 500; }
   .sb-row-hint { font-size: 12.5px; color: var(--muted); margin-top: 2px; line-height: 1.4; }
-  .sb-badge { font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 99px; white-space: nowrap;
+  .sb-badge { font-size: 12px; font-weight: 500; padding: 1px 7px; border-radius: 6px; white-space: nowrap;
     background: var(--surface-2); color: var(--muted); }
   .sb-badge.ok { color: var(--green-text); background: color-mix(in srgb, var(--green) 14%, transparent); }
   .sb-badge.warn { color: var(--warning-text); background: color-mix(in srgb, var(--warning) 14%, transparent); }
   .sb-badge.bad { color: var(--danger-text); background: color-mix(in srgb, var(--danger) 14%, transparent); }
-  .sb-btn { min-height: 44px; padding: 0 18px; border-radius: 12px; border: 0; font: inherit; font-size: 15px;
-    font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 8px;
-    background: var(--accent-fill); color: var(--accent-fg); }
-  .sb-btn:hover { background: var(--accent-fill-hover); }
-  .sb-btn.quiet { background: var(--surface-2); color: var(--text); }
+  .sb-btn { position: relative; min-height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--btn-edge, var(--border)); font: inherit; font-size: 13.5px;
+    font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 7px;
+    background: var(--btn-fill, var(--surface-2)); color: var(--text); }
+  .sb-btn:hover { background: var(--btn-fill-hover, var(--surface-2)); }
+  .sb-btn.quiet { background: transparent; border-color: var(--border); color: var(--text); font-weight: 500; }
   .sb-btn:focus-visible, .sb-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .sb-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
-  .sb-empty { color: var(--muted); font-size: 14px; margin: 0; }
-  .sb-link { border: 0; background: none; color: var(--accent-text); font: inherit; font-size: 13px;
-    cursor: pointer; padding: 6px 0; min-height: 44px; display: inline-flex; align-items: center; gap: 4px; }
-  .sb-note { font-size: 13px; color: var(--muted); line-height: 1.5; margin: 12px 0 0; }
-  .sb-sched-list { display: flex; flex-direction: column; gap: 10px; }
-  .sb-sched { border: 1px solid var(--border); border-radius: 12px; background: var(--bg);
-    transition: background .15s, border-color .15s; }
-  .sb-sched.open { border-color: var(--sb-edge); }
-  .sb-sched-toggle { width: 100%; display: flex; align-items: center; gap: 14px; min-height: 76px; padding: 16px 20px 16px 16px;
-    border: 0; border-radius: 12px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .sb-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .sb-empty { color: var(--muted); font-size: 13.5px; margin: 0; }
+  .sb-link { position: relative; border: 0; background: none; color: var(--text); font: inherit; font-size: 13px; text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, var(--text) 35%, transparent); text-underline-offset: 3px;
+    cursor: pointer; padding: 4px 0; min-height: 30px; display: inline-flex; align-items: center; gap: 5px; }
+  .sb-note { font-size: 12.5px; color: var(--muted); line-height: 1.5; margin: 10px 0 0; }
+  .sb-sched-list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: color-mix(in srgb, var(--surface) 45%, var(--bg)); }
+  .sb-sched-list:empty { display: none; }
+  .sb-sched { border-top: 1px solid var(--border-light, var(--border)); transition: background .15s; }
+  .sb-sched.open { background: color-mix(in srgb, var(--text) 3%, transparent); }
+  .sb-sched-toggle { width: 100%; display: flex; align-items: center; gap: 10px; min-height: 54px; padding: 9px 16px 9px 12px;
+    border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   @media (hover: hover) { .sb-sched:not(.open):hover { background: var(--surface); } }
   .sb-sched-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .sb-sched-chev { flex: none; color: var(--muted); transition: transform .18s ease; }
   .sb-sched.open .sb-sched-chev { transform: rotate(90deg); }
   .sb-sched-text { flex: 1; min-width: 0; }
-  .sb-sched-title { display: block; font-size: var(--sb-body); font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; }
+  .sb-sched-title { display: block; font-size: 14px; font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; }
   .sb-sched.paused .sb-sched-title { color: var(--muted); }
-  .sb-sched-when { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px;
-    color: var(--muted); font-size: var(--sb-meta); }
+  .sb-sched-when { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 2px;
+    color: var(--muted); font-size: 12.5px; }
   .sb-sched-when > span { display: inline-flex; align-items: center; gap: 6px; }
-  .sb-tag { font-size: 12px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; padding: 1px 7px;
-    border-radius: 5px; background: var(--surface-2); color: var(--muted); }
-  .sb-tag.busy { color: var(--accent-text, var(--accent)); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  .sb-tag { font-size: 12px; font-weight: 500; padding: 0 6px; border-radius: 5px; background: var(--surface-2); color: var(--muted); }
+  .sb-tag.busy { color: var(--text); }
   .sb-tag.bad { color: var(--danger-text); background: color-mix(in srgb, var(--danger) 14%, transparent); }
-  .sb-sched-body { padding: 4px 20px 18px 54px; display: flex; flex-direction: column; gap: 14px; }
-  .sb-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 18px; margin: 0; font-size: 14px; }
+  .sb-sched-body { padding: 2px 16px 14px 36px; display: flex; flex-direction: column; gap: 12px; }
+  .sb-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 18px; margin: 0; font-size: 13px; }
   .sb-facts dt { color: var(--muted); }
   .sb-facts dd { margin: 0; overflow-wrap: anywhere; }
-  .sb-sched-label { font-size: 12px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 0 0 6px; }
+  .sb-sched-label { font-size: 13px; font-weight: 500; color: var(--muted); margin: 0 0 5px; }
   .sb-sched pre { white-space: pre-wrap; font: 14px/1.5 var(--font); margin: 0; color: var(--text);
     background: var(--surface-2); border-radius: 10px; padding: 10px 12px; max-height: 320px; overflow: auto; }
   .sb-sched-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
@@ -248,8 +258,8 @@ const CSS = `
     .sb-facts dd { margin-bottom: 8px; }
   }
   @media (prefers-reduced-motion: reduce) { .sb-sched, .sb-sched-chev { transition: none; } }
-  .sb-small { min-height: 44px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--border);
-    background: transparent; color: var(--text); font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer;
+  .sb-small { position: relative; min-height: 30px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--border);
+    background: transparent; color: var(--text); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer;
     display: inline-flex; align-items: center; gap: 6px; }
   .sb-small.danger { color: var(--danger-text); }
   .sb-small:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -258,7 +268,7 @@ const CSS = `
   /* First open: one calm loader until everything the screens read has arrived. */
   .sb-loading { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
     gap: 16px; padding: 24px; text-align: center; }
-  .sb-spinner { width: 36px; height: 36px; border-radius: 50%; border: 3px solid var(--border);
+  .sb-spinner { width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--border);
     border-top-color: var(--accent); animation: sb-spin .8s linear infinite; }
   @keyframes sb-spin { to { transform: rotate(360deg) } }
   .sb-loading p { margin: 0; color: var(--muted); font-size: var(--sb-body, 15px); }
@@ -545,7 +555,7 @@ function Schedules({ state }) {
             <div className={`sb-sched${isOpen ? ' open' : ''}${paused ? ' paused' : ''}`} key={s.id}>
               <button type="button" className="sb-sched-toggle" aria-expanded={isOpen} aria-controls={bodyId}
                 onClick={() => { setOpen(isOpen ? '' : s.id); setConfirming('') }}>
-                <ChevronRight className="sb-sched-chev" width={18} height={18} aria-hidden="true" />
+                <ChevronRight className="sb-sched-chev" width={16} height={16} aria-hidden="true" />
                 <span className="sb-sched-text">
                   <span className="sb-sched-title">{s.title}</span>
                   <span className="sb-sched-when">
@@ -553,7 +563,7 @@ function Schedules({ state }) {
                     {s.running && <span className="sb-tag busy">Posting now</span>}
                     {starting && <span className="sb-tag busy">Starting</span>}
                     {!s.running && last?.outcome === 'failed' && <span className="sb-tag bad">Didn’t post</span>}
-                    <span><Clock width={15} height={15} aria-hidden="true" />{scheduleWhen(s)}</span>
+                    <span><Clock width={13} height={13} aria-hidden="true" />{scheduleWhen(s)}</span>
                   </span>
                 </span>
               </button>
@@ -588,7 +598,7 @@ function Schedules({ state }) {
                       <button type="button" className="sb-small" disabled={s.running || starting}
                         title="Writes and posts it once right away. Its schedule stays the same."
                         onClick={() => runNow(s.id)}>
-                        <Play width={16} height={16} aria-hidden="true" />
+                        <Play width={14} height={14} aria-hidden="true" />
                         {starting ? 'Starting…' : s.running ? 'Posting now…' : 'Run now'}
                       </button>
                     )}
@@ -615,7 +625,7 @@ function Schedules({ state }) {
                     )}
                     {last?.chat_id && (
                       <button type="button" className="sb-link" onClick={() => openChat(last.chat_id)}>
-                        <Chat width={16} height={16} />Last run
+                        <Chat width={14} height={14} />Last run
                       </button>
                     )}
                   </div>
@@ -834,7 +844,7 @@ export default function App({ token, appId }) {
         <header className="sb-header">
           <div className="sb-brand">
             {appId && !iconFailed
-              ? <img src={`/api/apps/${appId}/icon?size=64`} alt="" width={34} height={34} onError={() => setIconFailed(true)} />
+              ? <img src={`/api/apps/${appId}/icon?size=64`} alt="" width={22} height={22} onError={() => setIconFailed(true)} />
               : <span className="sb-brand-fallback" aria-hidden="true">S</span>}
             <span className="sb-brand-name">Möbius for Slack</span>
           </div>
@@ -854,7 +864,7 @@ export default function App({ token, appId }) {
       <header className="sb-header">
         <div className="sb-brand">
           {appId && !iconFailed
-            ? <img src={`/api/apps/${appId}/icon?size=64`} alt="" width={34} height={34} onError={() => setIconFailed(true)} />
+            ? <img src={`/api/apps/${appId}/icon?size=64`} alt="" width={22} height={22} onError={() => setIconFailed(true)} />
             : <span className="sb-brand-fallback" aria-hidden="true">S</span>}
           <span className="sb-brand-name">Möbius for Slack</span>
         </div>
@@ -865,7 +875,7 @@ export default function App({ token, appId }) {
           </span>
           <button type="button" className="sb-head-settings" title="Settings" aria-current={page === 'settings' ? 'page' : undefined}
             onClick={() => go('settings')}>
-            <Settings width={20} height={20} aria-hidden="true" /><span className="sb-head-settings-word">Settings</span>
+            <Settings width={16} height={16} aria-hidden="true" /><span className="sb-head-settings-word">Settings</span>
           </button>
         </div>
       </header>
@@ -875,7 +885,7 @@ export default function App({ token, appId }) {
           {PAGES.map(({ id, label, Icon }) => (
             <button key={id} type="button" className="sb-rail-item" aria-current={page === id ? 'page' : undefined}
               onClick={() => go(id)}>
-              <Icon width={18} height={18} aria-hidden="true" />
+              <Icon width={16} height={16} aria-hidden="true" />
               <span className="sb-rail-label">{label}</span>
               {menuCounts[id]?.you
                 ? <b className="sb-rail-count" aria-label={`${menuCounts[id].value} waiting`}>{menuCounts[id].value}</b>
@@ -886,7 +896,7 @@ export default function App({ token, appId }) {
         <div className="sb-rail-foot">
           <button type="button" className="sb-rail-item" aria-current={page === 'settings' ? 'page' : undefined}
             onClick={() => go('settings')}>
-            <Settings width={18} height={18} aria-hidden="true" /><span className="sb-rail-label">Settings</span>
+            <Settings width={16} height={16} aria-hidden="true" /><span className="sb-rail-label">Settings</span>
           </button>
         </div>
       </aside>
@@ -900,7 +910,7 @@ export default function App({ token, appId }) {
             return (
               <button key={id} type="button" aria-pressed={page === id} title={label}
                 aria-label={c ? `${label}, ${c.value} waiting` : label} onClick={() => go(id)}>
-                <Icon width={22} height={22} aria-hidden="true" />
+                <Icon width={18} height={18} aria-hidden="true" />
                 {c ? <b className="sb-seg-badge" aria-hidden="true">{c.value}</b> : null}
               </button>
             )
@@ -950,8 +960,8 @@ export default function App({ token, appId }) {
             {activity.slice(0, logShown).map((a, i) => (
               <div className="sb-row" key={`${a.at}-${i}`}>
                 {a.outcome === 'sent'
-                  ? <CheckCircleFilled width={20} height={20} aria-hidden="true" />
-                  : <ExclamationMarkCircle width={20} height={20} aria-hidden="true" />}
+                  ? <CheckCircleFilled className="sb-log-ok" width={16} height={16} aria-hidden="true" />
+                  : <ExclamationMarkCircle className="sb-log-bad" width={16} height={16} aria-hidden="true" />}
                 <div className="sb-row-main">
                   <div className="sb-row-title">{a.name || a.user || 'Slack'} · {a.where || ''}</div>
                   <div className="sb-row-hint">
@@ -961,7 +971,7 @@ export default function App({ token, appId }) {
                 {a.chat_id && (
                   <button type="button" className="sb-link"
                     onClick={() => openChat(a.chat_id)}>
-                    <Chat width={16} height={16} />Open
+                    <Chat width={14} height={14} />Open
                   </button>
                 )}
               </div>
@@ -969,10 +979,10 @@ export default function App({ token, appId }) {
             <div className="sb-actions">
               {activity.length > logShown && (
                 <button type="button" className="sb-btn quiet" onClick={() => setLogShown((n) => n + LOG_PAGE)}>
-                  <ChevronDown width={16} height={16} />Show more ({activity.length - logShown} older)
+                  <ChevronDown width={14} height={14} />Show more ({activity.length - logShown} older)
                 </button>
               )}
-              <button type="button" className="sb-btn quiet" onClick={load}><Reload width={16} height={16} />Refresh</button>
+              <button type="button" className="sb-btn quiet" onClick={load}><Reload width={14} height={14} />Refresh</button>
             </div>
           </section>
         </div>
@@ -989,7 +999,7 @@ export default function App({ token, appId }) {
                 {!appConnected && (
                   <div className="sb-actions">
                     <button type="button" className="sb-btn quiet" onClick={() => go('home')}>
-                      <Plus width={16} height={16} aria-hidden="true" />No Slack app yet? Create one on Home
+                      <Plus width={14} height={14} aria-hidden="true" />No Slack app yet? Create one on Home
                     </button>
                   </div>
                 )}
@@ -1000,7 +1010,7 @@ export default function App({ token, appId }) {
             <h2>Slack tokens</h2>
             {signin.key && (
               <div className="sb-row">
-                <Key width={20} height={20} aria-hidden="true" />
+                <Key width={16} height={16} aria-hidden="true" />
                 <div className="sb-row-main">
                   <div className="sb-row-title">Slack sign-in</div>
                   <div className="sb-row-hint">
@@ -1016,7 +1026,7 @@ export default function App({ token, appId }) {
             )}
             {keyRequests.map((r) => (
               <div className="sb-row" key={r.key}>
-                <Key width={20} height={20} aria-hidden="true" />
+                <Key width={16} height={16} aria-hidden="true" />
                 <div className="sb-row-main">
                   <div className="sb-row-title">{r.label}</div>
                   <div className="sb-row-hint">{r.hint}</div>
@@ -1039,7 +1049,7 @@ export default function App({ token, appId }) {
             {!keysReady && !keyRequests.every((r) => keys[r.key] === 'granted' || imagesDeclined(keys[r.key])) && (
               <div className="sb-actions">
                 <button type="button" className="sb-btn" onClick={askForKeys} disabled={asking}>
-                  <Key width={18} height={18} />{asking ? 'Asking…' : imagesWaiting ? 'Allow image downloads' : signin.key ? 'Add app-level token' : 'Add Slack tokens'}
+                  <Key width={16} height={16} />{asking ? 'Asking…' : imagesWaiting ? 'Allow image downloads' : signin.key ? 'Add app-level token' : 'Add Slack tokens'}
                 </button>
               </div>
             )}
@@ -1071,7 +1081,7 @@ export default function App({ token, appId }) {
                 {/* Pasting the address back happens in Settings. */}
                 {signinNeeded && !signin.paste && <AddToSlack token={token} signin={signin} scopes={BOT_SCOPES} />}
                 <button type="button" className="sb-btn quiet" onClick={() => go('settings')}>
-                  <Settings width={16} height={16} aria-hidden="true" />Open Settings
+                  <Settings width={14} height={14} aria-hidden="true" />Open Settings
                 </button>
               </div>
             )}
@@ -1088,7 +1098,7 @@ export default function App({ token, appId }) {
 
         {fresh && status?.confinement === 'unavailable' && (
           <section className="sb-card sb-warn" role="status">
-            <h2><ExclamationMarkCircle width={18} height={18} aria-hidden="true" />Update Möbius to use the limited levels</h2>
+            <h2><ExclamationMarkCircle width={16} height={16} aria-hidden="true" />Update Möbius to use the limited levels</h2>
             <p className="sb-sub">
               This Möbius can’t keep a chat to web access yet. Until it’s updated, the bot turns away
               Limited people, reading along doesn’t look, and only

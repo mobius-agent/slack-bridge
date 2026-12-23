@@ -23,58 +23,50 @@ const NOTE_LEVEL = {
 
 export const CHANNELS_CSS = `
   .sbc-list { display: flex; flex-direction: column; }
-  .sbc-item { padding: 10px 0; border-top: 1px solid var(--border); }
+  .sbc-item { padding: 10px 0; border-top: 1px solid var(--border-light, var(--border)); }
   .sbc-item:first-child { border-top: 0; }
-  .sbc-head { display: flex; align-items: center; gap: 12px; }
-  .sbc-icon { flex: none; width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center;
-    background: var(--surface-2); color: var(--muted); }
-  .sbc-item.on .sbc-icon { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-text); }
+  .sbc-head { display: flex; align-items: center; gap: 10px; }
+  .sbc-icon { flex: none; width: 18px; height: 18px; display: grid; place-items: center; color: var(--muted); }
+  .sbc-item.on .sbc-icon { color: var(--text); }
   .sbc-main { flex: 1; min-width: 0; }
-  .sbc-name { font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .sbc-name { font-size: 14px; font-weight: 500; display: flex; align-items: center; gap: 5px; }
   .sbc-name svg { color: var(--muted); }
   .sbc-meta { font-size: 12.5px; color: var(--muted); line-height: 1.4; margin-top: 2px; }
-  .sbc-meta .offered { color: var(--accent-text); }
+  .sbc-meta .offered { color: var(--text); }
   .sbc-meta .failed { color: var(--danger-text); }
-  .sbc-notes { margin: 6px 0 0 44px; font-size: 13px; }
-  .sbc-notes summary { cursor: pointer; min-height: 32px; display: inline-flex; align-items: center; gap: 6px;
-    color: var(--accent-text); font-weight: 600; }
+  .sbc-notes { margin: 4px 0 0 28px; font-size: 13px; }
+  .sbc-notes summary { cursor: pointer; min-height: 30px; display: inline-flex; align-items: center; gap: 6px;
+    color: var(--text); font-weight: 500; }
   .sbc-notes summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
   .sbc-note { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; border-top: 1px solid var(--border); }
   .sbc-note:first-of-type { border-top: 0; }
   .sbc-note-text { flex: 1; min-width: 0; line-height: 1.45; color: var(--text); }
   .sbc-note-by { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
-  .sbc-del { flex: none; width: 44px; height: 36px; border: 0; border-radius: 8px; background: transparent;
-    color: var(--muted); cursor: pointer; display: grid; place-items: center; }
+  .sbc-del { position: relative; flex: none; width: 30px; height: 30px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; display: grid; place-items: center; }
   .sbc-del:hover { color: var(--danger-text); background: color-mix(in srgb, var(--danger) 10%, transparent); }
   .sbc-del:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .sbc-opt { margin: 6px 0 0 44px; display: flex; align-items: center; justify-content: space-between;
-    gap: 12px; min-height: 44px; font-size: 13px; color: var(--text); }
+  .sbc-opt { margin: 4px 0 0 28px; display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; min-height: 40px; font-size: 13px; color: var(--text); }
   .sbc-opt-text { display: flex; flex-direction: column; min-width: 0; }
   .sbc-opt-hint { font-size: 12px; color: var(--muted); }
   .sbc-opt-hint .failed { color: var(--danger-text); }
-  .sbc-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 10px; padding: 2px; gap: 2px; }
-  .sbc-seg button { min-height: 32px; min-width: 64px; padding: 0 12px; border: 0; border-radius: 8px;
-    background: transparent; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; }
-  .sbc-seg button[aria-checked="true"] { background: var(--accent-fill); color: var(--accent-fg); font-weight: 600; }
   .sbc-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .sbc-seg button:disabled { cursor: default; }
   .sbc-rel-form { border: 1px solid var(--border); background: var(--surface-2); border-radius: 12px; padding: 14px;
     display: flex; flex-direction: column; gap: 12px; margin: 8px 0; }
   .sbc-rel-form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 600; }
   .sbc-rel-form small { font-weight: 400; color: var(--muted); font-size: 12px; }
-  .sbc-rel-form input, .sbc-rel-form select { font: inherit; font-size: 16px; font-weight: 400; color: var(--text);
-    background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; min-height: 44px; }
+  .sbc-rel-form input, .sbc-rel-form select { font: inherit; font-size: 16px; font-weight: 400; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 7px 11px; min-height: 38px; }
   .sbc-rel-form input:focus-visible, .sbc-rel-form select:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
   .sbc-rel-actions { display: flex; gap: 8px; justify-content: flex-end; }
   .sbc-rel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 16px 0 4px; }
   .sbc-rel-head .sbc-label { margin: 0; }
-  .sbc-add { min-height: 36px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--border);
-    background: transparent; color: var(--accent-text); font: inherit; font-size: 13.5px; font-weight: 600;
-    display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+  .sbc-add { position: relative; min-height: 30px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--border);
+    background: transparent; color: var(--text); font: inherit; font-size: 13px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
   .sbc-add:hover { background: var(--surface-2); }
   .sbc-add:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .sbc-label { font-size: 12.5px; font-weight: 650; color: var(--muted); text-transform: uppercase;
-    letter-spacing: .04em; margin: 16px 0 4px; }
+  .sbc-label { font-size: 13px; font-weight: 500; color: var(--muted); margin: 16px 0 4px; }
 `
 
 function ago(seconds) {
@@ -196,7 +188,7 @@ function Notes({ notes, onDelete, busy }) {
   if (!notes.length) return null
   return (
     <details className="sbc-notes">
-      <summary><Notebook width={16} height={16} aria-hidden="true" />{plural(notes.length, 'note', 'notes')}</summary>
+      <summary><Notebook width={14} height={14} aria-hidden="true" />{plural(notes.length, 'note', 'notes')}</summary>
       {notes.map((n) => (
         <div className="sbc-note" key={n.id}>
           <span className="sbc-note-text">
@@ -208,7 +200,7 @@ function Notes({ notes, onDelete, busy }) {
           </span>
           <button type="button" className="sbc-del" disabled={busy} onClick={() => onDelete(n.id)}
             aria-label={`Delete note: ${n.text}`}>
-            <Trash width={16} height={16} />
+            <Trash width={14} height={14} />
           </button>
         </div>
       ))}
@@ -322,7 +314,7 @@ function Releases({ owned, releases, channels, busy, onAdd, onRemove }) {
         <p className="sbc-label">Release posts</p>
         {!adding && channels.length > 0 && (
           <button type="button" className="sbc-add" onClick={() => setAdding(true)}>
-            <Plus width={16} height={16} aria-hidden="true" />Add
+            <Plus width={14} height={14} aria-hidden="true" />Add
           </button>
         )}
       </div>
@@ -336,14 +328,14 @@ function Releases({ owned, releases, channels, busy, onAdd, onRemove }) {
           return (
             <div className="sbc-item on" key={w.id}>
               <div className="sbc-head">
-                <span className="sbc-icon" aria-hidden="true"><Tag width={18} height={18} /></span>
+                <span className="sbc-icon" aria-hidden="true"><Tag width={16} height={16} /></span>
                 <div className="sbc-main">
                   <div className="sbc-name">{w.name} → {names[w.channel] ? `#${names[w.channel]}` : r.where || w.channel}</div>
                   <div className="sbc-meta">{w.paused ? 'Paused' : releaseLine(r)}</div>
                 </div>
                 <button type="button" className="sbc-del" disabled={busy}
                   onClick={() => onRemove(w.id)} aria-label={`Stop release posts for ${w.name}`}>
-                  <Trash width={16} height={16} />
+                  <Trash width={14} height={14} />
                 </button>
               </div>
             </div>
@@ -381,7 +373,7 @@ export function Channels({ state }) {
             <div className={`sbc-item ${on ? 'on' : ''}`} key={c.id}>
               <div className="sbc-head">
                 <span className="sbc-icon" aria-hidden="true">
-                  {on ? <Eye width={18} height={18} /> : <Chats width={18} height={18} />}
+                  {on ? <Eye width={16} height={16} /> : <Chats width={16} height={16} />}
                 </span>
                 <div className="sbc-main">
                   <div className="sbc-name">
@@ -439,7 +431,7 @@ export function Channels({ state }) {
             {others.map((id) => (
               <div className="sbc-item" key={id}>
                 <div className="sbc-head">
-                  <span className="sbc-icon" aria-hidden="true"><Notebook width={18} height={18} /></span>
+                  <span className="sbc-icon" aria-hidden="true"><Notebook width={16} height={16} /></span>
                   <div className="sbc-main">
                     <div className="sbc-name">{notes[id].where || id}</div>
                   </div>

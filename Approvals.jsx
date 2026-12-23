@@ -9,17 +9,19 @@ const APPROVALS = 'approvals.json'
 const OWNER = 'approvals-owner.json'
 
 export const APPROVALS_CSS = `
-  .sbq-card { border-color: color-mix(in srgb, var(--warning) 45%, var(--border)); }
-  .sbq-item { padding: 14px 0; border-top: 1px solid var(--border); }
+  .sbq-card { border-color: var(--border); }
+  .sbq-card h2 { display: flex; align-items: center; gap: 8px; }
+  .sbq-card h2::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--warning); flex: none; }
+  .sbq-item { padding: 12px 0; border-top: 1px solid var(--border-light, var(--border)); }
   .sbq-item:first-of-type { border-top: 0; padding-top: 4px; }
   .sbq-who { font-size: 13px; color: var(--muted); }
   .sbq-who b { color: var(--text); font-weight: 600; }
-  .sbq-task { margin: 8px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--surface-2);
-    font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .sbq-task { margin: 7px 0 0; padding: 9px 12px; border-radius: 8px; background: color-mix(in srgb, var(--surface-2) 60%, transparent);
+    font-size: 13.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
   .sbq-why { font-size: 13px; color: var(--muted); margin: 6px 0 0; line-height: 1.45; }
-  .sbq-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
-  .sbq-past summary { cursor: pointer; min-height: 44px; display: inline-flex; align-items: center;
-    font-size: 13.5px; font-weight: 600; color: var(--accent-text); }
+  .sbq-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; margin-top: 10px; }
+  .sbq-past summary { cursor: pointer; min-height: 32px; display: inline-flex; align-items: center;
+    font-size: 13px; font-weight: 500; color: var(--muted); }
   .sbq-past summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
   .sbq-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--border);
     font-size: 13px; }
@@ -114,11 +116,11 @@ export function Approvals({ state }) {
               </p>
             ) : (
               <div className="sbq-actions">
-                <button type="button" className="sbp-btn allow text" disabled={busy} onClick={() => decide(a.id, 'approve')}>
-                  <Check width={16} height={16} /><span>Approve and run</span>
-                </button>
                 <button type="button" className="sbp-btn block text" disabled={busy} onClick={() => decide(a.id, 'decline')}>
-                  <MinusCircle width={16} height={16} /><span>Decline</span>
+                  <MinusCircle width={14} height={14} /><span>Decline</span>
+                </button>
+                <button type="button" className="sbp-btn allow text" disabled={busy} onClick={() => decide(a.id, 'approve')}>
+                  <Check width={14} height={14} /><span>Approve and run</span>
                 </button>
               </div>
             )}
@@ -139,7 +141,7 @@ export function Approvals({ state }) {
                 <span className={`sb-badge ${s.tone}`}>{s.label}</span>
                 {a.chat_id && (
                   <button type="button" className="sb-link" onClick={() => openChat(a.chat_id)} aria-label="Open the approved run">
-                    <Chat width={16} height={16} />
+                    <Chat width={14} height={14} />
                   </button>
                 )}
               </div>

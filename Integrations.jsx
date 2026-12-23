@@ -75,26 +75,26 @@ function Logo({ connection, name }) {
 
 export const INTEGRATIONS_CSS = `
   .sbi-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 12px; }
-  .sbi-tile { position: relative; min-height: 76px; padding: 0 20px; display: flex; align-items: center; gap: 16px;
-    border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text);
-    font: inherit; font-size: 16px; font-weight: 600; text-align: left; cursor: pointer;
+  .sbi-tile { position: relative; min-height: 52px; padding: 0 14px; display: flex; align-items: center; gap: 11px;
+    border: 1px solid var(--border); border-radius: 10px; background: color-mix(in srgb, var(--surface) 45%, var(--bg)); color: var(--text);
+    font: inherit; font-size: 14px; font-weight: 500; text-align: left; cursor: pointer;
     transition: background .15s, border-color .15s; }
   @media (hover: hover) { .sbi-tile:hover { background: var(--surface-2); } }
   .sbi-tile[aria-expanded="true"] { border-color: var(--focus-edge, var(--accent)); box-shadow: inset 0 0 0 1px var(--focus-edge, var(--accent)); }
   .sbi-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .sbi-tile-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sbi-logo { flex: none; width: 32px; height: 32px; display: grid; place-items: center; }
+  .sbi-logo { flex: none; width: 20px; height: 20px; display: grid; place-items: center; }
   .sbi-logo svg { width: 100%; height: 100%; display: block; }
-  .sbi-logo-letter { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center;
-    background: var(--surface-2); font-weight: 700; }
-  .sbi-dot { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--green-text); }
-  .sbi-dot::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
+  .sbi-logo-letter { width: 20px; height: 20px; border-radius: 5px; font-size: 12px; display: grid; place-items: center;
+    background: var(--surface-2); font-weight: 600; }
+  .sbi-dot { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 500; color: var(--muted); }
+  .sbi-dot::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
   .sbi-dot.warn { color: var(--warning-text); }
   .sbi-dot.warn::before { background: var(--warning); }
   .sbi-detail { display: flex; flex-direction: column; gap: 0; }
   .sbi-detail-head { display: flex; align-items: center; gap: 14px; }
-  .sbi-detail-head .sbi-logo { width: 40px; height: 40px; }
-  .sbi-detail-title { flex: 1; min-width: 0; font-size: 17px; font-weight: 650; }
+  .sbi-detail-head .sbi-logo { width: 24px; height: 24px; }
+  .sbi-detail-title { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; }
   .sbi-state { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
   .sbi-what { font-size: 14px; color: var(--muted); margin: 12px 0 0; line-height: 1.5; }
   .sbi-steps { margin-top: 14px; padding: 14px; border-radius: 14px; background: var(--surface-2); }
@@ -102,17 +102,17 @@ export const INTEGRATIONS_CSS = `
   .sbi-steps ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
   .sbi-step { display: flex; gap: 12px; align-items: flex-start; opacity: .62; }
   .sbi-step.now { opacity: 1; }
-  .sbi-num { flex: none; width: 24px; height: 24px; border-radius: 99px; display: grid; place-items: center;
-    font-size: 12.5px; font-weight: 700; background: var(--border); color: var(--text); }
-  .sbi-step.now .sbi-num { background: var(--accent-fill); color: var(--accent-fg); }
+  .sbi-num { flex: none; width: 20px; height: 20px; border-radius: 99px; display: grid; place-items: center;
+    font-size: 12px; font-weight: 600; background: var(--border); color: var(--text); }
+  .sbi-step.now .sbi-num { background: var(--strong-fill, var(--text)); color: var(--strong-fg, var(--bg)); }
   .sbi-step-title { font-size: 14px; font-weight: 650; line-height: 24px; }
   .sbi-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
   .sbi-detail > .sb-row-hint { margin: 8px 0 0; }
   .sbi-error { color: var(--danger-text); font-size: 13px; margin: 8px 0 0; }
   .sbi-who { margin: 18px 0 0; padding: 0; border: 0; min-width: 0; }
   .sbi-who-label { font-size: 13px; font-weight: 650; color: var(--muted); margin: 0 0 8px; padding: 0; }
-  .sbi-option { display: flex; align-items: center; gap: 14px; min-height: 64px; padding: 12px 16px;
-    border: 1px solid var(--border); border-radius: 12px; background: var(--surface); cursor: pointer;
+  .sbi-option { display: flex; align-items: center; gap: 11px; min-height: 52px; padding: 9px 14px;
+    border: 1px solid var(--border); border-radius: 10px; background: transparent; cursor: pointer;
     transition: background .15s, border-color .15s; }
   .sbi-option + .sbi-option { margin-top: 8px; }
   @media (hover: hover) { .sbi-option:hover { background: var(--surface-2); } }
@@ -121,13 +121,13 @@ export const INTEGRATIONS_CSS = `
   .sbi-option-icon { flex: none; width: 20px; height: 20px; color: var(--muted); }
   .sbi-option.on .sbi-option-icon { color: var(--text); }
   .sbi-option-body { flex: 1; min-width: 0; }
-  .sbi-option-title { display: block; font-size: 14.5px; font-weight: 650; }
+  .sbi-option-title { display: block; font-size: 14px; font-weight: 500; }
   .sbi-option-text { display: block; font-size: 13px; color: var(--muted); margin-top: 2px; line-height: 1.45; }
-  .sbi-radio { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+  .sbi-radio { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
   .sbi-people { margin: 8px 0 0; padding: 4px 0 0 16px; border-left: 2px solid var(--border); }
   .sbi-person { display: flex; align-items: center; gap: 12px; min-height: 44px; cursor: pointer;
     font-size: 14px; }
-  .sbi-person input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+  .sbi-person input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
   .sbi-person-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sbi-person-handle { color: var(--muted); font-size: 12.5px; }
   .sbi-people .sb-row-hint { margin: 6px 0 4px; }

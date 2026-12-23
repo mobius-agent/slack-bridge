@@ -37,17 +37,11 @@ function duration(s) {
 }
 
 export const USAGE_CSS = `
-  .sbu-ranges { display: flex; gap: 4px; padding: 3px; border: 1px solid var(--sb-edge); border-radius: 12px;
-    background: var(--surface); align-self: flex-start; }
-  .sbu-ranges button { min-height: 38px; padding: 0 14px; border: 0; border-radius: 9px; background: none;
-    color: var(--muted); font: 600 var(--sb-meta) var(--font); cursor: pointer; }
-  .sbu-ranges button[aria-pressed="true"] { background: var(--accent-dim, var(--surface-2)); color: var(--text);
-    box-shadow: inset 0 0 0 1px var(--accent); }
   .sbu-ranges button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  .sbu-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
-  .sbu-tile { padding: 14px 16px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); }
-  .sbu-tile-label { font-size: 13px; color: var(--muted); font-weight: 600; }
-  .sbu-tile-value { font-size: 26px; font-weight: 650; letter-spacing: -.02em; margin-top: 2px;
+  .sbu-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+  .sbu-tile { padding: 11px 14px; border-radius: 10px; background: color-mix(in srgb, var(--surface) 45%, var(--bg)); border: 1px solid var(--border); }
+  .sbu-tile-label { font-size: 12.5px; color: var(--muted); font-weight: 500; }
+  .sbu-tile-value { font-size: 20px; font-weight: 600; letter-spacing: -.02em; margin-top: 1px;
     font-variant-numeric: tabular-nums; }
   .sbu-tile-hint { font-size: 12px; color: var(--muted); line-height: 1.35; margin-top: 2px; }
   .sbu-readout { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; margin: -4px 0 24px;
@@ -70,11 +64,11 @@ export const USAGE_CSS = `
   .sbu-list { margin: 0; padding: 0; list-style: none; }
   .sbu-item { padding: 8px 0; border-top: 1px solid var(--border); }
   .sbu-item:first-child { border-top: 0; }
-  .sbu-item-row { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
+  .sbu-item-row { display: flex; justify-content: space-between; gap: 12px; font-size: 13.5px; }
   .sbu-item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sbu-item-n { font-weight: 600; font-variant-numeric: tabular-nums; }
-  .sbu-meter { height: 4px; margin-top: 6px; border-radius: 2px; background: var(--surface-2); overflow: hidden; }
-  .sbu-meter span { display: block; height: 100%; border-radius: 2px; background: var(--accent); opacity: .7; }
+  .sbu-meter { height: 3px; margin-top: 6px; border-radius: 2px; background: var(--surface-2); overflow: hidden; }
+  .sbu-meter span { display: block; height: 100%; border-radius: 2px; background: color-mix(in srgb, var(--text) 45%, transparent); }
 `
 
 const dayKey = (d) => d.toISOString().slice(0, 10)

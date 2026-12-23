@@ -52,11 +52,10 @@ async function setIcon(token, slackAppId) {
 export const CREATE_APP_CSS = `
   .sbc-head { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
   .sbc-head h2 { margin: 0; }
-  .sbc-sub { color: var(--muted); font-size: 14px; line-height: 1.5; margin: 0 0 16px; }
+  .sbc-sub { color: var(--muted); font-size: 13.5px; line-height: 1.5; margin: 0 0 14px; }
   .sbc-field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; max-width: 420px; }
-  .sbc-label { font-size: 13px; font-weight: 600; color: var(--muted); }
-  .sbc-input { min-height: 44px; border-radius: 12px; border: 1px solid var(--border); background: var(--bg);
-    color: var(--text); font: inherit; font-size: 16px; padding: 10px 12px; width: 100%; }
+  .sbc-label { font-size: 13px; font-weight: 500; color: var(--muted); }
+  .sbc-input { font: inherit; font-size: 16px; font-weight: 400; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 7px 11px; min-height: 38px; width: 100%; }
   .sbc-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .sbc-hint { font-size: 13px; color: var(--muted); line-height: 1.5; margin: 0; }
   .sbc-msg { font-size: 14px; line-height: 1.5; margin: 12px 0 0; }
@@ -69,22 +68,22 @@ export const CREATE_APP_CSS = `
   .sbc-token { margin: 0 0 4px; font-size: 14px; line-height: 1.5; }
   .sbc-token.sbc-recovery { margin-bottom: 18px; }
   .sbc-token.sbc-recovery:empty, .sbc-hint.sbc-why:empty { margin: 0; }
-  .sbc-token a, .sbc-hint a { color: var(--accent-text); }
+  .sbc-token a, .sbc-hint a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
   .sbc a.sb-btn { text-decoration: none; }
   .sbc .sb-btn:disabled { opacity: .55; cursor: default; }
-  .sbc .sb-btn.small { min-height: 40px; padding: 0 14px; font-size: 14px; }
+  .sbc .sb-btn.small { min-height: 32px; padding: 0 12px; font-size: 13px; }
   .sbc-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column;
-    border: 1px solid var(--border); border-radius: 14px; background: var(--bg); overflow: hidden; }
-  .sbc-step { display: flex; gap: 14px; padding: 14px 16px; border-top: 1px solid var(--border); }
+    border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  .sbc-step { display: flex; gap: 11px; padding: 12px 14px; border-top: 1px solid var(--border-light, var(--border)); }
   .sbc-step:first-child { border-top: 0; }
   .sbc-step.later { opacity: .6; }
-  .sbc-num { width: 28px; height: 28px; border-radius: 50%; flex: none; display: grid; place-items: center;
-    font-size: 13px; font-weight: 700; background: var(--surface-2); color: var(--muted); margin-top: 1px; }
-  .sbc-step.now .sbc-num { background: var(--accent-fill); color: var(--accent-fg); }
+  .sbc-num { width: 20px; height: 20px; border-radius: 50%; flex: none; display: grid; place-items: center;
+    font-size: 12px; font-weight: 600; background: var(--surface-2); color: var(--muted); }
+  .sbc-step.now .sbc-num { background: var(--strong-fill, var(--text)); color: var(--strong-fg, var(--bg)); }
   .sbc-step.done .sbc-num { background: none; color: var(--green); }
   .sbc-step-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
-  .sbc-step-title { font-size: 14.5px; font-weight: 650; line-height: 1.35; }
-  .sbc-step-how { font-size: 13.5px; color: var(--muted); line-height: 1.5; margin: 0; }
+  .sbc-step-title { font-size: 14px; font-weight: 600; line-height: 20px; }
+  .sbc-step-how { font-size: 13px; color: var(--muted); line-height: 1.5; margin: 0; }
   .sbc-step-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .sbc-video { display: block; width: 100%; max-width: 360px; height: auto; aspect-ratio: 1; border-radius: 12px;
     border: 1px solid var(--border); background: #1d1233; }
@@ -96,7 +95,7 @@ export const CREATE_APP_CSS = `
   .sbs-paste { flex-basis: 100%; display: flex; flex-direction: column; gap: 8px; max-width: 520px; }
   .sbs-paste-row { display: flex; gap: 8px; align-items: center; }
   .sbs-paste-row .sbc-input { flex: 1; min-width: 0; }
-  .sbs-paste-row .sb-btn.small { min-height: 44px; }
+  .sbs-paste-row .sb-btn.small { min-height: 38px; }
   .sbc-spin { animation: sbc-spin 1s linear infinite; }
   @keyframes sbc-spin { to { transform: rotate(360deg) } }
   @media (prefers-reduced-motion: reduce) { .sbc-spin { animation: none; } }
@@ -202,7 +201,7 @@ function IconNote({ created }) {
 function Step({ n, title, done, now, children }) {
   return (
     <li className={`sbc-step ${done ? 'done' : now ? 'now' : 'later'}`} aria-current={now && !done ? 'step' : undefined}>
-      <span className="sbc-num" aria-hidden="true">{done ? <CheckCircleFilled width={24} height={24} /> : n}</span>
+      <span className="sbc-num" aria-hidden="true">{done ? <CheckCircleFilled width={18} height={18} /> : n}</span>
       <div className="sbc-step-body">
         <div className="sbc-step-title">{title}<span className="sbc-hidden">{done ? ' — done' : ''}</span></div>
         {!done && children}
@@ -232,7 +231,7 @@ function Recheck({ states, asking, onAddTokens }) {
   if (!recheckable(states)) return null
   return (
     <button type="button" className="sb-btn small" onClick={onAddTokens} disabled={asking}>
-      <Key width={16} height={16} aria-hidden="true" />{asking ? 'Asking…' : states.includes('error') ? 'Try again' : 'Check again'}
+      <Key width={14} height={14} aria-hidden="true" />{asking ? 'Asking…' : states.includes('error') ? 'Try again' : 'Check again'}
     </button>
   )
 }
@@ -616,7 +615,7 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
             {!allowed && allow === 'gone' && <p className="sbc-msg bad" role="alert">{signinGone(created.name)}</p>}
             {!allowed && allow && allow !== 'gone' && <div className="sbc-step-actions">
               <button type="button" className="sb-btn small" onClick={() => askToSignIn(created.signin)} disabled={allowing}>
-                <Key width={16} height={16} aria-hidden="true" />{allowing ? 'Asking…' : allow === 'pending' ? 'Check again' : 'Allow sign-in'}
+                <Key width={14} height={14} aria-hidden="true" />{allowing ? 'Asking…' : allow === 'pending' ? 'Check again' : 'Allow sign-in'}
               </button>
             </div>}
             {!allowed && <KeySpot name={created.signin} />}
@@ -761,12 +760,12 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
         )}
         {stale && (
           <button type="button" className="sb-btn" onClick={() => renewThenRun(stale.words, stale.create)} disabled={busy}>
-            <Key width={18} height={18} aria-hidden="true" />Paste a fresh token
+            <Key width={16} height={16} aria-hidden="true" />Paste a fresh token
           </button>
         )}
         {tokenBad && (
           <button type="button" className="sb-btn" onClick={renewToken} disabled={tokenCheck === 'renewing'}>
-            <Key width={18} height={18} aria-hidden="true" />Paste a fresh token
+            <Key width={16} height={16} aria-hidden="true" />Paste a fresh token
           </button>
         )}
         {(cfg === 'error' || cfg === 'denied' || cfg === 'paused') && (
@@ -774,7 +773,7 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
         )}
         <button type="button" className={stale || tokenBad ? 'sb-btn quiet' : 'sb-btn'} onClick={() => run(true)}
           disabled={busy || !tokenReady} aria-describedby={recovery ? 'sbc-recovery' : offWhy ? 'sbc-create-why' : undefined}>
-          {phase === 'creating' ? <Reload width={18} height={18} className="sbc-spin" aria-hidden="true" /> : null}
+          {phase === 'creating' ? <Reload width={16} height={16} className="sbc-spin" aria-hidden="true" /> : null}
           {phase === 'creating' ? 'Creating…' : 'Create'}
         </button>
         {waiting && <button type="button" className="sb-btn quiet" onClick={stopWaiting}>Stop waiting</button>}

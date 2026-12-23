@@ -228,8 +228,8 @@ export const DELETE_APP_CSS = `
   .sbd-msg.bad { color: var(--danger-text); }
   .sb-btn.danger { background: var(--danger-fill, var(--danger)); color: var(--accent-fg); }
   .sb-btn.danger:hover { background: color-mix(in srgb, var(--danger-fill, var(--danger)) 88%, var(--text)); }
-  .sb-btn.danger-quiet { background: var(--surface-2); color: var(--danger-text); }
-  .sb-btn.small { min-height: 40px; padding: 0 14px; font-size: 14px; }
+  .sb-btn.danger-quiet { background: transparent; border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); color: var(--danger-text); }
+  .sb-btn.small { min-height: 32px; padding: 0 12px; font-size: 13px; }
   .sb-btn:disabled { opacity: .55; cursor: default; }
 `
 
@@ -1242,12 +1242,12 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, onActive, s
             <>
               {stale && (
                 <button type="button" className={`sb-btn${small ? ' small' : ''}`} onClick={() => renewThenDelete(stale)}>
-                  <Key width={16} height={16} aria-hidden="true" />Paste a fresh token
+                  <Key width={14} height={14} aria-hidden="true" />Paste a fresh token
                 </button>
               )}
               <button type="button" ref={openerRef} className={`sb-btn danger-quiet${small ? ' small' : ''}`} onClick={ask}
                 disabled={phase === 'finding'}>
-                <Trash width={16} height={16} aria-hidden="true" />{phase === 'finding' ? 'Finding the app…' : label}
+                <Trash width={14} height={14} aria-hidden="true" />{phase === 'finding' ? 'Finding the app…' : label}
               </button>
             </>
           )}
@@ -1264,7 +1264,7 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, onActive, s
           </ul>
           <div className="sb-actions">
             <button type="button" className="sb-btn danger" onClick={() => remove()} disabled={busy}>
-              <Trash width={16} height={16} aria-hidden="true" />{phase === 'deleting' ? 'Deleting…' : phase === 'renewing' ? 'Waiting for a token…' : phase === 'allowing' ? 'Waiting for your OK…' : 'Delete for good'}
+              <Trash width={14} height={14} aria-hidden="true" />{phase === 'deleting' ? 'Deleting…' : phase === 'renewing' ? 'Waiting for a token…' : phase === 'allowing' ? 'Waiting for your OK…' : 'Delete for good'}
             </button>
             <button type="button" className="sb-btn quiet" onClick={cancel} disabled={phase === 'deleting'}>Keep it</button>
           </div>
