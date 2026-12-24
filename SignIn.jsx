@@ -182,6 +182,7 @@ export function useBotSignin(token) {
   const [clientId, setClientId] = useState('')
   const [waitingUntil, setWaitingUntil] = useState(0)
   const [pending, setPending] = useState(null) // { key, state, at } of a pasted sign-in
+  const [doneAt, setDoneAt] = useState(0) // when a sign-in last finished here
   const key = record?.key || ''
 
   useEffect(() => {
@@ -217,7 +218,11 @@ export function useBotSignin(token) {
     const again = () => { if (window.mobius.visible !== false) refresh() }
     const off = window.mobius.onVisibilityChange?.((visible) => { if (visible) refresh() })
     // Möbius's done page tells the tab that opened it; only a hint to check now.
-    const told = (event) => { if (event.data?.type === 'mobius-key-sign-in') refresh() }
+    const told = (event) => {
+      if (event.data?.type !== 'mobius-key-sign-in') return
+      if (event.data.ok) setDoneAt(Date.now())
+      refresh()
+    }
     window.addEventListener('message', told)
     window.addEventListener('focus', again)
     const waiting = waitingUntil > Date.now()
@@ -232,7 +237,8 @@ export function useBotSignin(token) {
   }, [key, refresh, signedIn, waitingUntil])
 
   return {
-    key, appId: record?.appId || '', loaded, signedIn, clientId, refresh,
+    key, appId: record?.appId || '', loaded, signedIn, clientId, refresh, doneAt,
+    done: () => setDoneAt(Date.now()),
     waiting: waitingUntil > Date.now(),
     wait: () => setWaitingUntil(Date.now() + WAIT_FOR_MS),
     // Made to return to LOCAL_RETURN: the owner pastes the address back.
@@ -304,6 +310,7 @@ export function AddToSlack({ token, signin, scopes, small = false, quiet = false
       signin.keepPending(null).catch(() => {})
       const body = res.ok ? await res.json().catch(() => null) : null
       if (body?.signed_in) {
+        signin.done()
         setMessage('Signed in. The bridge connects within a few minutes.')
       } else {
         setBad(true)

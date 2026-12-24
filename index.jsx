@@ -795,7 +795,20 @@ export default function App({ token, appId }) {
   // Why Slack refused the bridge's tokens; null while nothing is wrong with them.
   const refused = fresh && (stateName === 'error' || /another Slack app/.test(status?.detail || ''))
     ? { words: status.detail || 'Slack refused the connection.', at: status.updated_at * 1000 } : null
-  const headline = watching && !refused ? STATES.connecting : view
+  // The token was just added here: the bridge isn't waiting for keys but about to connect with them.
+  const headline = watching && !refused && view === STATES.needs_keys ? STATES.connecting : view
+  // Slack refused to renew the sign-in. The vault still holds it and calls it
+  // signed in, so only the bridge's words tell, until a newer sign-in here.
+  const signedOutWords = fresh && /signed Möbius for Slack out/.test(status?.detail || '')
+  const slackSignedOut = signedOutWords && status.updated_at * 1000 > signin.doneAt
+  // Signed in again: the bridge tries it now, not after its wait.
+  useEffect(() => {
+    if (!signin.doneAt || !signedOutWords) return
+    window.mobius.storage.set('keys-allowed.json', { at: Date.now() }).catch(() => {})
+  }, [signin.doneAt]) // eslint-disable-line react-hooks/exhaustive-deps
+  // The bridge says something new about why it waits: its sign-in may be gone.
+  const refreshSignin = signin.refresh
+  useEffect(() => { if (settingUp && status?.detail) refreshSignin() }, [settingUp, status?.detail, refreshSignin])
   // Another app connected since: the note has done its job.
   useEffect(() => {
     if (!deleted || appDeleted || stateName !== 'connected') return
@@ -1114,7 +1127,7 @@ export default function App({ token, appId }) {
           asking={asking} onAddTokens={askForKeys} signin={signin} keys={keys} liveKey={status?.bot?.key}
           notice={deletedNote} onReady={showSetup}
           connecting={!appDeleted && view.tone === 'busy' && !!status?.bot} team={status?.bot?.team} botName={status?.bot?.name}
-          problem={refused}
+          problem={refused} offline={stateName === 'offline'} signedOut={slackSignedOut}
           activity={activity} onReadTokens={readKeys} onSetup={setSettingUp} />
 
         {fresh && status?.confinement === 'unavailable' && (

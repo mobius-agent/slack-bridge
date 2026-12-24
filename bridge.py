@@ -43,6 +43,7 @@ BOT_SIGNIN_FILE = "bot-key.json"
 # only by the window; keys_allowed_at reads it.
 KEYS_ALLOWED_FILE = "keys-allowed.json"
 # A borrow with that key answers 409 with one of these until it is signed in (again).
+# index.jsx's slackSignedOut knows the second by the words "signed Möbius for Slack out".
 SIGNIN_NEEDED = {
   "not_signed_in": "Möbius for Slack isn't added to Slack yet. Press Add to Slack in Möbius for Slack's Settings.",
   "reauth_required": "Slack signed Möbius for Slack out. Press Add to Slack in Möbius for Slack's Settings to sign in again.",

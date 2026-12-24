@@ -359,6 +359,8 @@ const signinGone = (name) => `Its sign-in was deleted from Settings › Keys, so
 // onReadTokens: read the tokens' answers now, quietly. onSetup(true) while this card alone
 // tells how connecting goes, from the last token to the owner's Done; index.jsx then looks
 // at the bridge more often and leaves its own status card out.
+// offline: the bridge isn't running, which index.jsx's status card tells; signedOut: the
+// bridge says Slack ended the sign-in, which the vault may not know.
 // onReady: called once this card can show without rearranging itself a moment
 // later (or has nothing to show), at the latest after READY_LIMIT; the app's
 // opening loader stays up until then.
@@ -366,12 +368,13 @@ const READY_LIMIT = 1500
 // Connecting usually takes well under a minute; past this it says what may be wrong.
 const SLOW_AFTER = 120000
 export function CreateApp({ token, appId, needs, keysReady, connected, connectedApp = '', asking, onAddTokens, signin, keys = {}, liveKey, notice = '', onReady,
-  connecting = false, problem: refused = null, activity = [], team = '', botName = '', onReadTokens, onSetup }) {
+  connecting = false, problem: refused = null, offline = false, signedOut = false, activity = [], team = '', botName = '', onReadTokens, onSetup }) {
   const appKey = keys[APP_KEY]
   const [name, setName] = useState(DEFAULT_NAME)
   const [phase, setPhase] = useState('idle') // idle | checking | creating | renewing | checked | error
   const [message, setMessage] = useState(notice)
   const [created, setCreated] = useState(null) // { appId, name, at, signin? }
+  const [finished, setFinished] = useState(null) // { name, greeted }: the app just set up here, until Done
   const [orphan, setOrphan] = useState(null) // { id, name }: made for Add to Slack, but the vault didn't keep its client
   // Its Delete is under way: the form's token spot steps aside, so Möbius asks
   // for the configuration token in that confirmation, the only spot showing.
@@ -430,7 +433,7 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
   // answer by itself, and when it does ask, Möbius draws that card in the
   // Add to Slack step's spot rather than over the steps.
   const signinKey = created?.signin || ''
-  const signedInHere = signin?.key === signinKey && signin.signedIn === true
+  const signedInHere = signin?.key === signinKey && signin.signedIn === true && !signedOut
   useEffect(() => {
     if (signinKey && !signedInHere && allow === '') askToSignIn(signinKey)
   }, [signinKey, signedInHere]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -451,7 +454,7 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
   // makes nothing): '' | checking | ok | unknown (no clear answer: Create
   // stays on and reports) | { bad: Slack's words } | renewing.
   const [tokenCheck, setTokenCheck] = useState('')
-  const onCreateScreen = loaded && !connected && !created
+  const onCreateScreen = loaded && !connected && !created && !finished
   // Each read of the answer takes a number and only the newest is shown. A
   // press takes one too and holds the answer while it waits: a read started
   // before it (return to the app, the timer) can't replace the press's answer.
@@ -566,7 +569,7 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
   // answered: a remembered Not now or pause may be settled since, and only a
   // fresh ask puts a card in the spot.
   const tokensAsked = useRef('')
-  const stepsReady = !!created && (!created.signin || (signin?.key === created.signin && signin.signedIn === true))
+  const stepsReady = !!created && (!created.signin || signedInHere)
   useEffect(() => {
     if (!stepsReady || connected || asking) return
     if (tokensAsked.current === created.appId) return
@@ -579,7 +582,6 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
   // An earlier app still (or briefly) connected keeps it, and with it
   // Settings' Delete for the unfinished app.
   // The owner hears it here first, until they press Done or leave the page.
-  const [finished, setFinished] = useState(null) // { name, greeted }
   useLayoutEffect(() => {
     if (!created || !connectedApp || connectedApp !== created.appId) return
     const said = (outcome) => activity.some((a) => a.outcome === outcome && a.at * 1000 >= created.at)
@@ -608,22 +610,29 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
     wasAsked.current = false
     tokenAdded()
   }, [allIn]) // eslint-disable-line react-hooks/exhaustive-deps
-  const finishing = !!created?.tokenAt && needed.every((state) => state === undefined || isIn(state))
+  // Known not to be signed in (null: the vault hasn't said): back to Add to Slack.
+  const notSignedIn = !!created?.signin && signin?.key === created.signin && (signin.signedIn === false || signedOut)
+  const finishing = !!created?.tokenAt && !notSignedIn && needed.every((state) => state === undefined || isIn(state))
   // The bridge is connecting with this app's bot, not an earlier one's.
   const ours = !!created && connecting && liveKey === (created.signin || BOT_KEY) && (!connectedApp || connectedApp === created.appId)
-  const hereAlone = !!finished || (!connected && finishing) || ours
+  const hereAlone = !offline && (finished ? connected : (!connected && finishing) || ours)
   useLayoutEffect(() => {
     onSetup?.(hereAlone)
     return () => onSetup?.(false)
   }, [hereAlone, onSetup])
+  // Counted anew once the bridge runs, or is signed in, again: nothing was
+  // trying the token meanwhile, so the wait said nothing about it.
   const [slow, setSlow] = useState(false)
   const tokenAt = created?.tokenAt || 0
+  const held = offline || notSignedIn
+  const heldUntil = useRef(0)
   useEffect(() => {
     setSlow(false)
+    if (held) return () => { heldUntil.current = Date.now() }
     if (!tokenAt) return undefined
-    const timer = setTimeout(() => setSlow(true), Math.max(0, tokenAt + SLOW_AFTER - Date.now()))
+    const timer = setTimeout(() => setSlow(true), Math.max(0, Math.max(tokenAt, heldUntil.current) + SLOW_AFTER - Date.now()))
     return () => clearTimeout(timer)
-  }, [tokenAt])
+  }, [tokenAt, held])
   // Tells the bridge to try again now rather than at its next regular check.
   function connectAgain() {
     tokenAdded()
@@ -758,11 +767,11 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
   if (finished) {
     return (
       <section className="sb-card sbc" aria-labelledby="sbc-finished">
-        <div className="sbc-head sbc-done-title"><CheckCircleFilled width={22} height={22} aria-hidden="true" /><h2 id="sbc-finished">{finished.name} is connected to Slack</h2></div>
-        <p className="sbc-sub" role="status">
+        <div className="sbc-head sbc-done-title">{connected && <CheckCircleFilled width={22} height={22} aria-hidden="true" />}<h2 id="sbc-finished">{finished.name} is {connected ? 'connected to Slack' : 'set up'}</h2></div>
+        <p className="sbc-sub" role="status">{connected ? <>
           Möbius checked the connection: it’s answering{botName ? <> as <b>@{botName}</b></> : ''} in {team || 'your workspace'}.
           {finished.greeted ? ' It also sent you a message in Slack. Reply there to give it its first job.' : ' Mention it in a Slack channel to give it its first job.'}
-        </p>
+        </> : 'It connected to Slack, but it isn’t connected right now.'}</p>
         <div className="sb-actions"><button type="button" className="sb-btn" onClick={() => setFinished(null)}>Done</button></div>
       </section>
     )
@@ -780,7 +789,8 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
         <ol className="sbc-steps">
           {before.map((title, i) => <Step key={title} n={i + 1} title={title} done now={false} />)}
           <Step n={before.length + 1} title={CONFIRM_STEP} done={false} now>
-            {wrong ? <p className="sbc-msg bad" role="alert" style={{ margin: 0 }}>{wrong}</p> : <>
+            {offline ? <p className="sbc-step-how" role="status">Token added. {created.name} connects once the bridge is running again.</p>
+              : wrong ? <p className="sbc-msg bad" role="alert" style={{ margin: 0 }}>{wrong}</p> : <>
               <p className="sbc-waiting" role="status"><span className="sb-spinner" aria-hidden="true" />Token added. Connecting {created.name} to Slack…</p>
               <p className="sbc-step-how">
                 This can take a minute, and there’s nothing else to do.
@@ -807,7 +817,9 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
   if (created?.signin) {
     const l = links(created.appId)
     const mine = signin?.key === created.signin
-    const signedIn = mine && signin.signedIn === true
+    const signedIn = signedInHere
+    // It was signed in before, or the token step couldn't have been done.
+    const lost = notSignedIn && (signedOut || !!created.tokenAt)
     const allowed = signedIn || allow === 'granted'
     // Permission to use slack-app-token isn't proof it holds this app's token:
     // a key kept from an earlier app is allowed at once. Only the bridge can
@@ -826,6 +838,7 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
         <IconNote created={created} />
         <ol className="sbc-steps">
           <Step n={1} title="Add to Slack" done={signedIn} now={current === 1}>
+            {lost && <p className="sbc-msg bad" role="alert" style={{ margin: 0 }}>{created.name}’s Slack sign-in ended before it connected. Add it to Slack again to carry on.</p>}
             <p className="sbc-step-how">Press <b>Add to Slack</b>, pick your workspace and press <b>Allow</b>.{mine && signin.paste ? ' Then paste the address of the page that can’t load back here.' : ''} That installs {created.name} and signs the bridge in, with no bot token to copy.</p>
             {current === 1 && allowed && mine && (
               <div className="sbc-step-actions">
