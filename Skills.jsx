@@ -29,35 +29,34 @@ export const SKILLS_CSS = `
   .sbk-tabs { margin-top: 4px; }
   .sbk-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   .sbk-section-head h2 { font-size: 17px; font-weight: 650; margin: 0 0 4px; }
-  .sbk-section-head p { font-size: 13.5px; color: var(--muted); margin: 0; line-height: 1.45; }
-  .sbk-add { flex: none; min-height: 40px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--border);
-    background: var(--surface); color: var(--accent-text); font: inherit; font-size: 13.5px; font-weight: 600;
+  .sbk-section-head p { font-size: 13px; color: var(--muted); margin: 0; line-height: 1.45; }
+  .sbk-add { position: relative; flex: none; min-height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--btn-edge, var(--border));
+    background: var(--btn-fill, var(--surface-2)); color: var(--text); font: inherit; font-size: 13px; font-weight: 600;
     display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
   .sbk-add:hover:not(:disabled) { background: var(--surface-2); }
   .sbk-add:disabled { cursor: default; opacity: .5; }
   .sbk-add:focus-visible, .sbk-icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .sbk-list { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; }
-  .sbk-item { padding: 14px 12px 14px 20px; border-top: 1px solid var(--border); }
+  .sbk-list { background: color-mix(in srgb, var(--surface) 45%, var(--bg)); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+  .sbk-item { padding: 11px 10px 11px 16px; border-top: 1px solid var(--border-light, var(--border)); }
   .sbk-item:first-child { border-top: 0; }
-  .sbk-item.open { background: color-mix(in srgb, var(--surface-2) 55%, var(--surface)); }
+  .sbk-item.open { background: color-mix(in srgb, var(--text) 3%, transparent); }
   .sbk-item-row { display: flex; gap: 8px; align-items: flex-start; }
   .sbk-main { flex: 1; min-width: 0; }
-  .sbk-name { font-size: 14.5px; font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-    min-height: 24px; overflow-wrap: anywhere; }
-  .sbk-desc { font-size: 13.5px; color: var(--muted); margin-top: 4px; line-height: 1.5; overflow-wrap: anywhere;
+  .sbk-name { font-size: 14px; font-weight: 500; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    min-height: 20px; overflow-wrap: anywhere; }
+  .sbk-desc { font-size: 13px; color: var(--muted); margin-top: 2px; line-height: 1.45; overflow-wrap: anywhere;
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .sbk-desc.full { display: block; color: var(--text); }
   .sbk-desc.wrap { display: block; }
   .sbk-meta { font-size: 12.5px; color: var(--muted); margin-top: 4px; line-height: 1.4; }
   .sbk-detail { margin-top: 12px; display: flex; flex-direction: column; gap: 10px; }
-  .sbk-label { font-size: 12px; font-weight: 650; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .sbk-label { font-size: 13px; font-weight: 500; color: var(--muted); }
   .sbk-body { font-size: 13.5px; line-height: 1.55; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere;
     background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin: 4px 0 0;
     font-family: inherit; max-height: 360px; overflow: auto; }
-  .sbk-icon-btn { flex: none; width: 44px; height: 40px; border: 0; border-radius: 10px; background: transparent;
-    color: var(--muted); cursor: pointer; display: grid; place-items: center; margin-top: -8px; }
+  .sbk-icon-btn { position: relative; flex: none; width: 30px; height: 30px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; display: grid; place-items: center; margin-top: -3px; }
   .sbk-icon-btn:hover { color: var(--text); background: var(--surface-2); }
-  .sbk-icon-btn[aria-expanded="true"] { color: var(--accent-text); }
+  .sbk-icon-btn[aria-expanded="true"] { color: var(--text); }
   .sbk-icon-btn.del:hover { color: var(--danger-text); background: color-mix(in srgb, var(--danger) 10%, transparent); }
   .sbk-icon-btn:disabled { cursor: default; opacity: .5; }
   .sbk-person { display: flex; flex-direction: column; gap: 8px; }
@@ -76,15 +75,14 @@ export const SKILLS_CSS = `
   .sbk-text { font-size: 14px; color: var(--text); line-height: 1.5; overflow-wrap: anywhere; }
   .sbk-empty { font-size: 13.5px; color: var(--muted); padding: 18px 20px; line-height: 1.5; margin: 0; }
   .sbk-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-  .sbk-actions .sb-btn { min-height: 40px; font-size: 14px; padding: 0 14px; }
+  .sbk-actions .sb-btn { min-height: 32px; font-size: 13px; padding: 0 12px; }
   .sbk-actions .sb-btn.danger, .sbk-confirm .sb-btn.danger { background: var(--danger-fill, var(--danger)); color: #fff; }
   .sbk-form { border: 1px solid var(--border); background: var(--surface); border-radius: 14px; padding: 16px;
     display: flex; flex-direction: column; gap: 12px; }
   .sbk-item .sbk-form { background: transparent; border: 0; padding: 4px 8px 4px 0; }
   .sbk-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 600; color: var(--text); }
   .sbk-field small { font-weight: 400; color: var(--muted); font-size: 12px; }
-  .sbk-field input, .sbk-field textarea { font: inherit; font-size: 16px; font-weight: 400; color: var(--text);
-    background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; min-height: 44px; }
+  .sbk-field input, .sbk-field textarea { font: inherit; font-size: 16px; font-weight: 400; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 7px 11px; min-height: 38px; }
   .sbk-field textarea { min-height: 140px; resize: vertical; line-height: 1.45;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; }
   .sbk-field input:focus-visible, .sbk-field textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
@@ -251,7 +249,7 @@ function Suggested({ drafts }) {
           const decided = drafts.decisions[d.id]
           return (
             <div className="sbk-item" key={d.id}>
-              <div className="sbk-name"><Lightbulb width={16} height={16} aria-hidden="true" />{d.title}</div>
+              <div className="sbk-name"><Lightbulb width={14} height={14} aria-hidden="true" />{d.title}</div>
               <div className="sbk-desc">{d.when || oneLine(d.body)}</div>
               <div className="sbk-meta">Learned from {d.where}</div>
               <div className="sbk-actions" style={{ marginTop: 10 }}>
@@ -383,7 +381,7 @@ export function Skills({ shared, channels, drafts }) {
           </div>
           {!editing && (
             <button type="button" className="sbk-add" onClick={() => { setOpen(null); setEditing({}) }} disabled={!shared.loaded}>
-              <Plus width={16} height={16} aria-hidden="true" />New skill
+              <Plus width={14} height={14} aria-hidden="true" />New skill
             </button>
           )}
         </div>
@@ -421,7 +419,7 @@ export function Skills({ shared, channels, drafts }) {
                   <button type="button" className="sbk-icon-btn" onClick={() => toggle(s.name)}
                     aria-expanded={shown} aria-controls={`sbk-d-${s.name}`}
                     aria-label={shown ? `Hide ${s.title}` : `View ${s.title}`} title={shown ? 'Hide' : 'View'}>
-                    {shown ? <EyeOff width={18} height={18} /> : <Eye width={18} height={18} />}
+                    {shown ? <EyeOff width={16} height={16} /> : <Eye width={16} height={16} />}
                   </button>
                 </div>
                 {shown && (
@@ -450,16 +448,16 @@ export function Skills({ shared, channels, drafts }) {
                         {s.auto && (
                           <button type="button" className="sb-btn" disabled={shared.busy || !!editing}
                             onClick={() => shared.save({ ...s, audience: s.for, auto: false })}>
-                            <Check width={16} height={16} aria-hidden="true" />Keep
+                            <Check width={14} height={14} aria-hidden="true" />Keep
                           </button>
                         )}
                         <button type="button" className="sb-btn quiet" disabled={shared.busy || !!editing}
                           onClick={() => { setSharing(null); setEditing(s) }}>
-                          <EditPencil width={16} height={16} aria-hidden="true" />Edit
+                          <EditPencil width={14} height={14} aria-hidden="true" />Edit
                         </button>
                         <button type="button" className="sb-btn quiet" disabled={shared.busy}
                           onClick={() => setConfirming(s.name)} style={{ color: 'var(--danger-text)' }}>
-                          <Trash width={16} height={16} aria-hidden="true" />Delete
+                          <Trash width={14} height={14} aria-hidden="true" />Delete
                         </button>
                       </div>
                     )}
@@ -490,8 +488,8 @@ export function Skills({ shared, channels, drafts }) {
             <h3 className="sbk-person-name">
               <button type="button" className="sbk-person-toggle" aria-expanded={!folded.includes(uid)}
                 aria-controls={`sbk-p-${i}`} onClick={() => foldPerson(uid)}>
-                <ChevronDown className="sbk-chevron" width={16} height={16} aria-hidden="true" />
-                <User width={16} height={16} aria-hidden="true" />{person}
+                <ChevronDown className="sbk-chevron" width={14} height={14} aria-hidden="true" />
+                <User width={14} height={14} aria-hidden="true" />{person}
                 <span className="sb-pill-count" aria-label={`${skills.length} skills`}>{skills.length}</span>
               </button>
             </h3>
@@ -507,11 +505,11 @@ export function Skills({ shared, channels, drafts }) {
                     </div>
                     <button type="button" className="sbk-icon-btn" disabled={channels.busy || shared.busy || !shared.loaded || !!editing}
                       onClick={() => shareSkill(s)} aria-label={`Share with everyone: ${s.text}`} title="Share with everyone">
-                      <Share width={18} height={18} />
+                      <Share width={16} height={16} />
                     </button>
                     <button type="button" className="sbk-icon-btn del" disabled={channels.busy}
                       onClick={() => channels.deleteNote(s.id)} aria-label={`Delete: ${s.text}`} title="Delete">
-                      <Trash width={18} height={18} />
+                      <Trash width={16} height={16} />
                     </button>
                   </div>
                 </div>

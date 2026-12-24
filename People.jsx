@@ -18,48 +18,41 @@ const REQUESTS = 'requests.json'
 
 export const PEOPLE_CSS = `
   .sbp-group + .sbp-group { margin-top: 18px; }
-  .sbp-label { font-size: 12.5px; font-weight: 650; color: var(--muted); text-transform: uppercase;
-    letter-spacing: .04em; margin: 0 0 4px; display: flex; align-items: center; gap: 8px; }
-  .sbp-count { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; font-size: 12px;
-    display: inline-grid; place-items: center; background: var(--accent-fill); color: var(--accent-fg);
-    letter-spacing: 0; }
-  .sbp-person { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--border); }
+  .sbp-label { font-size: 13px; font-weight: 500; color: var(--muted); margin: 0 0 4px; display: flex; align-items: center; gap: 7px; }
+  .sbp-count { min-width: 18px; padding: 0 5px; border-radius: 99px; font: 600 12px/18px var(--font); text-align: center;
+    background: var(--accent-fill); color: var(--accent-fg); }
+  .sbp-person { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--border-light, var(--border)); }
   .sbp-person:first-of-type { border-top: 0; }
-  .sbp-avatar { width: 32px; height: 32px; border-radius: 50%; flex: none; display: grid; place-items: center;
-    background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-text);
-    font-size: 13px; font-weight: 650; }
-  .sbp-request .sbp-avatar { background: color-mix(in srgb, var(--warning) 18%, transparent); color: var(--warning-text); }
+  .sbp-avatar { width: 26px; height: 26px; border-radius: 50%; flex: none; display: grid; place-items: center;
+    background: var(--surface-2); color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: -.02em; }
+  .sbp-request .sbp-avatar { background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--warning-text); }
   .sbp-blocked .sbp-avatar { background: var(--surface-2); color: var(--muted); }
   .sbp-main { flex: 1; min-width: 0; }
-  .sbp-name { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sbp-name { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sbp-meta { font-size: 12.5px; color: var(--muted); }
   .sbp-actions { display: flex; gap: 6px; flex: none; }
-  .sbp-btn { min-height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--border);
-    background: transparent; color: var(--text); font: inherit; font-size: 13.5px; font-weight: 600;
+  .sbp-btn { position: relative; min-height: 32px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--border);
+    background: transparent; color: var(--text); font: inherit; font-size: 13px; font-weight: 500;
     cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
-  .sbp-btn.allow { background: var(--accent-fill); border-color: transparent; color: var(--accent-fg); }
-  .sbp-btn.allow:hover { background: var(--accent-fill-hover); }
+  .sbp-btn.allow { background: var(--btn-fill, var(--surface-2)); border-color: var(--btn-edge, var(--border)); font-weight: 600; }
+  .sbp-btn.allow:hover { background: var(--btn-fill-hover, var(--surface-2)); }
+  .sbp-allowed .sbp-btn.block { border-color: transparent; color: var(--muted); padding: 0 8px; }
   .sbp-btn.block:hover { color: var(--danger-text); border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); }
   .sbp-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .sbp-btn:disabled { opacity: .5; cursor: default; }
-  .sbp-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 10px; padding: 2px; gap: 2px; }
-  .sbp-seg button { min-height: 40px; padding: 0 12px; border: 0; border-radius: 8px; background: transparent;
-    color: var(--muted); font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer; }
-  .sbp-seg button[aria-pressed="true"] { background: var(--surface-2); color: var(--text); }
   .sbp-seg button.full[aria-pressed="true"] { background: color-mix(in srgb, var(--warning) 18%, transparent);
     color: var(--warning-text); }
   .sbp-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .sbp-seg button:disabled { cursor: default; }
   .sbp-empty { display: flex; gap: 10px; align-items: flex-start; padding: 12px; border-radius: 12px;
     background: color-mix(in srgb, var(--warning) 10%, transparent); font-size: 14px; line-height: 1.45; }
-  .sbp-toggle { flex: none; width: 52px; height: 44px; border: 0; padding: 0; background: transparent;
-    cursor: pointer; display: grid; place-items: center; }
-  .sbp-toggle .track { width: 44px; height: 26px; border-radius: 13px; background: var(--surface-2);
-    border: 1px solid var(--border); position: relative; transition: background .15s; }
-  .sbp-toggle .knob { position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%;
-    background: var(--text); opacity: .55; transition: transform .15s, opacity .15s; }
-  .sbp-toggle[aria-checked="true"] .track { background: var(--accent-fill); border-color: transparent; }
-  .sbp-toggle[aria-checked="true"] .knob { transform: translateX(18px); background: var(--accent-fg); opacity: 1; }
+  .sbp-toggle { flex: none; width: 44px; height: 32px; border: 0; padding: 0; background: transparent; position: relative;
+    cursor: pointer; display: grid; place-items: center end; }
+  .sbp-toggle .track { width: 34px; height: 20px; border-radius: 10px; background: var(--border); position: relative; transition: background .15s; }
+  .sbp-toggle .knob { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
+    background: var(--text); opacity: .7; transition: transform .15s, opacity .15s; }
+  .sbp-toggle[aria-checked="true"] .track { background: var(--accent-fill); }
+  .sbp-toggle[aria-checked="true"] .knob { transform: translateX(14px); background: var(--accent-fg); opacity: 1; }
   .sbp-toggle:focus-visible .track { outline: 2px solid var(--accent); outline-offset: 2px; }
   .sbp-toggle:disabled { cursor: default; opacity: .6; }
   @media (prefers-reduced-motion: reduce) { .sbp-toggle .track, .sbp-toggle .knob { transition: none; } }
@@ -223,13 +216,13 @@ export function People({ state }) {
   const allowBtn = (p) => (
     <button type="button" className="sbp-btn allow" disabled={busy} onClick={() => decide(p, 'allow')}
       aria-label={`Allow ${p.name}`}>
-      <Check width={16} height={16} /><span>Allow</span>
+      <Check width={14} height={14} /><span>Allow</span>
     </button>
   )
   const blockBtn = (p) => (
     <button type="button" className="sbp-btn block" disabled={busy} onClick={() => decide(p, 'block')}
       aria-label={`Block ${p.name}`}>
-      <MinusCircle width={16} height={16} /><span>Block</span>
+      <MinusCircle width={14} height={14} /><span>Block</span>
     </button>
   )
 
@@ -241,7 +234,7 @@ export function People({ state }) {
           {pending.map((r) => (
             <Row key={r.id} person={r} kind="request"
               meta={`${handle(r)} · tried ${r.count > 1 ? `${r.count} times, last ` : ''}${ago(r.last_at)} in ${r.where || 'Slack'}`}>
-              {allowBtn(r)}{blockBtn(r)}
+              {blockBtn(r)}{allowBtn(r)}
             </Row>
           ))}
         </div>
@@ -251,7 +244,7 @@ export function People({ state }) {
         <p className="sbp-label">People</p>
         {people.length === 0 ? (
           <div className="sbp-empty">
-            <UserLock width={20} height={20} aria-hidden="true" />
+            <UserLock width={16} height={16} aria-hidden="true" />
             <span>Everyone in your workspace can use the bot at Limited. People show up here once they’ve used it, so you can give them Full or block them.</span>
           </div>
         ) : people.map((p) => (
