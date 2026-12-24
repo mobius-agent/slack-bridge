@@ -43,7 +43,6 @@ BOT_SIGNIN_FILE = "bot-key.json"
 # only by the window; keys_allowed_at reads it.
 KEYS_ALLOWED_FILE = "keys-allowed.json"
 # A borrow with that key answers 409 with one of these until it is signed in (again).
-# index.jsx's slackSignedOut knows the second by the words "signed Möbius for Slack out".
 SIGNIN_NEEDED = {
   "not_signed_in": "Möbius for Slack isn't added to Slack yet. Press Add to Slack in Möbius for Slack's Settings.",
   "reauth_required": "Slack signed Möbius for Slack out. Press Add to Slack in Möbius for Slack's Settings to sign in again.",
@@ -221,6 +220,7 @@ class Mobius:
     self._readers: dict[str, tuple[float, str]] = {}  # chat_id -> (expiry, session)
     self.bot_key = BOT_KEY  # what sends the bot's Slack calls; see resolve_bot_key
     self.signin_key = ""    # the Add to Slack sign-in the window recorded, signed in or not
+    self.signin_app = ""    # the Slack app of the sign-in in bot_key; "" for the pasted token or when unknown
     self.bot_ready = True   # False: the chosen sign-in isn't signed in (the vault will say so)
     self.signin_other_app = False  # sign-ins are recorded, all for other apps than slack-app-token's
     self.installer = ""     # who signed the chosen key in with Add to Slack (Slack user id), "" unknown
@@ -325,6 +325,7 @@ class Mobius:
     A Möbius without sign-ins, a missing record or any failed read keeps
     slack-bot-token, so setups made by pasting tokens work exactly as before."""
     self.bot_key, self.signin_key, self.bot_ready, self.signin_other_app = BOT_KEY, "", True, False
+    self.signin_app = ""
     self._signed_in_by = {}
     try:
       return self._choose_bot_key(slack_app)
@@ -344,10 +345,11 @@ class Mobius:
       chosen = next((r for r in mine if self._signed_in(r["key"])), None)
       self.bot_ready = chosen is not None
       self.bot_key = self.signin_key = (chosen or mine[0])["key"]
+      self.signin_app = slack_app
       return self.bot_key
     for entry in recorded:
       if self._signed_in(entry["key"]):
-        self.bot_key = entry["key"]
+        self.bot_key, self.signin_app = entry["key"], entry["app"]
         break
     return self.bot_key
 
@@ -4227,6 +4229,10 @@ async def run(api: Mobius, state: State, origin: str) -> int:
       "state": "needs_keys" if isinstance(exc, VaultDenied) else "error",
       "detail": (APP_GONE.format(code=code) if code else str(exc))[:200],
     }
+    # Whose sign-in Slack ended: with a new app being set up it may be the older
+    # one's, and the window tells the owner only about the app it names.
+    if str(exc) == SIGNIN_NEEDED["reauth_required"] and api.signin_app:
+      status["signed_out_app"] = api.signin_app
     state.data["key_retry_at"] = time.time() + KEY_RETRY_SECONDS
     state.data["key_retry_bot"] = choice
     state.data["last_status"] = status

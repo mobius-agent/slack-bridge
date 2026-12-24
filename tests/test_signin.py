@@ -305,6 +305,46 @@ def test_a_sign_in_for_another_app_than_the_app_level_token_says_so(tmp_path):
   assert status["state"] == "needs_keys" and "another Slack app" in status["detail"]
 
 
+class SignedOut(FakeApi):
+  """FakeApi whose bot key's sign-in Slack refused to renew."""
+  bot_key, signin_app = OLD, "AOLD"
+  why = "reauth_required"
+
+  def slack(self, method, params=None, *, key=bridge.BOT_KEY, as_json=False):
+    if key == bridge.BOT_KEY:
+      raise bridge.VaultDenied(bridge.SIGNIN_NEEDED[self.why])
+    return super().slack(method, params, key=key, as_json=as_json)
+
+
+def test_the_status_names_the_app_slack_signed_out_also_while_waiting(tmp_path):
+  api = SignedOut()
+  for _ in range(2):   # the failed check, then a run that only waits
+    api.mobius.clear()
+    assert asyncio.run(bridge.run(api, bridge.State(tmp_path / "s.json"), "")) == 0
+    [(_, _, status)] = api.mobius
+    assert status["state"] == "needs_keys" and status["signed_out_app"] == "AOLD"
+
+
+def test_an_app_never_signed_in_is_not_named_as_signed_out(tmp_path):
+  api = SignedOut()
+  api.why = "not_signed_in"
+  assert asyncio.run(bridge.run(api, bridge.State(tmp_path / "s.json"), "")) == 0
+  [(_, _, status)] = api.mobius
+  assert "signed_out_app" not in status
+
+
+def test_the_chosen_sign_ins_app_follows_the_app_level_token(monkeypatch):
+  api, _ = mobius(monkeypatch, {RECORD: answer(200, REPLACING), **signed(OLD, NEW)})
+  api.resolve_bot_key("AOLD")
+  assert api.signin_app == "AOLD"     # the new app is signed in too, but the token is still the old one's
+  api.resolve_bot_key("ANEW")
+  assert api.signin_app == "ANEW"
+  api.resolve_bot_key("")
+  assert api.signin_app == "ANEW"     # the newest signed-in one
+  api.resolve_bot_key("AOTHER")
+  assert api.signin_app == ""         # the pasted token
+
+
 def test_signing_in_again_skips_the_wait(tmp_path):
   api = FakeApi()
   api.bot_key, api.bot_ready = KEPT, False

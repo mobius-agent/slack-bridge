@@ -40,6 +40,7 @@ class FakeApi:
   old_moebius = False
   bot_key = bridge.BOT_KEY   # what resolve_bot_key chose; tests change it
   signin_key = ""
+  signin_app = ""            # the Slack app of the sign-in in bot_key; tests change it
   bot_ready = True
   signin_other_app = False
   installer = ""             # who signed the bot key in (Add to Slack); tests change it

@@ -606,8 +606,9 @@ that very app, the card says so until the owner presses **Done**; a token from
 another app, or a wait past two minutes, says what to do and offers **Try again**.
 If the bridge stops meanwhile, its status card shows as usual and the setup card
 gives no token advice. If Slack ends the sign-in, the steps go back to **Add to
-Slack**; the vault may still call such a key signed in, so the window also reads
-the bridge's own words.
+Slack**; the vault may still call such a key signed in, so the bridge names that
+Slack app in its status (`signed_out_app`), and the steps react only when it is
+the app being set up, not an earlier one the bridge still answers with.
 The setup steps ask for their tokens as soon as they show, once for each new
 app whatever an earlier ask answered (with Add to Slack only
 `slack-app-token`, once the sign-in is the new app's), so Möbius draws the

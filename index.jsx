@@ -796,13 +796,14 @@ export default function App({ token, appId }) {
     ? { words: status.detail || 'Slack refused the connection.', at: status.updated_at * 1000 } : null
   // The token was just added here: the bridge isn't waiting for keys but about to connect with them.
   const headline = watching && !refused && view === STATES.needs_keys ? STATES.connecting : view
-  // Slack refused to renew the sign-in. The vault still holds it and calls it
-  // signed in, so only the bridge's words tell, until a newer sign-in here.
-  const signedOutWords = fresh && /signed Möbius for Slack out/.test(status?.detail || '')
-  const slackSignedOut = signedOutWords && status.updated_at * 1000 > signin.doneAt
+  // The Slack app whose sign-in Slack refused to renew, '' for none. The vault
+  // still holds that sign-in and calls it signed in, so only the bridge tells,
+  // until a newer sign-in here.
+  const saidSignedOut = (fresh && status.signed_out_app) || ''
+  const signedOutApp = saidSignedOut && status.updated_at * 1000 > signin.doneAt ? saidSignedOut : ''
   // Signed in again: the bridge tries it now, not after its wait.
   useEffect(() => {
-    if (!signin.doneAt || !signedOutWords) return
+    if (!signin.doneAt || !saidSignedOut) return
     window.mobius.storage.set('keys-allowed.json', { at: Date.now() }).catch(() => {})
   }, [signin.doneAt]) // eslint-disable-line react-hooks/exhaustive-deps
   // The bridge says something new about why it waits: its sign-in may be gone.
@@ -1127,7 +1128,7 @@ export default function App({ token, appId }) {
           asking={asking} onAddTokens={askForKeys} signin={signin} keys={keys} liveKey={status?.bot?.key} liveApp={status?.bot?.app || ''}
           notice={deletedNote} onReady={setSetupReady}
           connecting={!appDeleted && view.tone === 'busy' && !!status?.bot} team={status?.bot?.team} botName={status?.bot?.name}
-          problem={refused} offline={stateName === 'offline'} signedOut={slackSignedOut}
+          problem={refused} offline={stateName === 'offline'} signedOutApp={signedOutApp}
           activity={activity} onReadTokens={readKeys} onSetup={setSettingUp} />
 
         {fresh && status?.confinement === 'unavailable' && (

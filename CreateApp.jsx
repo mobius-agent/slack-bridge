@@ -360,8 +360,9 @@ const signinGone = (name) => `Its sign-in was deleted from Settings › Keys, so
 // onReadTokens: read the tokens' answers now, quietly. onSetup(true) while this card alone
 // tells how connecting goes, from the last token to the owner's Done; index.jsx then looks
 // at the bridge more often and leaves its own status card out.
-// offline: the bridge isn't running, which index.jsx's status card tells; signedOut: the
-// bridge says Slack ended the sign-in, which the vault may not know.
+// offline: the bridge isn't running, which index.jsx's status card tells; signedOutApp: the
+// Slack app whose sign-in the bridge says Slack ended, which the vault may not know. It can
+// be an earlier app's, which the bridge answers with until slack-app-token is the new one's.
 // onReady(true): this card can show without rearranging itself a moment later
 // (or has nothing to show), at the latest after READY_LIMIT; the page's loader
 // stays up until then. onReady(false): it left with its page.
@@ -373,7 +374,7 @@ let lastCfg = ''
 // Connecting usually takes well under a minute; past this it says what may be wrong.
 const SLOW_AFTER = 120000
 export function CreateApp({ token, appId, needs, keysReady, connected, connectedApp = '', asking, onAddTokens, signin, keys = {}, liveKey, liveApp = '', notice = '', onReady,
-  connecting = false, problem: refused = null, offline = false, signedOut = false, activity = [], team = '', botName = '', onReadTokens, onSetup }) {
+  connecting = false, problem: refused = null, offline = false, signedOutApp = '', activity = [], team = '', botName = '', onReadTokens, onSetup }) {
   const appKey = keys[APP_KEY]
   const [name, setName] = useState(DEFAULT_NAME)
   const [phase, setPhase] = useState('idle') // idle | checking | creating | renewing | checked | error
@@ -438,6 +439,7 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
   // answer by itself, and when it does ask, Möbius draws that card in the
   // Add to Slack step's spot rather than over the steps.
   const signinKey = created?.signin || ''
+  const signedOut = !!created && signedOutApp === created.appId
   const signedInHere = signin?.key === signinKey && signin.signedIn === true && !signedOut
   useEffect(() => {
     if (signinKey && !signedInHere && allow === '') askToSignIn(signinKey)
