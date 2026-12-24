@@ -179,6 +179,8 @@ const CSS = `
     .sb-root :is(.sb-rail-item, .sb-seg button, .sb-head-settings, .sbc-notes summary, .sbq-past summary, input:not([type="checkbox"], [type="radio"]), select) { min-height: 44px; }
     .sb-root :is(.sb-actions, .sb-sched-actions, .sbq-actions, .sbp-actions, .sbk-actions) { row-gap: 14px; }
     :is(.sb-btn, .sb-small, .sb-link, .sbp-btn, .sbc-add, .sbk-add, .sbp-toggle)::after { content: ''; position: absolute; inset: -7px 0; }
+    /* Drawn 30px high, and the area is measured from inside the 1px border. */
+    :is(.sb-small, .sbc-add)::after { inset: -8px 0; }
     /* Sideways, only half the 8px gap: the areas of two neighbours (Share, Delete) must not overlap. */
     :is(.sbk-icon-btn, .sbc-del)::after { content: ''; position: absolute; inset: -7px -4px; }
     :is(.sb-pill, .sbp-seg button, .sbc-seg button, .sbu-ranges button)::after { content: ''; position: absolute; inset: -9px 0; }
