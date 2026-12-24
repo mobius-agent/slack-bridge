@@ -335,6 +335,40 @@ def test_keys_allowed_in_the_window_after_a_failed_check_skip_the_wait(tmp_path)
   assert api.vault_attempts > attempts
 
 
+def test_a_waiting_run_stays_on_watch_only_while_a_setup_is_under_way(tmp_path, monkeypatch):
+  api = FakeApi()
+  api.denied = {bridge.APP_KEY}
+  state = bridge.State(tmp_path / "s.json")
+  asyncio.run(bridge.run(api, state, ""))
+  attempts, naps = api.vault_attempts, []
+  failed_at = state.data["key_retry_at"] - bridge.KEY_RETRY_SECONDS
+
+  async def nap(seconds):
+    naps.append(seconds)
+    if len(naps) == 3:
+      api.keys_allowed = failed_at + 5    # the owner adds the token meanwhile
+  monkeypatch.setattr(bridge.asyncio, "sleep", nap)
+  asyncio.run(bridge.run(api, state, ""))
+  assert naps == [] and api.vault_attempts == attempts    # nobody is setting up: the next run looks again
+  api.under_way = True
+  asyncio.run(bridge.run(api, state, ""))
+  assert naps == [bridge.SETUP_HOLD_POLL_SECONDS] * 3 and api.vault_attempts > attempts   # connects in this run
+
+
+@pytest.mark.parametrize("made, expected", [
+  ({"appId": "A1", "at": 1_000_000_000}, True),
+  ({"appId": "A1", "at": 1}, False),
+  ({"appId": "A1", "at": 1, "tokenAt": 1_000_000_000}, True),
+  ({"appId": "A1", "at": "soon"}, False),
+  (None, False),
+])
+def test_a_setup_is_under_way_for_a_while_after_the_window_makes_an_app(monkeypatch, made, expected):
+  monkeypatch.setattr(bridge.time, "time", lambda: 1_000_100.0)
+  api = bridge.Mobius.__new__(bridge.Mobius)
+  monkeypatch.setattr(api, "_stored", lambda name: made, raising=False)
+  assert api.setup_under_way() is expected
+
+
 @pytest.mark.parametrize("reply, at", [
   (answer(200, {"at": 1796903400000}), 1796903400.0),
   (answer(200, {"at": "soon"}), 0.0),

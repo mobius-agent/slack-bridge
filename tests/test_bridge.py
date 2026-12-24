@@ -54,6 +54,11 @@ class FakeApi:
   def keys_allowed_at(self):
     return self.keys_allowed
 
+  under_way = False          # what setup_under_way answers; tests change it
+
+  def setup_under_way(self):
+    return self.under_way
+
   setup = ("app", "signed in")   # what setup_marks answers; tests change it
 
   def setup_marks(self):
