@@ -191,7 +191,7 @@ const CSS = `
     background: color-mix(in srgb, var(--surface) 45%, var(--bg)); border: 1px solid var(--border); }
   .sb-orb { width: 8px; height: 8px; margin: 6px 2px 0; border-radius: 50%; flex: none; position: relative; background: var(--sb-tone);
     box-shadow: 0 0 0 4px color-mix(in srgb, var(--sb-tone) 18%, transparent); }
-  .sb-orb.busy::before { content: ''; position: absolute; inset: 0; border-radius: 50%;
+  .sb-orb.busy::before { content: ''; position: absolute; inset: -6px; border-radius: 50%;
     border: 2px solid var(--sb-tone); opacity: .5; animation: sb-pulse 1.6s ease-out infinite; }
   @keyframes sb-pulse { from { transform: scale(.7); opacity: .7 } to { transform: scale(1.15); opacity: 0 } }
   .tone-ok { --sb-tone: var(--green); } .tone-busy { --sb-tone: var(--accent); }
