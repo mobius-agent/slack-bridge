@@ -351,7 +351,8 @@ const signinGone = (name) => `Its sign-in was deleted from Settings › Keys, so
 // app-level token are allowed; connected: a Slack app is connected.
 // signin: SignIn.jsx useBotSignin; keys: each token's request status by key
 // name (undefined until asked); liveKey: the key the bridge's bot answers with,
-// from its status; connectedApp: the Slack app the bridge is verified to
+// from its status; liveApp: that bot's Slack app, also while it reconnects ('' until
+// the bridge has confirmed it); connectedApp: the Slack app the bridge is verified to
 // answer with while connected ('' otherwise).
 // notice: what Settings' Delete Slack app just did, shown until the owner moves on.
 // connecting: the bridge is connecting or refreshing with liveKey's bot; problem: why Slack
@@ -367,7 +368,7 @@ const signinGone = (name) => `Its sign-in was deleted from Settings › Keys, so
 const READY_LIMIT = 1500
 // Connecting usually takes well under a minute; past this it says what may be wrong.
 const SLOW_AFTER = 120000
-export function CreateApp({ token, appId, needs, keysReady, connected, connectedApp = '', asking, onAddTokens, signin, keys = {}, liveKey, notice = '', onReady,
+export function CreateApp({ token, appId, needs, keysReady, connected, connectedApp = '', asking, onAddTokens, signin, keys = {}, liveKey, liveApp = '', notice = '', onReady,
   connecting = false, problem: refused = null, offline = false, signedOut = false, activity = [], team = '', botName = '', onReadTokens, onSetup }) {
   const appKey = keys[APP_KEY]
   const [name, setName] = useState(DEFAULT_NAME)
@@ -613,8 +614,9 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
   // Known not to be signed in (null: the vault hasn't said): back to Add to Slack.
   const notSignedIn = !!created?.signin && signin?.key === created.signin && (signin.signedIn === false || signedOut)
   const finishing = !!created?.tokenAt && !notSignedIn && needed.every((state) => state === undefined || isIn(state))
-  // The bridge is connecting with this app's bot, not an earlier one's.
-  const ours = !!created && connecting && liveKey === (created.signin || BOT_KEY) && (!connectedApp || connectedApp === created.appId)
+  // The bridge is connecting with this app's bot, not an earlier one's: pasted
+  // tokens share one key, so the key alone doesn't tell them apart.
+  const ours = !!created && connecting && liveKey === (created.signin || BOT_KEY) && (!liveApp || liveApp === created.appId)
   const hereAlone = !offline && (finished ? connected : (!connected && finishing) || ours)
   useLayoutEffect(() => {
     onSetup?.(hereAlone)

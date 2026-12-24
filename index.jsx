@@ -1124,7 +1124,7 @@ export default function App({ token, appId }) {
 
         <CreateApp token={token} appId={appId} needs={NEEDS} keysReady={keysReady} connected={appConnected}
           connectedApp={stateName === 'connected' && status?.bot?.verified ? status.bot.app || '' : ''}
-          asking={asking} onAddTokens={askForKeys} signin={signin} keys={keys} liveKey={status?.bot?.key}
+          asking={asking} onAddTokens={askForKeys} signin={signin} keys={keys} liveKey={status?.bot?.key} liveApp={status?.bot?.app || ''}
           notice={deletedNote} onReady={showSetup}
           connecting={!appDeleted && view.tone === 'busy' && !!status?.bot} team={status?.bot?.team} botName={status?.bot?.name}
           problem={refused} offline={stateName === 'offline'} signedOut={slackSignedOut}
