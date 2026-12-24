@@ -305,6 +305,46 @@ def test_a_sign_in_for_another_app_than_the_app_level_token_says_so(tmp_path):
   assert status["state"] == "needs_keys" and "another Slack app" in status["detail"]
 
 
+class SignedOut(FakeApi):
+  """FakeApi whose bot key's sign-in Slack refused to renew."""
+  bot_key, signin_app = OLD, "AOLD"
+  why = "reauth_required"
+
+  def slack(self, method, params=None, *, key=bridge.BOT_KEY, as_json=False):
+    if key == bridge.BOT_KEY:
+      raise bridge.VaultDenied(bridge.SIGNIN_NEEDED[self.why])
+    return super().slack(method, params, key=key, as_json=as_json)
+
+
+def test_the_status_names_the_app_slack_signed_out_also_while_waiting(tmp_path):
+  api = SignedOut()
+  for _ in range(2):   # the failed check, then a run that only waits
+    api.mobius.clear()
+    assert asyncio.run(bridge.run(api, bridge.State(tmp_path / "s.json"), "")) == 0
+    [(_, _, status)] = api.mobius
+    assert status["state"] == "needs_keys" and status["signed_out_app"] == "AOLD"
+
+
+def test_an_app_never_signed_in_is_not_named_as_signed_out(tmp_path):
+  api = SignedOut()
+  api.why = "not_signed_in"
+  assert asyncio.run(bridge.run(api, bridge.State(tmp_path / "s.json"), "")) == 0
+  [(_, _, status)] = api.mobius
+  assert "signed_out_app" not in status
+
+
+def test_the_chosen_sign_ins_app_follows_the_app_level_token(monkeypatch):
+  api, _ = mobius(monkeypatch, {RECORD: answer(200, REPLACING), **signed(OLD, NEW)})
+  api.resolve_bot_key("AOLD")
+  assert api.signin_app == "AOLD"     # the new app is signed in too, but the token is still the old one's
+  api.resolve_bot_key("ANEW")
+  assert api.signin_app == "ANEW"
+  api.resolve_bot_key("")
+  assert api.signin_app == "ANEW"     # the newest signed-in one
+  api.resolve_bot_key("AOTHER")
+  assert api.signin_app == ""         # the pasted token
+
+
 def test_signing_in_again_skips_the_wait(tmp_path):
   api = FakeApi()
   api.bot_key, api.bot_ready = KEPT, False
@@ -333,6 +373,40 @@ def test_keys_allowed_in_the_window_after_a_failed_check_skip_the_wait(tmp_path)
   api.keys_allowed = failed_at + 5    # allowed since: checks again now
   asyncio.run(bridge.run(api, state, ""))
   assert api.vault_attempts > attempts
+
+
+def test_a_waiting_run_stays_on_watch_only_while_a_setup_is_under_way(tmp_path, monkeypatch):
+  api = FakeApi()
+  api.denied = {bridge.APP_KEY}
+  state = bridge.State(tmp_path / "s.json")
+  asyncio.run(bridge.run(api, state, ""))
+  attempts, naps = api.vault_attempts, []
+  failed_at = state.data["key_retry_at"] - bridge.KEY_RETRY_SECONDS
+
+  async def nap(seconds):
+    naps.append(seconds)
+    if len(naps) == 3:
+      api.keys_allowed = failed_at + 5    # the owner adds the token meanwhile
+  monkeypatch.setattr(bridge.asyncio, "sleep", nap)
+  asyncio.run(bridge.run(api, state, ""))
+  assert naps == [] and api.vault_attempts == attempts    # nobody is setting up: the next run looks again
+  api.under_way = True
+  asyncio.run(bridge.run(api, state, ""))
+  assert naps == [bridge.SETUP_HOLD_POLL_SECONDS] * 3 and api.vault_attempts > attempts   # connects in this run
+
+
+@pytest.mark.parametrize("made, expected", [
+  ({"appId": "A1", "at": 1_000_000_000}, True),
+  ({"appId": "A1", "at": 1}, False),
+  ({"appId": "A1", "at": 1, "tokenAt": 1_000_000_000}, True),
+  ({"appId": "A1", "at": "soon"}, False),
+  (None, False),
+])
+def test_a_setup_is_under_way_for_a_while_after_the_window_makes_an_app(monkeypatch, made, expected):
+  monkeypatch.setattr(bridge.time, "time", lambda: 1_000_100.0)
+  api = bridge.Mobius.__new__(bridge.Mobius)
+  monkeypatch.setattr(api, "_stored", lambda name: made, raising=False)
+  assert api.setup_under_way() is expected
 
 
 @pytest.mark.parametrize("reply, at", [

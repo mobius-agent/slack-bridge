@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { CheckCircleFilled, ExternalLink, Key, Reload } from '@openai/apps-sdk-ui/components/Icon'
 import { ANSWER_WHERE, APP_KEY, BOT_KEY, CONFIG_KEY, DeleteApp, KeySpot, FRESH_WORDS, Problem, askForConfigKey, freshConfigToken, slackCall, waitForConfigKey } from './SlackApp.jsx'
 import { AddToSlack, LOCAL_RETURN, SIGNIN_FILE, askForSignin, keepHeader, nextSignin, signinRedirect } from './SignIn.jsx'
@@ -19,7 +19,7 @@ import { AddToSlack, LOCAL_RETURN, SIGNIN_FILE, askForSignin, keepHeader, nextSi
 // address the app returns to SignIn.jsx's LOCAL_RETURN, and the owner pastes
 // the address Slack's tab ends on.
 
-const CREATED = 'created-app.json' // { appId, name, at, signin?, previous? }: the app made here, until it connects
+const CREATED = 'created-app.json' // { appId, name, at, signin?, previous?, tokenAt? }: the app made here, until it connects; tokenAt: when its last token was added here
 const SAVED = 'slack-app.json' // SlackApp.jsx's remembered app: { appId, name }
 const CONFIG_TOKEN_PAGE = 'https://api.slack.com/apps'
 const COLOR = '#4A154B'
@@ -85,9 +85,25 @@ export const CREATE_APP_CSS = `
   .sbc-step-title { font-size: 14px; font-weight: 600; line-height: 20px; }
   .sbc-step-how { font-size: 13px; color: var(--muted); line-height: 1.5; margin: 0; }
   .sbc-step-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  .sbc-video { display: block; width: 100%; max-width: 360px; height: auto; aspect-ratio: 1; border-radius: 12px;
-    border: 1px solid var(--border); background: #1d1233; }
+  /* Holds the video's place from the first paint, in the video's own backdrop
+     colour (the same in both themes, so the words on it are light in both). */
+  .sbc-video-box { width: 100%; max-width: 360px; aspect-ratio: 1; border-radius: 12px; overflow: clip;
+    border: 1px solid var(--border); background: #1d1233; display: flex; align-items: center; justify-content: center; }
+  .sbc-video-box p { margin: 0; padding: 12px 16px; font-size: 14px; line-height: 1.5; color: #efeaf9; }
+  .sbc-video-box code { color: inherit; background: none; border: 0; padding: 0; }
+  .sbc-video { display: block; width: 100%; height: 100%; }
   .sbc-video[hidden] { display: none; }
+  .sbc-waiting { display: flex; align-items: center; gap: 10px; font-size: 14px; line-height: 1.5; margin: 0; }
+  .sbc-waiting .sb-spinner { width: 18px; height: 18px; flex: none; }
+  .sbc-head + .sbc-steps { margin-top: 10px; }
+  .sbc-done-title { display: flex; align-items: center; gap: 10px; }
+  .sbc-done-title svg { color: var(--green); flex: none; }
+  .sbc-key-card { position: relative; max-width: 560px; }
+  /* A moment late, so a quick answer doesn't flash it. */
+  .sbc-checking { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 10px;
+    border: 1px solid var(--border); border-radius: 12px; font-size: 14px; color: var(--muted); animation: sbc-late .2s .15s both; }
+  .sbc-checking .sb-spinner { width: 18px; height: 18px; }
+  @keyframes sbc-late { from { opacity: 0 } }
   .sbc-howto { display: flex; flex-direction: column; gap: 10px; margin: 0 0 10px; }
   .sbc-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .sbs-msg { flex-basis: 100%; }
@@ -138,39 +154,78 @@ export function nameProblem(name) {
 // with the source and needs no manifest static_assets. The names carry a
 // content hash: the app asset route answers byte ranges, which Safari needs
 // to play video, only for hashed names, and a new recording gets a new name.
+// Each still is its recording's first frame, so playback starts without a skip.
 const APP_TOKEN_VIDEO = {
-  src: 'store/howto/app-token-712b347fa2cc.mp4',
-  still: 'store/howto/app-token-61039d032e7b.jpg',
+  src: 'store/howto/app-token-24fba33610fc.mp4',
+  still: 'store/howto/app-token-7170f9355569.jpg',
   words: 'A 20-second walkthrough of Slack’s Basic Information page: scroll to App-Level Tokens, '
     + 'press Generate Token and Scopes, name the token, press Add Scope and pick connections:write, '
     + 'press Generate, copy the xapp- token, then press Done.',
 }
 const CONFIG_TOKEN_VIDEO = {
-  src: 'store/howto/config-token-719176f06dd9.mp4',
-  still: 'store/howto/config-token-271c60862a68.jpg',
+  src: 'store/howto/config-token-b487f848c01d.mp4',
+  still: 'store/howto/config-token-42b1ad71b194.jpg',
   words: 'A 15-second walkthrough of Slack’s apps page: under Your App Configuration Tokens press Generate Token, '
     + 'choose your workspace, press Generate, copy the Access Token, then paste it in Möbius.',
 }
 
-// Plays silently on a loop; with reduced motion it waits for a press. The
-// written directions (children) show until the recording actually loads, so
-// a missing file or network never shows an empty box. Metadata alone doesn't
-// mean the frames play: a fetch or decode that fails later brings the
-// directions back for good.
+const asset = (appId, path) => `/app-assets/by-id/${appId}/${path}`
+
+// Fetches and decodes a picture ahead of use: 'waiting', 'ready' or 'missing'.
+// What arrived is remembered for the window, so a page opened again shows it
+// on its first paint. No src: nothing is fetched.
+const pictures = new Map()
+function usePicture(src) {
+  const [, redraw] = useState(0)
+  useEffect(() => {
+    if (!src || pictures.get(src) === 'ready') return undefined
+    let live = true
+    const img = new Image()
+    img.src = src
+    img.decode().then(() => 'ready', () => 'missing').then((state) => {
+      pictures.set(src, state)
+      if (live) redraw((n) => n + 1)
+    })
+    return () => { live = false }
+  }, [src])
+  return pictures.get(src) || 'waiting'
+}
+
+// Plays silently on a loop; with reduced motion it waits for a press. Its box
+// has its full size from the first paint, so nothing around it moves: the
+// still stands in until the recording plays, and the written directions
+// (children) take the same box while neither has arrived, so a missing file
+// or network never shows an empty one. Metadata alone doesn't mean the frames
+// play: a fetch or decode that fails later brings the directions back for good.
 function Walkthrough({ appId, video, children }) {
   const [still] = useState(() => !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
   const [ready, setReady] = useState(false)
+  // The browser's own controls flash over the video, darkening it, whenever
+  // they are added or it isn't playing yet. So it starts without them, and
+  // they come on reaching for it (pointer, tap or keyboard focus), or when it
+  // won't play by itself.
+  const [controls, setControls] = useState(false)
+  const showControls = () => setControls(true)
   const [failed, setFailed] = useState(false)
-  const at = (path) => `/app-assets/by-id/${appId}/${path}`
-  return <>
-    {(!ready || failed) && children}
-    {appId && !failed && (
-      <video className="sbc-video" src={at(video.src)} poster={at(video.still)} width={600} height={600}
-        ref={(v) => { if (v) v.muted = true }} muted loop playsInline autoPlay={!still} controls hidden={!ready}
-        preload={still ? 'metadata' : 'auto'} aria-label={video.words} onLoadedMetadata={() => setReady(true)}
-        onError={() => setFailed(true)} />
-    )}
-  </>
+  const start = (player) => {
+    setReady(true)
+    if (still) showControls()
+    else player.play().catch(showControls)
+  }
+  const picture = usePicture(appId ? asset(appId, video.still) : '')
+  const shown = !failed && (ready || picture === 'ready')
+  return (
+    <div className="sbc-video-box">
+      {!shown && children}
+      {appId && !failed && (
+        <video className="sbc-video" src={asset(appId, video.src)} poster={asset(appId, video.still)} width={600} height={600}
+          ref={(v) => { if (v) v.muted = true }} muted loop playsInline controls={controls} hidden={!shown}
+          tabIndex={0} onPointerEnter={showControls} onFocus={showControls}
+          preload={still ? 'metadata' : 'auto'} aria-label={video.words} onLoadedMetadata={(e) => start(e.currentTarget)}
+          onError={() => setFailed(true)} />
+      )}
+    </div>
+  )
 }
 
 function TokenWalkthrough({ appId }) {
@@ -178,6 +233,49 @@ function TokenWalkthrough({ appId }) {
     <Walkthrough appId={appId} video={APP_TOKEN_VIDEO}>
       <p className="sbc-step-how">Press <b>Create app-level token in Slack</b>. Under <b>App-Level Tokens</b> press <b>Generate Token and Scopes</b>, add <code>connections:write</code>, generate and copy the <code>xapp-…</code> token.</p>
     </Walkthrough>
+  )
+}
+
+// The spot for Möbius's key card (KeySpot) that keeps the card's room after it
+// closes, while `busy`: the answer it left is still being read and checked, so
+// the page changes once, when that is known, instead of closing up first.
+// The card also closes while the owner is away (copying the token in Slack)
+// and comes back with them. onClosed: read the answer now. If the request
+// turns out to be waiting still and no card returns, the room is given up.
+const CARD_BACK = 1500
+function KeyCardSpot({ name, busy, pending, onClosed }) {
+  const box = useRef(null)
+  const [closed, setClosed] = useState(false)
+  const now = useRef({})
+  now.current = { busy, onClosed }
+  const release = () => { if (box.current) box.current.style.minHeight = ''; setClosed(false) }
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return undefined
+    const spot = box.current.querySelector('.sb-key-spot')
+    // Set on the element itself, before the paint the card's new height is in.
+    const seen = new ResizeObserver(() => {
+      const height = spot.offsetHeight
+      // Out of view with the whole page (another page, the opening loader).
+      if (!box.current?.offsetWidth) return
+      if (height) { box.current.style.minHeight = `${height}px`; setClosed(false) } else if (box.current.style.minHeight) {
+        if (now.current.busy) setClosed(true); else release()
+        now.current.onClosed()
+      }
+    })
+    seen.observe(spot)
+    return () => seen.disconnect()
+  }, [])
+  useLayoutEffect(() => { if (!busy) release() }, [busy])
+  useEffect(() => {
+    if (!closed || !pending) return undefined
+    const timer = setTimeout(release, CARD_BACK)
+    return () => clearTimeout(timer)
+  }, [closed, pending])
+  return (
+    <div ref={box} className="sbc-key-card">
+      <KeySpot name={name} />
+      {closed && <div className="sbc-checking" aria-hidden="true"><span className="sb-spinner" />Checking your token…</div>}
+    </div>
   )
 }
 
@@ -197,6 +295,8 @@ function IconNote({ created }) {
     </p>
   )
 }
+
+const CONFIRM_STEP = 'Wait for Slack to confirm'
 
 function Step({ n, title, done, now, children }) {
   return (
@@ -251,15 +351,36 @@ const signinGone = (name) => `Its sign-in was deleted from Settings › Keys, so
 // app-level token are allowed; connected: a Slack app is connected.
 // signin: SignIn.jsx useBotSignin; keys: each token's request status by key
 // name (undefined until asked); liveKey: the key the bridge's bot answers with,
-// from its status; connectedApp: the Slack app the bridge is verified to
+// from its status; liveApp: that bot's Slack app, also while it reconnects ('' until
+// the bridge has confirmed it); connectedApp: the Slack app the bridge is verified to
 // answer with while connected ('' otherwise).
 // notice: what Settings' Delete Slack app just did, shown until the owner moves on.
-export function CreateApp({ token, appId, needs, keysReady, connected, connectedApp = '', asking, onAddTokens, signin, keys = {}, liveKey, notice = '' }) {
+// connecting: the bridge is connecting or refreshing with liveKey's bot; problem: why Slack
+// refused it, and when ({ words, at }), or null; activity: the bridge's newest log lines.
+// onReadTokens: read the tokens' answers now, quietly. onSetup(true) while this card alone
+// tells how connecting goes, from the last token to the owner's Done; index.jsx then looks
+// at the bridge more often and leaves its own status card out.
+// offline: the bridge isn't running, which index.jsx's status card tells; signedOutApp: the
+// Slack app whose sign-in the bridge says Slack ended, which the vault may not know. It can
+// be an earlier app's, which the bridge answers with until slack-app-token is the new one's.
+// onReady(true): this card can show without rearranging itself a moment later
+// (or has nothing to show), at the latest after READY_LIMIT; the page's loader
+// stays up until then. onReady(false): it left with its page.
+const READY_LIMIT = 1500
+// The vault's last answer about the configuration token, so coming back to
+// Home shows the card at once instead of waiting to hear the same again. It is
+// still asked again; an error isn't an answer worth repeating.
+let lastCfg = ''
+// Connecting usually takes well under a minute; past this it says what may be wrong.
+const SLOW_AFTER = 120000
+export function CreateApp({ token, appId, needs, keysReady, connected, connectedApp = '', asking, onAddTokens, signin, keys = {}, liveKey, liveApp = '', notice = '', onReady,
+  connecting = false, problem: refused = null, offline = false, signedOutApp = '', activity = [], team = '', botName = '', onReadTokens, onSetup }) {
   const appKey = keys[APP_KEY]
   const [name, setName] = useState(DEFAULT_NAME)
   const [phase, setPhase] = useState('idle') // idle | checking | creating | renewing | checked | error
   const [message, setMessage] = useState(notice)
   const [created, setCreated] = useState(null) // { appId, name, at, signin? }
+  const [finished, setFinished] = useState(null) // { name, greeted }: the app just set up here, until Done
   const [orphan, setOrphan] = useState(null) // { id, name }: made for Add to Slack, but the vault didn't keep its client
   // Its Delete is under way: the form's token spot steps aside, so Möbius asks
   // for the configuration token in that confirmation, the only spot showing.
@@ -318,7 +439,10 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
   // answer by itself, and when it does ask, Möbius draws that card in the
   // Add to Slack step's spot rather than over the steps.
   const signinKey = created?.signin || ''
-  const signedInHere = signin?.key === signinKey && signin.signedIn === true
+  const signedOut = !!created && signedOutApp === created.appId
+  // Its own sign-in record, not an earlier app's under the same key name.
+  const mine = !!signinKey && signin?.key === signinKey && signin.appId === created.appId
+  const signedInHere = mine && signin.signedIn === true && !signedOut
   useEffect(() => {
     if (signinKey && !signedInHere && allow === '') askToSignIn(signinKey)
   }, [signinKey, signedInHere]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -333,13 +457,13 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
   // so a missing one gets Möbius's paste field in its spot before any press.
   // cfg: '' | granted | pending | denied | paused | error; cfgSaved: the
   // owner answered while this screen waited.
-  const [cfg, setCfg] = useState('')
+  const [cfg, setCfg] = useState(lastCfg)
   const [cfgSaved, setCfgSaved] = useState(false)
   // Whether Slack takes the allowed token, from apps.manifest.validate (it
   // makes nothing): '' | checking | ok | unknown (no clear answer: Create
   // stays on and reports) | { bad: Slack's words } | renewing.
   const [tokenCheck, setTokenCheck] = useState('')
-  const onCreateScreen = loaded && !connected && !created
+  const onCreateScreen = loaded && !connected && !created && !finished
   // Each read of the answer takes a number and only the newest is shown. A
   // press takes one too and holds the answer while it waits: a read started
   // before it (return to the app, the timer) can't replace the press's answer.
@@ -357,6 +481,7 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
   // undocumented answer can't leave Create checking with Slack for good.
   function noteCfg(answer) {
     const status = CFG_ANSWERS.has(answer) ? answer : 'error'
+    lastCfg = status === 'error' ? '' : status
     setCfg((was) => {
       if (was === 'pending' && status === 'granted') setCfgSaved(true)
       return status
@@ -428,6 +553,25 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
     return () => { off?.() }
   }, [onCreateScreen]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The card shows in one piece: it waits for the token's answer, which
+  // decides whether the how-to shows at all, and for the still, but not past
+  // READY_LIMIT. Once shown it stays, whatever is asked again later.
+  const picture = usePicture(!appId || !loaded || connected ? ''
+    : asset(appId, (created ? APP_TOKEN_VIDEO : CONFIG_TOKEN_VIDEO).still))
+  const pictured = !appId || picture !== 'waiting'
+  const settled = created ? pictured : cfg === 'granted' || (cfg !== '' && pictured)
+  const [late, setLate] = useState(false)
+  const [shown, setShown] = useState(false)
+  useEffect(() => {
+    if (connected) return undefined
+    const timer = setTimeout(() => setLate(true), READY_LIMIT)
+    return () => { clearTimeout(timer); setLate(false); setShown(false) }
+  }, [connected])
+  useEffect(() => { if (!connected && loaded && (settled || late)) setShown(true) }, [connected, loaded, settled, late])
+  // Before the paint, so opening Home with an app connected shows no gap.
+  useLayoutEffect(() => { if (connected || shown || late) onReady?.(true) }, [connected, shown, late, onReady])
+  useLayoutEffect(() => () => onReady?.(false), [onReady])
+
   // The steps ask for their tokens as soon as they show, so Möbius draws its
   // paste field in the app-level token step's spot before any press. With Add
   // to Slack that is only the app-level token, and that step shows only once
@@ -437,7 +581,7 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
   // answered: a remembered Not now or pause may be settled since, and only a
   // fresh ask puts a card in the spot.
   const tokensAsked = useRef('')
-  const stepsReady = !!created && (!created.signin || (signin?.key === created.signin && signin.signedIn === true))
+  const stepsReady = !!created && (!created.signin || signedInHere)
   useEffect(() => {
     if (!stepsReady || connected || asking) return
     if (tokensAsked.current === created.appId) return
@@ -449,11 +593,65 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
   // set up: forget it, so a later outage never brings the setup steps back.
   // An earlier app still (or briefly) connected keeps it, and with it
   // Settings' Delete for the unfinished app.
-  useEffect(() => {
+  // The owner hears it here first, until they press Done or leave the page.
+  useLayoutEffect(() => {
     if (!created || !connectedApp || connectedApp !== created.appId) return
+    const said = (outcome) => activity.some((a) => a.outcome === outcome && a.at * 1000 >= created.at)
+    setFinished({ name: created.name, greeted: said('greeted installer') })
     setCreated(null)
     window.mobius.storage.set(CREATED, null).catch(() => {})
   }, [connectedApp, created])
+
+  // The last token was added here: from then on this card says what happens
+  // next, instead of still asking for it. Kept with the app, so reopening
+  // Möbius meanwhile says the same. A token that was allowed without being
+  // asked for (kept from an earlier app) may be another app's, so its
+  // directions stay.
+  const needed = !created ? [] : created.signin ? [appKey] : [keys[BOT_KEY], appKey]
+  const isIn = (state) => state === 'granted' || (typeof state === 'string' && state.startsWith('sites-'))
+  const wasAsked = useRef(false)
+  if (needed.includes('pending')) wasAsked.current = true
+  function tokenAdded() {
+    const next = { ...created, tokenAt: Date.now() }
+    setCreated(next)
+    window.mobius.storage.set(CREATED, next).catch(() => {})
+  }
+  const allIn = stepsReady && needed.every(isIn)
+  useLayoutEffect(() => {
+    if (!allIn || !wasAsked.current) return
+    wasAsked.current = false
+    tokenAdded()
+  }, [allIn]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Known not to be signed in (null: the vault hasn't said): back to Add to Slack.
+  const notSignedIn = mine && (signin.signedIn === false || signedOut)
+  const finishing = !!created?.tokenAt && !notSignedIn && needed.every((state) => state === undefined || isIn(state))
+  // The bridge is connecting with this app's bot, not an earlier one's: pasted
+  // tokens share one key, so the key alone doesn't tell them apart.
+  const ours = !!created && connecting && liveKey === (created.signin || BOT_KEY) && (!liveApp || liveApp === created.appId)
+  const hereAlone = !offline && (finished ? connected : (!connected && finishing) || ours)
+  useLayoutEffect(() => {
+    onSetup?.(hereAlone)
+    return () => onSetup?.(false)
+  }, [hereAlone, onSetup])
+  // Counted anew once the bridge runs, or is signed in, again: nothing was
+  // trying the token meanwhile, so the wait said nothing about it.
+  const [slow, setSlow] = useState(false)
+  const tokenAt = created?.tokenAt || 0
+  const held = offline || notSignedIn
+  const heldUntil = useRef(0)
+  useEffect(() => {
+    setSlow(false)
+    if (held) return () => { heldUntil.current = Date.now() }
+    if (!tokenAt) return undefined
+    const timer = setTimeout(() => setSlow(true), Math.max(0, Math.max(tokenAt, heldUntil.current) + SLOW_AFTER - Date.now()))
+    return () => clearTimeout(timer)
+  }, [tokenAt, held])
+  // Tells the bridge to try again now rather than at its next regular check.
+  function connectAgain() {
+    tokenAdded()
+    window.mobius.storage.set('keys-allowed.json', { at: Date.now() }).catch(() => {})
+    onReadTokens?.()
+  }
 
   const problem = nameProblem(name)
   const busy = phase === 'checking' || phase === 'creating' || phase === 'renewing'
@@ -579,12 +777,61 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
     }
   }
 
-  if (!loaded || connected) return null
+  if (finished) {
+    return (
+      <section className="sb-card sbc" aria-labelledby="sbc-finished">
+        <div className="sbc-head sbc-done-title">{connected && <CheckCircleFilled width={22} height={22} aria-hidden="true" />}<h2 id="sbc-finished">{finished.name} is {connected ? 'connected to Slack' : 'set up'}</h2></div>
+        <p className="sbc-sub" role="status">{connected ? <>
+          Möbius checked the connection: it’s answering{botName ? <> as <b>@{botName}</b></> : ''} in {team || 'your workspace'}.
+          {finished.greeted ? ' It also sent you a message in Slack. Reply there to give it its first job.' : ' Mention it in a Slack channel to give it its first job.'}
+        </> : 'It connected to Slack, but it isn’t connected right now.'}</p>
+        <div className="sb-actions"><button type="button" className="sb-btn" onClick={() => setFinished(null)}>Done</button></div>
+      </section>
+    )
+  }
+
+  if ((!shown || connected) && !ours) return null
+
+  if (finishing || (ours && created)) {
+    const l = links(created.appId)
+    const wrong = refused && refused.at > tokenAt ? refused.words : ''
+    const before = created.signin ? ['Add to Slack', 'Add its app-level token'] : ['Install it in Slack', 'Get its app-level token', 'Add both tokens to Möbius']
+    return (
+      <section className="sb-card sbc" aria-labelledby="sbc-made">
+        <div className="sbc-head"><h2 id="sbc-made">Finish setting up {created.name}</h2></div>
+        <ol className="sbc-steps">
+          {before.map((title, i) => <Step key={title} n={i + 1} title={title} done now={false} />)}
+          <Step n={before.length + 1} title={CONFIRM_STEP} done={false} now>
+            {offline ? <p className="sbc-step-how" role="status">Token added. {created.name} connects once the bridge is running again.</p>
+              : wrong ? <p className="sbc-msg bad" role="alert" style={{ margin: 0 }}>{wrong}</p> : <>
+              <p className="sbc-waiting" role="status"><span className="sb-spinner" aria-hidden="true" />Token added. Connecting {created.name} to Slack…</p>
+              <p className="sbc-step-how">
+                This can take a minute, and there’s nothing else to do.
+                {created.signin ? ` ${created.name} will send you a message in Slack to confirm, and this page will say so too.` : ' This page will say when it’s connected.'}
+              </p>
+            </>}
+            {!wrong && slow && (
+              <p className="sbc-step-how" role="status">
+                This is taking longer than usual. <code>{APP_KEY}</code> may hold another Slack app’s token: replace its value in Settings › Keys with {created.name}’s, then press <b>Try again</b>.
+              </p>
+            )}
+            {(wrong || slow) && (
+              <div className="sbc-step-actions">
+                <button type="button" className="sb-btn small" onClick={connectAgain}><Reload width={14} height={14} aria-hidden="true" />Try again</button>
+                <a className="sb-btn small quiet" href={l.appToken} target="_blank" rel="noreferrer">Open its tokens in Slack<ExternalLink width={14} height={14} aria-hidden="true" /></a>
+              </div>
+            )}
+          </Step>
+        </ol>
+      </section>
+    )
+  }
 
   if (created?.signin) {
     const l = links(created.appId)
-    const mine = signin?.key === created.signin
-    const signedIn = mine && signin.signedIn === true
+    const signedIn = signedInHere
+    // It was signed in before, or the token step couldn't have been done.
+    const lost = notSignedIn && (signedOut || !!created.tokenAt)
     const allowed = signedIn || allow === 'granted'
     // Permission to use slack-app-token isn't proof it holds this app's token:
     // a key kept from an earlier app is allowed at once. Only the bridge can
@@ -603,6 +850,7 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
         <IconNote created={created} />
         <ol className="sbc-steps">
           <Step n={1} title="Add to Slack" done={signedIn} now={current === 1}>
+            {lost && <p className="sbc-msg bad" role="alert" style={{ margin: 0 }}>{created.name}’s Slack sign-in ended before it connected. Add it to Slack again to carry on.</p>}
             <p className="sbc-step-how">Press <b>Add to Slack</b>, pick your workspace and press <b>Allow</b>.{mine && signin.paste ? ' Then paste the address of the page that can’t load back here.' : ''} That installs {created.name} and signs the bridge in, with no bot token to copy.</p>
             {current === 1 && allowed && mine && (
               <div className="sbc-step-actions">
@@ -630,7 +878,7 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
               <Recheck states={[appKey]} asking={asking} onAddTokens={onAddTokens} />
             </div>
             <TokenWords name={APP_KEY} state={appKey} />
-            <KeySpot name={APP_KEY} />
+            <KeyCardSpot name={APP_KEY} busy={appKey === 'pending'} pending={appKey === 'pending'} onClosed={onReadTokens} />
             {/* Allowed: the bridge connects on its own once the token is this
                 app's, and then greets whoever pressed Add to Slack in a direct
                 message (greet_installer). */}
@@ -642,6 +890,7 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
             )}
             </>}
           </Step>
+          <Step n={3} title={CONFIRM_STEP} done={false} now={false} />
         </ol>
         <div className="sb-actions">
           <a className="sb-btn quiet" href={l.settings} target="_blank" rel="noreferrer">Open it in Slack<ExternalLink width={14} height={14} aria-hidden="true" /></a>
@@ -684,9 +933,10 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
             )}
             <TokenWords name={BOT_KEY} state={keys[BOT_KEY]} />
             <TokenWords name={APP_KEY} state={appKey} />
-            <KeySpot name={BOT_KEY} />
-            <KeySpot name={APP_KEY} />
+            <KeyCardSpot name={BOT_KEY} busy={keys[BOT_KEY] === 'pending'} pending={keys[BOT_KEY] === 'pending'} onClosed={onReadTokens} />
+            <KeyCardSpot name={APP_KEY} busy={appKey === 'pending'} pending={appKey === 'pending'} onClosed={onReadTokens} />
           </Step>
+          <Step n={4} title={CONFIRM_STEP} done={false} now={false} />
         </ol>
         <div className="sb-actions">
           <a className="sb-btn quiet" href={l.settings} target="_blank" rel="noreferrer">Open it in Slack<ExternalLink width={14} height={14} aria-hidden="true" /></a>
@@ -698,7 +948,10 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
   // Create stays off until the token is allowed and Slack takes it; this says why.
   const tokenBad = typeof tokenCheck === 'object' || tokenCheck === 'renewing'
   const tokenReady = cfg === 'granted' && (tokenCheck === 'ok' || tokenCheck === 'unknown')
-  const showHowTo = cfg !== 'granted' || tokenBad
+  // A token just pasted here: the form keeps its how-to until Slack has
+  // answered, then changes once, to the ready form or to what is wrong.
+  const verifying = cfg === 'granted' && cfgSaved && (tokenCheck === '' || tokenCheck === 'checking')
+  const showHowTo = cfg !== 'granted' || tokenBad || verifying
   // Paused, declined or unreadable: no paste box shows, so getting a new token
   // (the walkthrough and its video) isn't the next step; Settings or Check again is.
   // Create stays off until Check again reads the new answer, so that is the
@@ -742,7 +995,8 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
           </div>
         </div>
       )}
-      {!orphanOpen && <KeySpot name={CONFIG_KEY} />}
+      {!orphanOpen && <KeyCardSpot name={CONFIG_KEY} onClosed={checkConfigKey} pending={cfg === 'pending'}
+        busy={cfg === 'pending' || verifying || tokenCheck === 'renewing' || phase === 'renewing'} />}
       {cfgSaved && tokenReady && !message && (
         <p className="sbc-msg ok" role="status">Möbius for Slack may use your configuration token now. Press Create.</p>
       )}

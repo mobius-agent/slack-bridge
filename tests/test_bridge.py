@@ -40,6 +40,7 @@ class FakeApi:
   old_moebius = False
   bot_key = bridge.BOT_KEY   # what resolve_bot_key chose; tests change it
   signin_key = ""
+  signin_app = ""            # the Slack app of the sign-in in bot_key; tests change it
   bot_ready = True
   signin_other_app = False
   installer = ""             # who signed the bot key in (Add to Slack); tests change it
@@ -53,6 +54,11 @@ class FakeApi:
 
   def keys_allowed_at(self):
     return self.keys_allowed
+
+  under_way = False          # what setup_under_way answers; tests change it
+
+  def setup_under_way(self):
+    return self.under_way
 
   setup = ("app", "signed in")   # what setup_marks answers; tests change it
 

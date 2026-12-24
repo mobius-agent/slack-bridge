@@ -112,6 +112,7 @@ const CSS = `
   /* Pinned header; the side menu and the page scroll independently under it. */
   .sb-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 200px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr); gap: 28px; padding-left: 14px; }
+  .sb-wrap[hidden] { display: none; }
   .sb-main { min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 20px 28px 48px 0; }
   .sb-rail { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 14px 0 12px; }
   .sb-rail-views { display: flex; flex-direction: column; }
@@ -268,9 +269,11 @@ const CSS = `
   .sb-small:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .sb-small:disabled { opacity: .5; cursor: default; }
   @media (prefers-reduced-motion: reduce) { .sb-orb.busy::before { animation: none; opacity: .4; } .sb-pill { transition: none; } }
-  /* First open: one calm loader until everything the screens read has arrived. */
-  .sb-loading { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 16px; padding: 24px; text-align: center; }
+  /* First open: one calm loader in the page's place, beside the menu, until everything the screens
+     read has arrived. A moment late, so a quick open doesn't flash it. */
+  .sb-loading { min-height: 60vh; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 16px; padding: 24px; text-align: center; animation: sb-late .2s .2s both; }
+  @keyframes sb-late { from { opacity: 0 } }
   .sb-spinner { width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--border);
     border-top-color: var(--accent); animation: sb-spin .8s linear infinite; }
   @keyframes sb-spin { to { transform: rotate(360deg) } }
@@ -688,11 +691,9 @@ export default function App({ token, appId }) {
   // False until the first load has settled (read or failed), so the app never
   // flashes Offline and the setup steps before the bridge's status arrives.
   const [loaded, setLoaded] = useState(false)
-  const load = useCallback(async () => {
-    const reads = [
-      reloadPeople(), reloadSchedules(), reloadChannels(), reloadApprovals(),
-      reloadShared(), reloadDrafts(), reloadChatList(), reloadAudiences(),
-    ]
+  const [setupReady, setSetupReady] = useState(false) // CreateApp's onReady
+  const [settingUp, setSettingUp] = useState(false) // CreateApp's onSetup
+  const readStatus = useCallback(async () => {
     try {
       const value = await window.mobius.storage.get('status.json')
       setStatus(value || null)
@@ -701,6 +702,13 @@ export default function App({ token, appId }) {
     } catch {
       setError('Couldn’t read the bridge status. It will retry.')
     }
+  }, [])
+  const load = useCallback(async () => {
+    const reads = [
+      reloadPeople(), reloadSchedules(), reloadChannels(), reloadApprovals(),
+      reloadShared(), reloadDrafts(), reloadChatList(), reloadAudiences(),
+    ]
+    await readStatus()
     await Promise.allSettled(reads)
     setLoaded(true)
   }, [reloadPeople, reloadSchedules, reloadChannels, reloadApprovals, reloadShared, reloadDrafts, reloadChatList, reloadAudiences])
@@ -741,6 +749,7 @@ export default function App({ token, appId }) {
     if (!quiet) setAsking(false)
   }, [token, signin.key]) // eslint-disable-line react-hooks/exhaustive-deps
   const askForKeys = useCallback(() => checkKeys(false), [checkKeys])
+  const readKeys = useCallback(() => checkKeys(true), [checkKeys])
   // While the owner answers the window over this app, notice their answer.
   const keyWaiting = Object.values(keys).some((v) => v === 'pending' || v === 'sites-pending')
   useEffect(() => {
@@ -774,6 +783,38 @@ export default function App({ token, appId }) {
   // A Slack app is connected: answering now, or briefly refreshing a
   // connection the bridge already had. Home offers Create new app otherwise.
   const appConnected = !appDeleted && (stateName === 'connected' || (view.tone === 'busy' && !!status?.bot))
+  // The owner is waiting for a new Slack app to connect: look often, so this
+  // window says so about when Slack's own message arrives.
+  const watching = settingUp && stateName !== 'connected'
+  useEffect(() => {
+    if (!watching) return undefined
+    const timer = setInterval(() => { if (window.mobius.visible !== false) readStatus() }, 2000)
+    return () => clearInterval(timer)
+  }, [watching, readStatus])
+  // Why Slack refused the bridge's tokens; null while nothing is wrong with them.
+  const refused = fresh && (stateName === 'error' || /another Slack app/.test(status?.detail || ''))
+    ? { words: status.detail || 'Slack refused the connection.', at: status.updated_at * 1000 } : null
+  // The token was just added here: the bridge isn't waiting for keys but about to connect with them.
+  const headline = watching && !refused && view === STATES.needs_keys ? STATES.connecting : view
+  // The Slack app whose sign-in Slack refused to renew, '' for none. The vault
+  // still holds that sign-in and calls it signed in, so only the bridge tells,
+  // until a newer sign-in here.
+  const saidSignedOut = (fresh && status.signed_out_app) || ''
+  const signedOutApp = saidSignedOut && status.updated_at * 1000 > signin.doneAt ? saidSignedOut : ''
+  // Signed in again, perhaps: this window can miss the news (it reloaded, or
+  // the message never came), so on opening, on coming back and on that news the
+  // bridge tries now, not after its wait, and its fresh answer decides.
+  useEffect(() => {
+    if (!saidSignedOut) return undefined
+    const retry = () => window.mobius.storage.set('keys-allowed.json', { at: Date.now() }).catch(() => {})
+    retry()
+    let shown = window.mobius.visible !== false
+    const off = window.mobius.onVisibilityChange?.((visible) => { if (visible && !shown) retry(); shown = visible })
+    return () => { off?.() }
+  }, [saidSignedOut, signin.doneAt])
+  // The bridge says something new about why it waits: its sign-in may be gone.
+  const refreshSignin = signin.refresh
+  useEffect(() => { if (settingUp && status?.detail) refreshSignin() }, [settingUp, status?.detail, refreshSignin])
   // Another app connected since: the note has done its job.
   useEffect(() => {
     if (!deleted || appDeleted || stateName !== 'connected') return
@@ -840,26 +881,13 @@ export default function App({ token, appId }) {
     return value === undefined ? null : <span className="sb-badge">Not added</span>
   }
 
-  if (!loaded || !signin.loaded) {
-    return (
-      <div className="sb-root">
-        <style>{CSS}</style>
-        <header className="sb-header">
-          <div className="sb-brand">
-            {appId && !iconFailed
-              ? <img src={`/api/apps/${appId}/icon?size=64`} alt="" width={22} height={22} onError={() => setIconFailed(true)} />
-              : <span className="sb-brand-fallback" aria-hidden="true">S</span>}
-            <span className="sb-brand-name">Möbius for Slack</span>
-          </div>
-        </header>
-        <div className="sb-loading" role="status" aria-live="polite">
-          <div className="sb-spinner" aria-hidden="true" />
-          <p>Loading Möbius for Slack…</p>
-        </div>
-      </div>
-    )
-  }
-
+  // The menu and header show from the first paint; only the page waits, behind
+  // a loader in its place. Home is built hidden behind it until its setup card
+  // can show in one piece (CreateApp's onReady), each time Home opens. KeyClaims
+  // is already up by then, so the token that card asks for can't open as a
+  // window over the app.
+  const read = loaded && signin.loaded
+  const opening = !read || (page === 'home' && !setupReady)
   return (
     <div className="sb-root">
       <style>{CSS + PEOPLE_CSS + SLACK_APP_CSS + CREATE_APP_CSS + DELETE_APP_CSS + CHANNELS_CSS + APPROVALS_CSS + SKILLS_CSS + USAGE_CSS + INTEGRATIONS_CSS}</style>
@@ -872,10 +900,11 @@ export default function App({ token, appId }) {
           <span className="sb-brand-name">Möbius for Slack</span>
         </div>
         <div className="sb-toolbar">
-          <span className={`sb-conn tone-${view.tone}`} role="status">
+          {/* Unknown until the bridge's status is read: nothing, not Offline. */}
+          {read && <span className={`sb-conn tone-${headline.tone}`} role="status">
             <span className="sb-conn-dot" aria-hidden="true" />
-            <span className="sb-conn-word"><strong>{view.title}</strong></span>
-          </span>
+            <span className="sb-conn-word"><strong>{headline.title}</strong></span>
+          </span>}
           <button type="button" className="sb-head-settings" title="Settings" aria-current={page === 'settings' ? 'page' : undefined}
             onClick={() => go('settings')}>
             <Settings width={16} height={16} aria-hidden="true" /><span className="sb-head-settings-word">Settings</span>
@@ -920,7 +949,13 @@ export default function App({ token, appId }) {
           })}
         </div>
       </div>
-      {page === 'scheduled' ? (
+      {opening && (
+        <div className="sb-loading" role="status">
+          <div className="sb-spinner" aria-hidden="true" />
+          <p>Loading…</p>
+        </div>
+      )}
+      {!read ? null : page === 'scheduled' ? (
         <div className="sb-wrap">
           <PageHead title="Scheduled tasks" />
           <Schedules state={schedules} />
@@ -1071,8 +1106,8 @@ export default function App({ token, appId }) {
             owed={owedCleanup} onDeleted={(_id, _gone, words) => { load(); go('home'); setDeletedNote(words || '') }} />
         </div>
       ) : (
-      <div className="sb-wrap">
-        {!waitingForKeys && (
+      <div className="sb-wrap" hidden={opening}>
+        {!waitingForKeys && !settingUp && (
         <section className={`sb-hero tone-${view.tone}`} aria-live="polite">
           <div className={`sb-orb ${view.tone === 'busy' ? 'busy' : ''}`} aria-hidden="true" />
           <div>
@@ -1096,8 +1131,11 @@ export default function App({ token, appId }) {
 
         <CreateApp token={token} appId={appId} needs={NEEDS} keysReady={keysReady} connected={appConnected}
           connectedApp={stateName === 'connected' && status?.bot?.verified ? status.bot.app || '' : ''}
-          asking={asking} onAddTokens={askForKeys} signin={signin} keys={keys} liveKey={status?.bot?.key}
-          notice={deletedNote} />
+          asking={asking} onAddTokens={askForKeys} signin={signin} keys={keys} liveKey={status?.bot?.key} liveApp={status?.bot?.app || ''}
+          notice={deletedNote} onReady={setSetupReady}
+          connecting={!appDeleted && view.tone === 'busy' && !!status?.bot} team={status?.bot?.team} botName={status?.bot?.name}
+          problem={refused} offline={stateName === 'offline'} signedOutApp={signedOutApp}
+          activity={activity} onReadTokens={readKeys} onSetup={setSettingUp} />
 
         {fresh && status?.confinement === 'unavailable' && (
           <section className="sb-card sb-warn" role="status">

@@ -1290,7 +1290,8 @@ export function DeleteApp({ token, app, botKey, botReady, onDeleted, onActive, s
 // (or an update) a request still waiting would pop up over Home. A hidden spot
 // keeps it quiet until a page shows that key's real spot, which then takes it.
 // Every ask here is made where its spot shows (the setup steps, Settings' token
-// rows, Delete), so nothing the owner just asked for waits out of sight.
+// rows, Delete) or, for the setup card, is about to, so nothing the owner just
+// asked for waits out of sight.
 export function KeyClaims({ names }) {
   const unique = [...new Set(names.filter(Boolean))]
   return <div hidden>{unique.map((name) => <KeySpot key={name} name={name} />)}</div>

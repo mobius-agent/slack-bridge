@@ -590,8 +590,26 @@ until the token is allowed and Slack takes it (an `apps.manifest.validate`
 check, which makes nothing; a rejected token offers **Paste a fresh token**).
 A declined or paused `slack-config-token` offers **Check again** and is asked
 again when the owner comes back to the window; Create stays off until that
-answer is granted. The token steps show Slack walkthrough videos; their
-written directions show until a video loads and come back if it fails to play.
+answer is granted. The token steps show Slack walkthrough videos in
+a box that keeps its size: a video's first frame stands in until it plays, and
+the written directions take the box if neither arrives or the video fails. On
+opening, the menu shows at once and a loader keeps the page's place until the
+setup card's token answer and picture are in, for at most 1.5 seconds, so the
+card doesn't rearrange itself.
+When Möbius's paste card closes, the form reads the answer at once and keeps its
+layout, with a checking line in the card's place, until Slack has answered too.
+Once the last token is added, the setup card says it is connecting and that
+Slack will send a message to confirm. The bridge stays on watch while a setup is
+under way (up to 45 seconds a run, for 30 minutes), so it connects in seconds,
+and the window looks every 2 seconds. When the bridge is verified to answer with
+that very app, the card says so until the owner presses **Done**; a token from
+another app, or a wait past two minutes, says what to do and offers **Try again**.
+If the bridge stops meanwhile, its status card shows as usual and the setup card
+gives no token advice. If Slack ends the sign-in, the steps go back to **Add to
+Slack**; the vault may still call such a key signed in, so the bridge names that
+Slack app in its status (`signed_out_app`), and the steps react only when it is
+the app being set up, not an earlier one the bridge still answers with. While it
+says so, opening the window or coming back to it makes the bridge try again.
 The setup steps ask for their tokens as soon as they show, once for each new
 app whatever an earlier ask answered (with Add to Slack only
 `slack-app-token`, once the sign-in is the new app's), so Möbius draws the
