@@ -604,6 +604,10 @@ under way (up to 45 seconds a run, for 30 minutes), so it connects in seconds,
 and the window looks every 2 seconds. When the bridge is verified to answer with
 that very app, the card says so until the owner presses **Done**; a token from
 another app, or a wait past two minutes, says what to do and offers **Try again**.
+If the bridge stops meanwhile, its status card shows as usual and the setup card
+gives no token advice. If Slack ends the sign-in, the steps go back to **Add to
+Slack**; the vault may still call such a key signed in, so the window also reads
+the bridge's own words.
 The setup steps ask for their tokens as soon as they show, once for each new
 app whatever an earlier ask answered (with Add to Slack only
 `slack-app-token`, once the sign-in is the new app's), so Möbius draws the
