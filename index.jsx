@@ -691,8 +691,7 @@ export default function App({ token, appId }) {
   // False until the first load has settled (read or failed), so the app never
   // flashes Offline and the setup steps before the bridge's status arrives.
   const [loaded, setLoaded] = useState(false)
-  const [setupReady, setSetupReady] = useState(false)
-  const showSetup = useCallback(() => setSetupReady(true), [])
+  const [setupReady, setSetupReady] = useState(false) // CreateApp's onReady
   const [settingUp, setSettingUp] = useState(false) // CreateApp's onSetup
   const readStatus = useCallback(async () => {
     try {
@@ -877,8 +876,9 @@ export default function App({ token, appId }) {
 
   // The menu and header show from the first paint; only the page waits, behind
   // a loader in its place. Home is built hidden behind it until its setup card
-  // can show in one piece (CreateApp's onReady). KeyClaims is already up by
-  // then, so the token that card asks for can't open as a window over the app.
+  // can show in one piece (CreateApp's onReady), each time Home opens. KeyClaims
+  // is already up by then, so the token that card asks for can't open as a
+  // window over the app.
   const read = loaded && signin.loaded
   const opening = !read || (page === 'home' && !setupReady)
   return (
@@ -1125,7 +1125,7 @@ export default function App({ token, appId }) {
         <CreateApp token={token} appId={appId} needs={NEEDS} keysReady={keysReady} connected={appConnected}
           connectedApp={stateName === 'connected' && status?.bot?.verified ? status.bot.app || '' : ''}
           asking={asking} onAddTokens={askForKeys} signin={signin} keys={keys} liveKey={status?.bot?.key} liveApp={status?.bot?.app || ''}
-          notice={deletedNote} onReady={showSetup}
+          notice={deletedNote} onReady={setSetupReady}
           connecting={!appDeleted && view.tone === 'busy' && !!status?.bot} team={status?.bot?.team} botName={status?.bot?.name}
           problem={refused} offline={stateName === 'offline'} signedOut={slackSignedOut}
           activity={activity} onReadTokens={readKeys} onSetup={setSettingUp} />

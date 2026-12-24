@@ -362,10 +362,14 @@ const signinGone = (name) => `Its sign-in was deleted from Settings › Keys, so
 // at the bridge more often and leaves its own status card out.
 // offline: the bridge isn't running, which index.jsx's status card tells; signedOut: the
 // bridge says Slack ended the sign-in, which the vault may not know.
-// onReady: called once this card can show without rearranging itself a moment
-// later (or has nothing to show), at the latest after READY_LIMIT; the app's
-// opening loader stays up until then.
+// onReady(true): this card can show without rearranging itself a moment later
+// (or has nothing to show), at the latest after READY_LIMIT; the page's loader
+// stays up until then. onReady(false): it left with its page.
 const READY_LIMIT = 1500
+// The vault's last answer about the configuration token, so coming back to
+// Home shows the card at once instead of waiting to hear the same again. It is
+// still asked again; an error isn't an answer worth repeating.
+let lastCfg = ''
 // Connecting usually takes well under a minute; past this it says what may be wrong.
 const SLOW_AFTER = 120000
 export function CreateApp({ token, appId, needs, keysReady, connected, connectedApp = '', asking, onAddTokens, signin, keys = {}, liveKey, liveApp = '', notice = '', onReady,
@@ -449,7 +453,7 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
   // so a missing one gets Möbius's paste field in its spot before any press.
   // cfg: '' | granted | pending | denied | paused | error; cfgSaved: the
   // owner answered while this screen waited.
-  const [cfg, setCfg] = useState('')
+  const [cfg, setCfg] = useState(lastCfg)
   const [cfgSaved, setCfgSaved] = useState(false)
   // Whether Slack takes the allowed token, from apps.manifest.validate (it
   // makes nothing): '' | checking | ok | unknown (no clear answer: Create
@@ -473,6 +477,7 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
   // undocumented answer can't leave Create checking with Slack for good.
   function noteCfg(answer) {
     const status = CFG_ANSWERS.has(answer) ? answer : 'error'
+    lastCfg = status === 'error' ? '' : status
     setCfg((was) => {
       if (was === 'pending' && status === 'granted') setCfgSaved(true)
       return status
@@ -559,7 +564,9 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
     return () => { clearTimeout(timer); setLate(false); setShown(false) }
   }, [connected])
   useEffect(() => { if (!connected && loaded && (settled || late)) setShown(true) }, [connected, loaded, settled, late])
-  useEffect(() => { if (connected || shown || late) onReady?.() }, [connected, shown, late, onReady])
+  // Before the paint, so opening Home with an app connected shows no gap.
+  useLayoutEffect(() => { if (connected || shown || late) onReady?.(true) }, [connected, shown, late, onReady])
+  useLayoutEffect(() => () => onReady?.(false), [onReady])
 
   // The steps ask for their tokens as soon as they show, so Möbius draws its
   // paste field in the app-level token step's spot before any press. With Add
