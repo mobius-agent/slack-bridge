@@ -440,7 +440,9 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
   // Add to Slack step's spot rather than over the steps.
   const signinKey = created?.signin || ''
   const signedOut = !!created && signedOutApp === created.appId
-  const signedInHere = signin?.key === signinKey && signin.signedIn === true && !signedOut
+  // Its own sign-in record, not an earlier app's under the same key name.
+  const mine = !!signinKey && signin?.key === signinKey && signin.appId === created.appId
+  const signedInHere = mine && signin.signedIn === true && !signedOut
   useEffect(() => {
     if (signinKey && !signedInHere && allow === '') askToSignIn(signinKey)
   }, [signinKey, signedInHere]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -621,7 +623,7 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
     tokenAdded()
   }, [allIn]) // eslint-disable-line react-hooks/exhaustive-deps
   // Known not to be signed in (null: the vault hasn't said): back to Add to Slack.
-  const notSignedIn = !!created?.signin && signin?.key === created.signin && (signin.signedIn === false || signedOut)
+  const notSignedIn = mine && (signin.signedIn === false || signedOut)
   const finishing = !!created?.tokenAt && !notSignedIn && needed.every((state) => state === undefined || isIn(state))
   // The bridge is connecting with this app's bot, not an earlier one's: pasted
   // tokens share one key, so the key alone doesn't tell them apart.
@@ -827,7 +829,6 @@ export function CreateApp({ token, appId, needs, keysReady, connected, connected
 
   if (created?.signin) {
     const l = links(created.appId)
-    const mine = signin?.key === created.signin
     const signedIn = signedInHere
     // It was signed in before, or the token step couldn't have been done.
     const lost = notSignedIn && (signedOut || !!created.tokenAt)

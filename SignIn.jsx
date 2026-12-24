@@ -184,6 +184,7 @@ export function useBotSignin(token) {
   const [pending, setPending] = useState(null) // { key, state, at } of a pasted sign-in
   const [doneAt, setDoneAt] = useState(0) // when a sign-in last finished here
   const key = record?.key || ''
+  const appId = record?.appId || ''
 
   useEffect(() => {
     const take = (value) => { setRecord(value?.key ? value : null); setLoaded(true) }
@@ -201,6 +202,10 @@ export function useBotSignin(token) {
     await window.mobius.storage.set(PENDING_FILE, value)
   }, [])
 
+  // A new app can reuse an earlier one's key: what was known belongs to that
+  // app, so forget it and ask again (before the effect below does).
+  useEffect(() => { setSignedIn(null); setClientId('') }, [key, appId])
+
   const refresh = useCallback(async () => {
     if (!key) { setSignedIn(null); return null }
     const status = await signinStatus(token, key)
@@ -210,7 +215,7 @@ export function useBotSignin(token) {
       if (status.signed_in) setWaitingUntil(0)
     }
     return status
-  }, [token, key])
+  }, [token, key, appId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!key) return undefined
@@ -237,7 +242,7 @@ export function useBotSignin(token) {
   }, [key, refresh, signedIn, waitingUntil])
 
   return {
-    key, appId: record?.appId || '', loaded, signedIn, clientId, refresh, doneAt,
+    key, appId, loaded, signedIn, clientId, refresh, doneAt,
     done: () => setDoneAt(Date.now()),
     waiting: waitingUntil > Date.now(),
     wait: () => setWaitingUntil(Date.now() + WAIT_FOR_MS),
