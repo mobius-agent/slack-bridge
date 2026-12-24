@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react'
-import { Chats, Eye, Lock, Notebook, Plus, Tag, Trash } from '@openai/apps-sdk-ui/components/Icon'
+import { Chats, ChevronRight, Eye, Lock, Notebook, Plus, Tag, Trash } from '@openai/apps-sdk-ui/components/Icon'
 
 // The bridge job writes channels.json (the channels the bot is in, the notes it
 // keeps per conversation, and each watched channel's day); this window writes
@@ -188,7 +188,7 @@ function Notes({ notes, onDelete, busy }) {
   if (!notes.length) return null
   return (
     <details className="sbc-notes">
-      <summary><Notebook width={14} height={14} aria-hidden="true" />{plural(notes.length, 'note', 'notes')}</summary>
+      <summary><ChevronRight className="sb-sched-chev" width={14} height={14} aria-hidden="true" /><Notebook width={14} height={14} aria-hidden="true" />{plural(notes.length, 'note', 'notes')}</summary>
       {notes.map((n) => (
         <div className="sbc-note" key={n.id}>
           <span className="sbc-note-text">

@@ -234,7 +234,7 @@ const CSS = `
   @media (hover: hover) { .sb-sched:not(.open):hover { background: var(--surface); } }
   .sb-sched-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .sb-sched-chev { flex: none; color: var(--muted); transition: transform .18s ease; }
-  .sb-sched.open .sb-sched-chev { transform: rotate(90deg); }
+  .sb-sched.open .sb-sched-chev, details[open] > summary .sb-sched-chev { transform: rotate(90deg); }
   .sb-sched-text { flex: 1; min-width: 0; }
   .sb-sched-title { display: block; font-size: 14px; font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; }
   .sb-sched.paused .sb-sched-title { color: var(--muted); }

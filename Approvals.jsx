@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react'
-import { Chat, Check, MinusCircle } from '@openai/apps-sdk-ui/components/Icon'
+import { Chat, Check, ChevronRight, MinusCircle } from '@openai/apps-sdk-ui/components/Icon'
 
 // Limited people's requests for the owner: one task each, run once with full
 // access if approved. The bridge job writes approvals.json (each request and what happened); this window writes only
@@ -20,7 +20,7 @@ export const APPROVALS_CSS = `
     font-size: 13.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
   .sbq-why { font-size: 13px; color: var(--muted); margin: 6px 0 0; line-height: 1.45; }
   .sbq-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; margin-top: 10px; }
-  .sbq-past summary { cursor: pointer; min-height: 32px; display: inline-flex; align-items: center;
+  .sbq-past summary { cursor: pointer; min-height: 32px; display: inline-flex; align-items: center; gap: 6px;
     font-size: 13px; font-weight: 500; color: var(--muted); }
   .sbq-past summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
   .sbq-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--border);
@@ -129,7 +129,7 @@ export function Approvals({ state }) {
       })}
       {past.length > 0 && (
         <details className="sbq-past">
-          <summary>Earlier requests ({past.length})</summary>
+          <summary><ChevronRight className="sb-sched-chev" width={14} height={14} aria-hidden="true" />Earlier requests ({past.length})</summary>
           {past.map((a) => {
             const s = STATUS[a.status] || { label: a.status, tone: '' }
             return (
