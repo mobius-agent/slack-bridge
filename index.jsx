@@ -801,11 +801,17 @@ export default function App({ token, appId }) {
   // until a newer sign-in here.
   const saidSignedOut = (fresh && status.signed_out_app) || ''
   const signedOutApp = saidSignedOut && status.updated_at * 1000 > signin.doneAt ? saidSignedOut : ''
-  // Signed in again: the bridge tries it now, not after its wait.
+  // Signed in again, perhaps: this window can miss the news (it reloaded, or
+  // the message never came), so on opening, on coming back and on that news the
+  // bridge tries now, not after its wait, and its fresh answer decides.
   useEffect(() => {
-    if (!signin.doneAt || !saidSignedOut) return
-    window.mobius.storage.set('keys-allowed.json', { at: Date.now() }).catch(() => {})
-  }, [signin.doneAt]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (!saidSignedOut) return undefined
+    const retry = () => window.mobius.storage.set('keys-allowed.json', { at: Date.now() }).catch(() => {})
+    retry()
+    let shown = window.mobius.visible !== false
+    const off = window.mobius.onVisibilityChange?.((visible) => { if (visible && !shown) retry(); shown = visible })
+    return () => { off?.() }
+  }, [saidSignedOut, signin.doneAt])
   // The bridge says something new about why it waits: its sign-in may be gone.
   const refreshSignin = signin.refresh
   useEffect(() => { if (settingUp && status?.detail) refreshSignin() }, [settingUp, status?.detail, refreshSignin])
