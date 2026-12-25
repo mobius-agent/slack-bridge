@@ -83,6 +83,7 @@ LESSON_DECISION_MESSAGES = {
 DECISION_POLL_SECONDS = 15
 CHECK_FAILED = "Möbius can't check access right now. Please try again shortly."  # how soon an Allow reaches the person waiting
 READ_FAILURES_BEFORE_GIVING_UP = 15     # about a minute of refused reads
+QUEUED_POLL_SECONDS = 30        # while queued messages wait for a limit to reset, perhaps for days
 RESUMED_SECONDS = 20            # running this long after a pause: it really continued (a retry can pause again at once)
 NOTICE_RETRY_SECONDS = 60       # a pause notice Slack or Möbius refused is tried again after this
 CATCH_UP_SECONDS = 12 * 3600    # messages older than this when Möbius comes back are left alone
@@ -613,6 +614,10 @@ class State:
     # again (the overlap, a read cut short), so nothing is dropped until it ends.
     self.data["seen"] = seen if self.data["missed"] else seen[-SEEN_KEEP:]
     return False
+
+  def unsee(self, key: str) -> None:
+    """Forget a message that wasn't taken after all, so it can be tried again."""
+    self.data["seen"] = [k for k in self.data["seen"] if k != key]
 
   def invite_replies(self, team: str, channel: str, thread_ts: str) -> None:
     # A reply starts a normal chat at the writer's access level; it never
@@ -1474,13 +1479,16 @@ class Bridge:
       await asyncio.sleep(pause)
 
   async def read_missed(self, read: dict) -> None:
-    """Read one conversation's time offline and answer what is in it."""
+    """Read one conversation's time offline and answer what is in it. Raises
+    when a message met a passing error, so the conversation is read again;
+    those already taken are passed over then."""
     since = max(read["since"], time.time() - CATCH_UP_SECONDS)
     messages, whole = await self.channel_history(
       read["channel"], since, read["until"], thread_ts=read["thread_ts"], pace=CATCH_UP_PACE_SECONDS)
     if not whole:
       self.state.log(where=read["channel"], outcome="error",
                      detail="too many messages were sent while offline to read them all")
+    failed = None
     for event in core.missed_events(messages, read["channel"], read["kind"], self.team_id, since, self.bot_user):
       # Like a live event, one already begun is finished before the run hands over.
       task = asyncio.create_task(self.answer_late(event))
@@ -1488,17 +1496,26 @@ class Bridge:
       task.add_done_callback(self.inflight.discard)
       try:
         await asyncio.shield(task)
+      except (SlackError, VaultDenied, OSError) as exc:  # the others first, then this one again
+        failed = exc
       except Exception as exc:  # noqa: BLE001 - one bad message never costs the others
         self.state.log(outcome="error", detail=f"{type(exc).__name__}: {str(exc)[:200]}")
+    if failed:
+      raise failed
 
   async def answer_late(self, event: dict) -> None:
     """Take one missed message; when it starts a turn, say why it is late,
     once for everything the thread was sent meanwhile."""
     sent = event["event"]
     at = float(core.ts_value(sent["ts"]))
-    if f"{sent['channel']}:{sent['ts']}" in self.state.data["seen"]:
+    key = f"{sent['channel']}:{sent['ts']}"
+    if key in self.state.data["seen"]:
       return
-    await self.on_event(event)
+    try:
+      await self.on_event(event)
+    except (SlackError, VaultDenied, OSError):  # e.g. a rate limit while looking up who wrote it
+      self.state.unsee(key)
+      raise
     thread = next((t for t in self.state.threads.values() if t["channel"] == sent["channel"]
                    and any(p["ts"] == sent["ts"] for p in t.get("pending") or [])), None)
     if thread is None or time.time() - at <= LATE_SECONDS:
@@ -1782,9 +1799,11 @@ class Bridge:
     failures = 0
     running = False
     running_since = 0.0
-    while time.time() - started < GIVE_UP_SECONDS:
+    while time.time() < max(started, float(thread.get("queue_due") or 0)) + GIVE_UP_SECONDS:
       # Read more often while the agent is writing, so the thread streams.
-      await asyncio.sleep(min(POLL_SECONDS, STREAM_POLL_SECONDS) if running else POLL_SECONDS)
+      await asyncio.sleep(min(POLL_SECONDS, STREAM_POLL_SECONDS) if running
+                          else QUEUED_POLL_SECONDS if time.time() < float(thread.get("queue_due") or 0)
+                          else POLL_SECONDS)
       if not thread.get("directed_reply") and self.state.thread_is_quiet(thread["channel"], thread["thread_ts"]):
         await self.finish(scope, "")
         return
@@ -1822,6 +1841,8 @@ class Bridge:
       elif running_since and time.time() - running_since > RESUMED_SECONDS:
         await self.end_waiting(thread, continued=True)
       if hold or not idle:
+        if not hold:
+          await self.tell_queued(thread, chat)
         # In a quiet thread, even a directed @mention gets only a final
         # answer: streaming could expose an older turn the mention queued behind.
         if running and not self.state.thread_is_quiet(thread["channel"], thread["thread_ts"]):
@@ -1902,6 +1923,22 @@ class Bridge:
                          "retry_at": time.time() + NOTICE_RETRY_SECONDS}
     self.state.save()
 
+  async def tell_queued(self, thread: dict, chat: dict) -> None:
+    """Say once that a turn stopped while Möbius will still answer what was
+    queued behind it, and keep following until it has, however late that is."""
+    text = core.queued_text(chat)
+    posted = list(thread.get("posted") or [])
+    stopped = core.finished_reply(chat, int(thread.get("since") or 0), set(posted)) if text else None
+    if stopped is None:
+      return
+    thread["posted"] = (posted + [stopped.message_id])[-50:]
+    thread["queue_due"] = core.queue_due(chat)
+    await self.end_waiting(thread, continued=False)
+    await self.notice(thread, text)
+    self.state.log(where=thread["channel"], chat_id=thread["chat_id"], outcome="told why it stopped",
+                   detail=f"{core.last_pause(chat).get('kind', '')}, with messages queued")
+    self.state.save()
+
   async def end_waiting(self, thread: dict, *, continued: bool) -> None:
     """Close the pause notice: edited when the turn went on, removed when it
     ended without an answer (what follows says why)."""
@@ -1959,6 +1996,7 @@ class Bridge:
     thread["pending"] = []
     thread["watching"] = False
     thread.pop("directed_reply", None)
+    thread.pop("queue_due", None)
     self.state.save()
 
   def resume(self) -> None:

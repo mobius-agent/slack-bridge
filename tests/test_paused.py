@@ -106,12 +106,12 @@ def test_a_pause_is_explained_once_and_the_notice_closes_when_it_continues(tmp_p
   assert "waiting" not in b.state.threads["slack:T1:DANA:7.0"]
 
 
-def test_the_plan_limit_says_when_to_write_again_even_with_a_follow_up_queued(tmp_path):
+def test_the_plan_limit_says_when_to_write_again(tmp_path):
   api, b = make(tmp_path)
 
   async def flow():
     await b.on_event(dm())
-    api.stop("chat-1", "usage_limit", pending=[{"content": "and?"}], resets_at="2999-01-01T00:00:00+00:00")
+    api.stop("chat-1", "usage_limit", resets_at="2999-01-01T00:00:00+00:00")
     await settle(b)
 
   asyncio.run(flow())
@@ -119,6 +119,96 @@ def test_the_plan_limit_says_when_to_write_again_even_with_a_follow_up_queued(tm
   assert "usage limit" in api.texts()[0] and "<!date^" in api.texts()[0]
   thread = b.state.threads["slack:T1:DANA:7.0"]
   assert not thread["watching"] and thread["pending"] == []
+
+
+async def ask_twice(b):
+  await b.on_event(dm())
+  await b.on_event(dm("and?", ts="7.1", thread_ts="7.0"))
+
+
+async def answer_the_queued(api, b):
+  """What Möbius does once the pause is due: it closes the pause, then starts the queue."""
+  chat = api.chats["chat-1"]
+  chat["handoff"] = {"kind": "none", "reason": None}
+  await asyncio.sleep(0.1)
+  chat.update(pending_messages=[], running=True)
+  await asyncio.sleep(0.05)
+  api.answer("chat-1", "Both done.", mid="a2")
+  await settle(b)
+
+
+@pytest.mark.parametrize("kind, words", [
+  ("memory", "low on memory"), ("storage", "low on disk space"), ("processes", "too many things"),
+  ("model_capacity", "model is busy"), ("usage_limit", "after the limit resets <!date^")])
+def test_a_follow_up_queued_behind_a_pause_still_gets_its_answer(tmp_path, kind, words):
+  api, b = make(tmp_path)
+
+  async def flow():
+    await ask_twice(b)
+    api.stop("chat-1", kind, pending=[{"content": "and?"}], resets_at="2999-01-01T00:00:00+00:00")
+    await asyncio.sleep(0.1)
+    assert len(api.texts()) == 1 and words in api.texts()[0]
+    assert "no need to send it again" in api.texts()[0]
+    await answer_the_queued(api, b)
+
+  asyncio.run(flow())
+  assert api.texts()[1:] == ["Both done."]
+  thread = b.state.threads["slack:T1:DANA:7.0"]
+  assert not thread["watching"] and thread["pending"] == []
+
+
+def test_a_follow_up_replaces_the_promise_that_the_paused_request_continues(tmp_path):
+  api, b = make(tmp_path)
+
+  async def flow():
+    await b.on_event(dm())
+    api.park("chat-1")
+    await asyncio.sleep(0.1)
+    assert "It continues by itself" in api.texts()[0]
+    await b.on_event(dm("and?", ts="7.1", thread_ts="7.0"))   # Möbius no longer continues the first
+    api.chats["chat-1"].update(pending_messages=[{"content": "and?"}],
+                               handoff={"kind": "recovery", "reason": "app_attributed_work"})
+    await asyncio.sleep(0.1)
+    assert any(m == "chat.delete" for m, _ in api.calls)
+    await answer_the_queued(api, b)
+
+  asyncio.run(flow())
+  assert "this request stopped" in api.texts()[1] and api.texts()[2:] == ["Both done."]
+
+
+def test_a_queued_message_is_followed_past_a_reset_days_away(tmp_path, monkeypatch):
+  monkeypatch.setattr(bridge, "QUEUED_POLL_SECONDS", 0.01)
+  api, b = make(tmp_path)
+
+  async def flow():
+    await ask_twice(b)
+    api.stop("chat-1", "usage_limit", pending=[{"content": "and?"}], check_at="2999-01-01T00:00:00+00:00")
+    await asyncio.sleep(0.05)
+    stop_watching(b)   # a run hands over, and the wait is by now longer than any answer's
+    b.state.threads["slack:T1:DANA:7.0"]["watch_started"] -= 2 * bridge.GIVE_UP_SECONDS
+    again = bridge.Bridge(api, bridge.State(tmp_path / "s.json"), origin="https://m.example")
+    again.state.data, again.bot_user, again.team_id = b.state.data, BOT, "T1"
+    again.resume()
+    await answer_the_queued(api, again)
+
+  asyncio.run(flow())
+  assert len(api.texts()) == 2 and api.texts()[1] == "Both done."
+  assert "queue_due" not in b.state.threads["slack:T1:DANA:7.0"]
+
+
+def test_a_follow_up_queued_before_a_crash_still_gets_its_answer(tmp_path):
+  """After an unplanned restart Möbius starts the queue by itself."""
+  api, b = make(tmp_path)
+
+  async def flow():
+    await ask_twice(b)
+    api.stop("chat-1", "restart", pending=[{"content": "and?"}], handoff="none", manual=True)
+    await asyncio.sleep(0.1)
+    assert api.texts() == []
+    await answer_the_queued(api, b)
+
+  asyncio.run(flow())
+  assert api.texts() == ["Both done."]
 
 
 def test_the_limit_text_follows_its_reset_time():
@@ -150,7 +240,8 @@ def test_a_restart_keeps_the_thread_waiting_for_its_answer(tmp_path):
 
 
 @pytest.mark.parametrize("pending", [[], [{"content": "and?"}]])
-def test_a_restart_that_wont_continue_asks_to_send_it_again(tmp_path, pending):
+def test_a_restart_that_wont_continue_asks_to_send_it_again(tmp_path, monkeypatch, pending):
+  monkeypatch.setattr(core, "RESTART_SECONDS", 0.5)   # how long a queue gets to start by itself
   api, b = make(tmp_path)
 
   async def flow():
@@ -186,7 +277,7 @@ def test_a_pause_already_given_up_still_says_why(tmp_path, kind, words):
 
   async def flow():
     await b.on_event(dm())
-    api.stop("chat-1", kind, handoff="none", pending=[{"content": "and?"}])
+    api.stop("chat-1", kind, handoff="none")
     await settle(b)
 
   asyncio.run(flow())
@@ -328,6 +419,31 @@ def test_one_unreadable_channel_neither_stops_nor_loses_the_others(tmp_path):
     await caught_up(b)
     assert sent(api) == ["CDEV", "CBUSY", "CDOWN"]
     assert len(api.errors["CGONE"]) == 8   # asked once
+    assert b.state.data["missed"] == {}
+    stop_watching(b)
+
+  asyncio.run(flow())
+
+
+def test_a_passing_error_after_the_read_only_delays_the_message(tmp_path):
+  api, b = make(tmp_path)
+  api.users["UBOB"] = {**api.users["UANA"], "id": "UBOB"}
+  api.access = {"allowed": [{"id": "UANA", "name": "Ana"}, {"id": "UBOB", "name": "Bob"}], "blocked": []}
+  b.state.data["channel_list"] = [{"id": "CDEV", "name": "dev"}]
+  api.history = {"CDEV": [said(f"<@{BOT}> first", ago(500)),
+                          {**said(f"<@{BOT}> second", ago(400)), "user": "UBOB"}]}
+  refuse, slack = ["ratelimited"], api.slack
+
+  def once(method, params=None, **kw):
+    if method == "users.info" and params["user"] == "UANA" and refuse:
+      raise bridge.SlackError(refuse.pop())
+    return slack(method, params, **kw)
+  api.slack = once
+
+  async def flow():
+    offline(b)
+    await caught_up(b)
+    assert sent(api) == ["second", "first"]   # the other one didn't wait, and neither came twice
     assert b.state.data["missed"] == {}
     stop_watching(b)
 

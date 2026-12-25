@@ -1175,14 +1175,11 @@ def resumes_by_itself(chat: dict) -> bool:
 
 
 def chat_is_idle(chat: dict) -> bool:
-  """Whether nothing more will be written until someone writes again.
-
-  Möbius keeps a stopped turn's queued follow-ups until the next message, so
-  they mean work to come only while it isn't stopped; counting them then
-  would leave the thread silent for hours."""
+  """Whether nothing more will be written until someone writes again. Queued
+  messages are work to come, unless Möbius holds them (``queue_is_held``)."""
   if chat.get("running") or resumes_by_itself(chat) or restart_under_way(chat):
     return False
-  return stopped_for_good(chat) or not chat.get("pending_messages")
+  return not chat.get("pending_messages") or queue_is_held(chat)
 
 
 # Paused turns -----------------------------------------------------------------------
@@ -1263,6 +1260,18 @@ def restart_under_way(chat: dict, now: float | None = None) -> bool:
   return (time.time() if now is None else now) - iso_time(pause.get("parked_at")) < RESTART_SECONDS
 
 
+def queue_is_held(chat: dict, now: float | None = None) -> bool:
+  """Whether queued messages wait until someone writes again.
+
+  After any other pause Möbius starts them by itself once the pause is due.
+  After a planned restart it can't continue it keeps them for the next
+  message, but after an unplanned one it starts them within a few minutes.
+  The chat reads the same for both, so they get RESTART_SECONDS to start."""
+  pause = last_pause(chat)
+  return (pause.get("kind") == "restart"
+          and (time.time() if now is None else now) - iso_time(pause.get("parked_at")) >= RESTART_SECONDS)
+
+
 def waiting_for(chat: dict) -> str:
   """Why this chat's turn is paused, as a WAITING_FOR key, when Möbius will
   continue it by itself; "" when it isn't paused or for a reason that is not
@@ -1315,6 +1324,27 @@ def stopped_text(chat: dict, now: float | None = None) -> str:
       when = "It should have reset by now, so please send your message again."
     return f"⚠️ *{WAITING_FOR[kind][0]}, so this request stopped.* {when}"
   return f"⚠️ *{WAITING_FOR[kind][1]}, so this request stopped.* Please send your message again."
+
+
+def queued_text(chat: dict, now: float | None = None) -> str:
+  """What to say when a pause ended the turn but Möbius will still answer the
+  messages queued behind it; "" when that isn't so. It starts them at once
+  after a STOPPED_BY pause, and may not start them after a restart."""
+  pause = last_pause(chat)
+  kind = pause.get("kind")
+  if not chat.get("pending_messages") or not stopped_for_good(chat) or kind not in WAITING_FOR or kind == "restart":
+    return ""
+  resets, when = iso_time(pause.get("resets_at")), "shortly"
+  if kind in LIMITS:
+    known = resets > (time.time() if now is None else now)
+    when = f"after the limit resets {reader_time(resets)}" if known else "once the limit allows it"
+  return (f"⚠️ *{WAITING_FOR[kind][0]}, so this request stopped.* What was sent after it is still queued, and Möbius "
+          f"answers that by itself {when}; there's no need to send it again.")
+
+
+def queue_due(chat: dict) -> float:
+  """When Möbius next looks at a paused turn's queue, 0 when it doesn't say."""
+  return iso_time(last_pause(chat).get("check_at"))
 
 
 # Messages missed while offline ---------------------------------------------------------

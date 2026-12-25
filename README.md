@@ -47,7 +47,10 @@ for a one-off answer.
   edited once the turn is going again. A turn stopped by the AI plan's limit
   isn't continued, so the thread says that and when the limit resets. The same
   goes for used-up credits, a model that stays busy, and a restart Möbius
-  couldn't continue after.
+  couldn't continue after. Messages queued behind a stopped turn are still
+  answered by Möbius itself (at a limit, once it resets), so the thread says
+  that and is followed until then. Only after a restart may Möbius hold them:
+  if they haven't started within five minutes, the thread asks to send again.
 - While Möbius is down nothing can be posted. When it is back, the bridge reads
   what was sent meanwhile (up to 12 hours back) in direct messages it already
   has, its channels, and the 40 latest threads of the last two days, and answers
