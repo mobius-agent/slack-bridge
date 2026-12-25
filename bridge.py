@@ -83,6 +83,16 @@ LESSON_DECISION_MESSAGES = {
 DECISION_POLL_SECONDS = 15
 CHECK_FAILED = "Möbius can't check access right now. Please try again shortly."  # how soon an Allow reaches the person waiting
 READ_FAILURES_BEFORE_GIVING_UP = 15     # about a minute of refused reads
+QUEUED_POLL_SECONDS = 30        # while queued messages wait for a limit to reset, perhaps for days
+RESUMED_SECONDS = 20            # running this long after a pause: it really continued (a retry can pause again at once)
+NOTICE_RETRY_SECONDS = 60       # a pause notice Slack or Möbius refused is tried again after this
+CATCH_UP_SECONDS = 12 * 3600    # messages older than this when Möbius comes back are left alone
+CATCH_UP_OVERLAP_SECONDS = 60   # a dead connection can go unnoticed this long
+CATCH_UP_THREADS = 40           # the latest threads whose replies are read
+CATCH_UP_THREAD_SECONDS = 48 * 3600
+CATCH_UP_PACE_SECONDS = 2       # between reads: Slack allows about 50 a minute, and watched channels need some
+CATCH_UP_RETRY_SECONDS = 30     # after Slack says to slow down, or fails
+LATE_SECONDS = 120              # say Möbius was offline when an answer starts this late
 ACTIVITY_KEEP = 100             # Logs shows 20 and the rest on Show more
 # Days the Usage page keeps each day's people and places for (its longest
 # range is 90 days, plus one so a day is never folded while still shown).
@@ -550,6 +560,7 @@ class State:
     self.data.setdefault("offered_prs", {})     # channel id -> {owner/repo#n: when a review was offered}
     self.data.setdefault("releases", {})        # watch id -> {sha, checked_at, posted_at, last, problem}
     self.data.setdefault("learn", {})           # channel id -> {read_from, last_run, more, failed, pending, last}
+    self.data.setdefault("missed", {})          # conversations still to read for messages sent while offline
     self.data.setdefault("drafts", {})          # id -> a skill a learning run drafted, and its outcome
     self.data.setdefault("spend_due", {})       # chat id -> {kind, at, scope?, spend_runs?}: tokens and cost not yet counted
     self.data.pop("spend_counted", None)        # run-id lists of a pre-release 0.21.0 build
@@ -598,8 +609,15 @@ class State:
   def seen(self, key: str) -> bool:
     if key in self.data["seen"]:
       return True
-    self.data["seen"] = (self.data["seen"] + [key])[-SEEN_KEEP:]
+    seen = self.data["seen"] + [key]
+    # A long catch-up would push out messages already answered that it reads
+    # again (the overlap, a read cut short), so nothing is dropped until it ends.
+    self.data["seen"] = seen if self.data["missed"] else seen[-SEEN_KEEP:]
     return False
+
+  def unsee(self, key: str) -> None:
+    """Forget a message that wasn't taken after all, so it can be tried again."""
+    self.data["seen"] = [k for k in self.data["seen"] if k != key]
 
   def invite_replies(self, team: str, channel: str, thread_ts: str) -> None:
     # A reply starts a normal chat at the writer's access level; it never
@@ -644,8 +662,8 @@ class State:
 
   def tally_reply(self, seconds: float | None, model: str) -> None:
     """Count one answered request: how long the answer took (None when it
-    waited on the owner, which says nothing about the bot's speed) and the
-    model that wrote it."""
+    waited on the owner or for a pause to end, which says nothing about the
+    bot's speed) and the model that wrote it."""
     bucket = self.usage_day(time.time())
     if seconds is not None:
       seconds = max(0, round(seconds))
@@ -754,6 +772,8 @@ class Bridge:
     self.learning = ""               # the channel learn_task is for
     self._memory: str | None = None  # the Memory app's slug, as last looked up
     self._memory_at = 0.0
+    self.catching_up: asyncio.Task | None = None
+    self.restarts: dict[str, float] = {}  # chat id -> when its pause for a restart was first seen
 
   # Slack helpers --------------------------------------------------------------
 
@@ -1056,7 +1076,7 @@ class Bridge:
     live = thread.get("stream") or {}
     if live.get("off"):
       return
-    text = core.live_text(chat, int(thread.get("since") or 0), set(thread.get("posted") or []))
+    text = core.live_text(chat, int(thread.get("since") or 0), {*(thread.get("posted") or []), thread.get("kept")})
     shown = core.absolute_links(core.stream_preview(text), self.origin)
     if not shown or shown == live.get("text"):
       return
@@ -1401,6 +1421,120 @@ class Bridge:
       ):
         await self.route(msg, user, policy)
 
+  # Messages missed while offline --------------------------------------------------
+
+  def connected(self) -> None:
+    """Slack's connection is open: queue reading what was sent while it wasn't.
+    The queue is saved, so what isn't read now is read by the next run."""
+    now, last = time.time(), self.state.data.get("online_at")
+    if last:  # none on the first run: nothing was missed
+      since = max(float(last) - CATCH_UP_OVERLAP_SECONDS, now - CATCH_UP_SECONDS)
+      core.add_missed_reads(self.state.data["missed"], self.conversations(now), since, now + 5)
+    self.note_online()
+    if self.state.data["missed"] and (self.catching_up is None or self.catching_up.done()):
+      self.catching_up = asyncio.create_task(self.catch_up())
+
+  def note_online(self) -> None:
+    """Remember when messages last reached the bridge."""
+    self.state.data["online_at"] = time.time()
+    self.state.save()
+
+  def conversations(self, now: float) -> list[tuple]:
+    """Where someone may have written to the bot, as (channel, kind, thread_ts):
+    its direct messages, its latest threads (its own posts that invite
+    replies too), and its channels."""
+    threads = list(self.state.threads.values())
+    latest = [(float(t.get("watch_started") or 0), (t["channel"], "im" if t.get("dm") else "channel", t["thread_ts"]))
+              for t in threads]
+    for scope, at in self.state.data["offered"].items():
+      _, team, channel, thread_ts = scope.split(":")
+      if team == self.team_id:
+        latest.append((float(at), (channel, "im" if channel.startswith("D") else "channel", thread_ts)))
+    roots = dict.fromkeys(place for at, place in sorted(latest, reverse=True) if now - at < CATCH_UP_THREAD_SECONDS)
+    return [*dict.fromkeys((t["channel"], "im", "") for t in threads if t.get("dm")),
+            *list(roots)[:CATCH_UP_THREADS],
+            *((c["id"], "channel", "") for c in self.state.data.get("channel_list") or [])]
+
+  async def catch_up(self) -> None:
+    """Answer messages sent while Möbius was down or reconnecting. Slack may
+    never deliver those again, so they are read from its history, one
+    conversation at a time, and go through on_event like any other; one that
+    did arrive is passed over there."""
+    queue = self.state.data["missed"]
+    while queue:
+      key, read = next(iter(queue.items()))
+      pause = CATCH_UP_PACE_SECONDS
+      try:
+        await self.read_missed(read)
+        done = True
+      except Exception as exc:  # noqa: BLE001 - kept in the queue unless Slack will never answer
+        code = str(exc).rsplit(": ", 1)[-1]
+        done = code in core.UNREADABLE or read["until"] < time.time() - CATCH_UP_SECONDS
+        if not done:
+          pause = CATCH_UP_RETRY_SECONDS
+          if not read.get("problem"):  # say it once, not on every try
+            read["problem"] = code[:150]
+            self.state.log(where=read["channel"], outcome="error",
+                           detail=f"reading messages missed while offline: {code[:150]}")
+      if queue.get(key) is read:  # else a later gap was added to it meanwhile: read that too
+        del queue[key]
+        if not done:
+          queue[key] = read  # the others first
+      self.state.save()
+      await asyncio.sleep(pause)
+
+  async def read_missed(self, read: dict) -> None:
+    """Read one conversation's time offline and answer what is in it. Raises
+    when a message met a passing error, so the conversation is read again;
+    those already taken are passed over then."""
+    since = max(read["since"], time.time() - CATCH_UP_SECONDS)
+    messages, whole = await self.channel_history(
+      read["channel"], since, read["until"], thread_ts=read["thread_ts"], pace=CATCH_UP_PACE_SECONDS)
+    if not whole:
+      self.state.log(where=read["channel"], outcome="error",
+                     detail="too many messages were sent while offline to read them all")
+    failed = None
+    for event in core.missed_events(messages, read["channel"], read["kind"], self.team_id, since, self.bot_user):
+      # Like a live event, one already begun is finished before the run hands over.
+      task = asyncio.create_task(self.answer_late(event))
+      self.inflight.add(task)
+      task.add_done_callback(self.inflight.discard)
+      try:
+        await asyncio.shield(task)
+      except (SlackError, VaultDenied, OSError) as exc:  # the others first, then this one again
+        failed = exc
+      except Exception as exc:  # noqa: BLE001 - one bad message never costs the others
+        self.state.log(outcome="error", detail=f"{type(exc).__name__}: {str(exc)[:200]}")
+    if failed:
+      raise failed
+
+  async def answer_late(self, event: dict) -> None:
+    """Take one missed message; when it starts a turn, say why it is late,
+    once for everything the thread was sent meanwhile."""
+    sent = event["event"]
+    at = float(core.ts_value(sent["ts"]))
+    key = f"{sent['channel']}:{sent['ts']}"
+    if key in self.state.data["seen"]:
+      return
+    try:
+      await self.on_event(event)
+    except (SlackError, VaultDenied, OSError):  # e.g. a rate limit while looking up who wrote it
+      self.state.unsee(key)
+      raise
+    thread = next((t for t in self.state.threads.values() if t["channel"] == sent["channel"]
+                   and any(p["ts"] == sent["ts"] for p in t.get("pending") or [])), None)
+    if thread is None or time.time() - at <= LATE_SECONDS:
+      return
+    # People with different access have a chat each in the same Slack thread.
+    told = max(float(t.get("told_late") or 0) for t in self.state.threads.values()
+               if (t["channel"], t["thread_ts"]) == (thread["channel"], thread["thread_ts"]))
+    if told < at:
+      thread["told_late"] = time.time()
+      await self.notice(thread, core.LATE_TEXT)
+      self.state.log(where=sent["channel"], chat_id=thread["chat_id"], outcome="answered late",
+                     detail="sent while Möbius was offline")
+      self.state.save()
+
   async def set_thread_quiet(self, channel: str, thread_ts: str, quiet: bool) -> None:
     self.state.set_thread_quiet(channel, thread_ts, quiet)
     if not quiet:
@@ -1647,7 +1781,21 @@ class Bridge:
     task = self.watchers.get(scope)
     if task and not task.done():
       return
-    self.watchers[scope] = asyncio.create_task(self.follow(scope))
+    self.watchers[scope] = asyncio.create_task(self.follow_all(scope))
+
+  async def read_chat(self, chat_id: str) -> dict:
+    """A chat as Möbius has it now, with a pause for a restart dated."""
+    chat = await asyncio.to_thread(self.api.read_chat, chat_id)
+    if not core.date_restart(chat, self.restarts.setdefault(chat_id, time.time())):
+      self.restarts.pop(chat_id, None)
+    return chat
+
+  async def follow_all(self, scope: str) -> None:
+    """Follow the thread until nothing is owed: a message taken while the last
+    notice was being posted found this task still running."""
+    await self.follow(scope)
+    while self.state.threads.get(scope, {}).get("watching"):
+      await self.follow(scope)
 
   async def follow(self, scope: str) -> None:
     """Post the chat's answers into the thread until it is idle and answered."""
@@ -1662,14 +1810,17 @@ class Bridge:
     last_busy = time.time()
     failures = 0
     running = False
-    while time.time() - started < GIVE_UP_SECONDS:
+    running_since = 0.0
+    while time.time() < max(started, float(thread.get("queue_due") or 0)) + GIVE_UP_SECONDS:
       # Read more often while the agent is writing, so the thread streams.
-      await asyncio.sleep(min(POLL_SECONDS, STREAM_POLL_SECONDS) if running else POLL_SECONDS)
+      await asyncio.sleep(min(POLL_SECONDS, STREAM_POLL_SECONDS) if running
+                          else QUEUED_POLL_SECONDS if time.time() < float(thread.get("queue_due") or 0)
+                          else POLL_SECONDS)
       if not thread.get("directed_reply") and self.state.thread_is_quiet(thread["channel"], thread["thread_ts"]):
         await self.finish(scope, "")
         return
       try:
-        chat = await asyncio.to_thread(self.api.read_chat, chat_id)
+        chat = await self.read_chat(chat_id)
         running = bool(chat.get("running"))
         failures = 0
       except Exception as exc:  # noqa: BLE001 - transient unless it persists
@@ -1696,15 +1847,29 @@ class Bridge:
       except Exception as exc:  # noqa: BLE001 - a best-effort notice must not cost the reply
         self.state.log(where=thread["channel"], chat_id=chat_id, outcome="approval notice failed",
                        detail=type(exc).__name__)
-      if hold or not idle:
+      running_since = (running_since or time.time()) if running else 0.0
+      posted = set(thread.get("posted") or [])
+      reply = core.finished_reply(chat, int(thread.get("since") or 0), posted)
+      if reason := core.waiting_for(chat):
+        if reply and not self.state.thread_is_quiet(thread["channel"], thread["thread_ts"]):
+          await self.keep_written(thread, reply)
+        await self.tell_waiting(thread, reason)
+      elif running_since and time.time() - running_since > RESUMED_SECONDS:
+        await self.end_waiting(thread, continued=True)
+      # The turn stopped, though Möbius will still answer what is queued behind it.
+      queued = core.queued_text(chat) if reply else ""
+      if hold or not (idle or queued):
+        await self.tell_queued(thread, chat)
         # In a quiet thread, even a directed @mention gets only a final
         # answer: streaming could expose an older turn the mention queued behind.
         if running and not self.state.thread_is_quiet(thread["channel"], thread["thread_ts"]):
           await self.stream(thread, chat)
         continue
-      posted = set(thread.get("posted") or [])
-      reply = core.finished_reply(chat, int(thread.get("since") or 0), posted)
       if reply is None:
+        if chat.get("pending_messages") and "queue_due" in thread:  # said to be queued, but Möbius holds it
+          await self.finish(scope, "")
+          await self.tell_stopped(thread, chat)
+          return
         if time.time() - last_busy > NO_ANSWER_SECONDS:
           await self.finish(scope, "Möbius finished without a written answer."
                             + self.link_suffix(chat_id))
@@ -1715,31 +1880,127 @@ class Bridge:
       text, asked = await self.apply_ask_blocks(thread, text)
       text, suggested = self.apply_suggest_blocks(scope, thread, text)
       cards = [(core.APPROVAL, item) for item in asked] + [(core.SUGGESTION, item) for item in suggested]
+      files = reply.files
+      if thread.get("kept") == reply.message_id and core.last_pause(chat):  # posted when it paused
+        text, files = "", ()
       if waiting_for_approval:
         text += ("\n\n_Waiting for the Möbius owner to approve this in Möbius._"
                  + self.approval_link_suffix(chat_id))
       if reply.asks_owner or chat.get("pending_question_id"):
         text += ("\n\n_Waiting for the Möbius owner to answer a question in Möbius._"
                  + self.link_suffix(chat_id))
-      if not text and not cards and not reply.files and reply.failed:
+      stopped = core.stopped_text(chat)
+      if not text and not cards and not files and reply.failed and not stopped:
         text = "Möbius couldn't finish this request." + self.link_suffix(chat_id)
       thread["posted"] = (list(posted) + [reply.message_id])[-50:]
+      if queued:  # what it had written stays; the queued messages' answer is a new message
+        thread.update(queue_due=core.queue_due(chat), notice_due=0)
+        await self.end_waiting(thread, continued=False)
+        await self.deliver(thread, text, files, cards)
+        await self.tell_queued(thread, chat)
+        continue
       if reply.asks_owner or owner_pending:
         thread["owner_wait"] = True  # this answer's time is the owner's, not the bot's
         live = thread.pop("stream", None) or {}
         await self.post(thread["channel"], thread["thread_ts"], text.strip(),
                         replace_ts=live.get("ts", ""))
-        if reply.files:
-          await self.post_files(thread, reply.files)
+        if files:
+          await self.post_files(thread, files)
         await self.post_cards(thread, cards)
         thread["since"] = int(time.time() * 1000) - 1000
         self.state.save()
         continue  # the owner's answer starts another turn; keep following it
-      await self.finish(scope, text, reply.files, cards,
+      await self.finish(scope, text, files, cards,
                         answered_by=((chat.get("effective_agent_settings") or {}).get("model") or "")
-                        if (text or cards or reply.files) and not reply.failed else None)
+                        if (text or cards or files) and not reply.failed else None)
+      if stopped:
+        await self.tell_stopped(thread, chat)
       return
     await self.finish(scope, "Stopped waiting for Möbius to answer." + self.link_suffix(chat_id))
+
+  async def notice(self, thread: dict, text: str, ts: str = "") -> str:
+    """Post a short notice from the bridge in the thread, or edit the one at
+    ``ts``. Returns its ts, "" when Slack refused: a notice never costs the
+    answer. Slack's own markup, so times show in each reader's time zone."""
+    message = {"channel": thread["channel"], "text": text,
+               "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]}
+    try:
+      if ts:
+        await self.slack("chat.update", {**message, "ts": ts}, as_json=True)
+        return ts
+      sent = await self.slack("chat.postMessage", {
+        **message, "thread_ts": thread["thread_ts"], "unfurl_links": False}, as_json=True)
+      return sent.get("ts") or ""
+    except Exception as exc:  # noqa: BLE001 - Möbius may be going down for a restart
+      self.state.log(where=thread["channel"], chat_id=thread["chat_id"], outcome="notice failed",
+                     detail=str(exc)[:200])
+      return ""
+
+  async def tell_waiting(self, thread: dict, reason: str) -> None:
+    """Say once why the turn is paused; a new reason edits the same notice.
+    One that couldn't be posted (Möbius going down) is tried again later."""
+    waiting = thread.get("waiting") or {}
+    if waiting.get("reason") == reason and (waiting.get("ts") or time.time() < waiting["retry_at"]):
+      return
+    ts = await self.notice(thread, core.waiting_text(reason), waiting.get("ts", ""))
+    thread["waiting"] = {"reason": reason, "ts": ts or waiting.get("ts", ""),
+                         "since": waiting.get("since") or time.time(),
+                         "retry_at": time.time() + NOTICE_RETRY_SECONDS}
+    self.state.save()
+
+  async def keep_written(self, thread: dict, reply: core.Reply) -> None:
+    """Close what a turn had written when it paused: the turn continues in a
+    new answer, which would otherwise take the place of this one. Its bridge
+    blocks wait for the turn to end."""
+    if thread.get("kept") == reply.message_id:
+      return
+    live = thread.get("stream")
+    try:
+      await self.deliver(thread, core.without_bridge_blocks(reply.text).strip(), reply.files)
+    except Exception:  # noqa: BLE001 - Möbius may be going down for a restart: tried again
+      if live:
+        thread["stream"] = live
+      return
+    thread["kept"] = reply.message_id
+    self.state.save()
+
+  async def tell_stopped(self, thread: dict, chat: dict) -> None:
+    """Say why a turn stopped that nothing will continue."""
+    await self.notice(thread, core.stopped_text(chat))
+    self.state.log(where=thread["channel"], chat_id=thread["chat_id"], outcome="told why it stopped",
+                   detail=core.last_pause(chat).get("kind", ""))
+    self.state.save()
+
+  async def tell_queued(self, thread: dict, chat: dict) -> None:
+    """Say, when that is due (``notice_due``), that a turn stopped with
+    messages queued behind it. Tried again later when Slack refuses, for as
+    long as they are still queued."""
+    if time.time() < float(thread.get("notice_due", float("inf"))):
+      return
+    text = core.queued_text(chat)
+    if text and not await self.notice(thread, text):
+      thread["notice_due"] = time.time() + NOTICE_RETRY_SECONDS
+    else:
+      thread.pop("notice_due")
+      if text:
+        self.state.log(where=thread["channel"], chat_id=thread["chat_id"], outcome="told why it stopped",
+                       detail=f"{core.last_pause(chat).get('kind', '')}, with messages queued")
+    self.state.save()
+
+  async def end_waiting(self, thread: dict, *, continued: bool) -> None:
+    """Close the pause notice: edited when the turn went on, removed when it
+    ended without an answer (what follows says why)."""
+    waiting = thread.pop("waiting", None)
+    if not waiting:
+      return
+    if waiting.get("ts") and continued:
+      await self.notice(thread, core.waited_text(waiting["reason"], time.time() - waiting["since"]), waiting["ts"])
+    elif waiting.get("ts"):
+      try:
+        await self.slack("chat.delete", {"channel": thread["channel"], "ts": waiting["ts"]})
+      except Exception:  # noqa: BLE001 - tidying only
+        pass
+    self.state.save()
 
   def link_suffix(self, chat_id: str) -> str:
     link = self.chat_link(chat_id)
@@ -1758,10 +2019,24 @@ class Bridge:
     thread = self.state.threads[scope]
     if answered_by is not None:
       started = thread.get("watch_started")
-      self.state.tally_reply(None if thread.get("owner_wait") or not started
+      waited = thread.get("owner_wait") or "queue_due" in thread  # on the owner, or for a pause to end
+      self.state.tally_reply(None if waited or not started
                              else time.time() - float(started), answered_by)
     thread.pop("owner_wait", None)
+    await self.end_waiting(thread, continued=answered_by is not None)
     self.note_spend(thread["chat_id"], "requests", scope)
+    await self.deliver(thread, text, files, cards)
+    for item in thread.get("pending") or []:
+      await self.react(False, thread["channel"], item["ts"])
+    thread["pending"] = []
+    thread["watching"] = False
+    for key in ("directed_reply", "queue_due", "notice_due", "kept"):
+      thread.pop(key, None)
+    self.state.save()
+
+  async def deliver(self, thread: dict, text: str, files=(), cards=()) -> None:
+    """Post what a turn ended with. Its text takes the place of the
+    in-progress message, which goes when there is none."""
     live_ts = (thread.pop("stream", None) or {}).get("ts", "")
     if text:
       try:
@@ -1777,12 +2052,6 @@ class Bridge:
       await self.post_files(thread, files)
     if cards:
       await self.post_cards(thread, cards)
-    for item in thread.get("pending") or []:
-      await self.react(False, thread["channel"], item["ts"])
-    thread["pending"] = []
-    thread["watching"] = False
-    thread.pop("directed_reply", None)
-    self.state.save()
 
   def resume(self) -> None:
     for scope, thread in self.state.threads.items():
@@ -2396,7 +2665,7 @@ class Bridge:
     while time.time() - began < SCHEDULE_AGENT_SECONDS:
       await asyncio.sleep(POLL_SECONDS)
       try:
-        chat = await asyncio.to_thread(self.api.read_chat, chat_id)
+        chat = await self.read_chat(chat_id)
       except Exception:  # noqa: BLE001 - transient; the deadline bounds it
         continue
       if not core.chat_is_idle(chat):
@@ -3724,16 +3993,22 @@ class Bridge:
     return {"chat_id": started["chat_id"], "since": since, "started": time.time(),
             "upto": upto, "more": more, "messages": len(taken), "memory": bool(memory)}
 
-  async def channel_history(self, channel: str, start: float, end: float) -> tuple[list, bool]:
-    """A channel's messages between two moments, and whether that is all of
-    them (False when there were more than the pages one run fetches)."""
+  async def channel_history(self, channel: str, start: float, end: float, *,
+                            thread_ts: str = "", pace: float = 0) -> tuple[list, bool]:
+    """A channel's messages (or one thread's) between two moments, and whether
+    that is all of them (False when there were more than the pages one run
+    fetches). ``pace`` waits that long between pages."""
     messages, cursor = [], ""
-    for _ in range(kb.FETCH_PAGES):
+    for page in range(kb.FETCH_PAGES):
+      if page and pace:
+        await asyncio.sleep(pace)
       params = {"channel": channel, "oldest": f"{start:.6f}", "latest": f"{end:.6f}",
                 "inclusive": "false", "limit": 200}
+      if thread_ts:
+        params["ts"] = thread_ts
       if cursor:
         params["cursor"] = cursor
-      got = await self.slack("conversations.history", params)
+      got = await self.slack("conversations.replies" if thread_ts else "conversations.history", params)
       messages += got.get("messages") or []
       cursor = (got.get("response_metadata") or {}).get("next_cursor") or ""
       if not got.get("has_more") or not cursor:
@@ -3946,6 +4221,8 @@ async def socket_loop(bridge: Bridge, deadline: float, connect=None) -> None:
             if app:
               bridge.verified_app = app
             bridge.status = {"state": "connected", "since": int(time.time())}
+            if bridge.verified_app:  # else nothing is answered yet, so the time still counts as offline
+              bridge.connected()
             await asyncio.to_thread(write_status, bridge.api, bridge, **bridge.status)
           elif kind == "disconnect":
             break
@@ -4039,6 +4316,8 @@ async def heartbeat(bridge: Bridge) -> None:
   while True:
     await asyncio.sleep(HEARTBEAT_SECONDS)
     if bridge.status.get("state") == "connected":
+      if bridge.verified_app:
+        bridge.note_online()
       try:
         await bridge.deliver_review_completions()
       except Exception as exc:  # a completion check must not take replies offline
@@ -4286,6 +4565,8 @@ async def run(api: Mobius, state: State, origin: str) -> int:
     watching.cancel()
     releasing.cancel()
     learning.cancel()
+  if bridge.catching_up:  # stop reading; a missed message already begun is among the inflight
+    bridge.catching_up.cancel()
   if bridge.inflight:  # let requests already taken reach Möbius before handing over
     await asyncio.wait(bridge.inflight, timeout=60)
   if stopped:
