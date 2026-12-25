@@ -300,15 +300,15 @@ def test_a_turn_parked_for_memory_answers_slack_once_it_resumes(tmp_path):
     await b.on_event(ev(type="message", channel_type="im", user="UANA", text="status?", ts="7.0", channel="DANA"))
     api.park("chat-1")
     await asyncio.sleep(bridge.NO_ANSWER_SECONDS + 0.2)   # longer than an idle chat may stay silent
-    assert api.posts() == []
+    assert len(api.posts()) == 1   # only the notice saying why it waits (test_paused.py)
     api.answer("chat-1", "All green.", mid="a2")
     await settle(b)
 
   asyncio.run(flow())
-  assert [p["blocks"][0]["text"] for p in api.posts()] == ["All green."]
+  assert [p["blocks"][0]["text"] for p in api.posts()][1:] == ["All green."]
 
 
-def test_a_pause_that_never_resumes_still_reports_failure(tmp_path):
+def test_a_pause_that_never_resumes_says_why(tmp_path):
   api, b = make(tmp_path)
   b.bot_user = BOT
 
@@ -318,7 +318,7 @@ def test_a_pause_that_never_resumes_still_reports_failure(tmp_path):
     await asyncio.wait_for(settle(b), bridge.NO_ANSWER_SECONDS + 2)   # stops waiting, as before 0.5.1
 
   asyncio.run(flow())
-  assert [p["blocks"][0]["text"] for p in api.posts()] == ["Möbius couldn't finish this request. [Open in Möbius](https://m.example/shell/?chat=chat-1)"]
+  assert len(api.posts()) == 1 and "limiting requests" in api.posts()[0]["text"]
   assert not b.state.threads["slack:T1:DANA:7.0"]["watching"]
 
 
@@ -335,7 +335,7 @@ def test_following_a_thread_keeps_its_age_across_a_job_restart(tmp_path, monkeyp
       task.cancel()
 
   asyncio.run(first_run())
-  assert api.posts() == []
+  assert len(api.posts()) == 1             # the notice saying why it waits, not an answer
   again = bridge.Bridge(api, bridge.State(tmp_path / "s.json"), origin="https://m.example")  # the next job run
   again.bot_user = BOT
 
@@ -344,7 +344,7 @@ def test_following_a_thread_keeps_its_age_across_a_job_restart(tmp_path, monkeyp
     await asyncio.wait_for(settle(again), 0.8)   # less than a fresh GIVE_UP_SECONDS
 
   asyncio.run(second_run())
-  assert [p["blocks"][0]["text"] for p in api.posts()][0].startswith("Stopped waiting for Möbius to answer.")
+  assert [p["blocks"][0]["text"] for p in api.posts()][-1].startswith("Stopped waiting for Möbius to answer.")
 
 
 def test_long_answers_split_under_slacks_limit():

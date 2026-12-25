@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass
-from datetime import date, datetime, time as clock, timedelta
+from datetime import date, datetime, time as clock, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -1174,8 +1175,147 @@ def resumes_by_itself(chat: dict) -> bool:
 
 
 def chat_is_idle(chat: dict) -> bool:
-  return (not chat.get("running") and not chat.get("pending_messages")
-          and not resumes_by_itself(chat))
+  """Whether nothing more will be written until someone writes again.
+
+  Möbius keeps a stopped turn's queued follow-ups until the next message, so
+  they mean work to come only while it isn't stopped (``recovery``); counting
+  them then would leave the thread silent for hours."""
+  if chat.get("running") or resumes_by_itself(chat) or restart_under_way(chat):
+    return False
+  return stopped_for_good(chat) or not chat.get("pending_messages")
+
+
+# Paused turns -----------------------------------------------------------------------
+# Möbius pauses a turn when it is short of memory, disk or processes, when the
+# model is busy, or for a restart, and continues it by itself: the thread gets
+# one notice saying why it waits, edited once the turn is going again. A turn
+# stopped by the AI plan's limit is not continued for an app's chat, so the
+# thread is told that and when to write again.
+
+WAITING_FOR = {  # handoff reason -> (why the request waits, the same once it is over)
+  "memory": ("Möbius is low on memory", "Möbius was low on memory"),
+  "storage": ("Möbius is low on disk space", "Möbius was low on disk space"),
+  "processes": ("Möbius is running too many things at once", "Möbius was running too many things at once"),
+  "model_capacity": ("The AI model is busy", "The AI model was busy"),
+  "restart": ("Möbius is restarting", "Möbius restarted"),
+  "usage_limit": ("Möbius's AI plan has reached its usage limit", "Möbius's AI plan had reached its usage limit"),
+  "rate_limit": ("The AI provider is limiting requests", "The AI provider was limiting requests"),
+}
+LIMITS = ("usage_limit", "rate_limit")
+RESTART_SECONDS = 5 * 60  # a restart that takes longer won't continue the turn
+
+
+def stopped_for_good(chat: dict) -> bool:
+  return (chat.get("handoff") or {}).get("kind") == "recovery"
+
+
+def iso_time(value) -> float:
+  """An ISO time from Möbius as epoch seconds, 0 when there is none."""
+  try:
+    when = datetime.fromisoformat(str(value))
+  except ValueError:
+    return 0.0
+  return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def last_pause(chat: dict) -> dict:
+  """The pause the newest answer ends with ({kind, resets_at?, manual?}), or {}."""
+  newest = next((m for m in reversed(chat.get("messages") or []) if m.get("role") == "assistant"), {})
+  last = (newest.get("blocks") or [{}])[-1]
+  if last.get("type") != "error" or not isinstance(last.get("pause"), dict):
+    return {}
+  return last["pause"]
+
+
+def date_restart(chat: dict, seen_at: float) -> bool:
+  """Note when a restart's pause was first seen, since Möbius doesn't date it
+  (the answer's own time is when its turn began, maybe hours before). Returns
+  whether the newest answer ends on such a pause."""
+  pause = last_pause(chat)
+  if pause.get("kind") != "restart":
+    return False
+  pause.setdefault("parked_at", datetime.fromtimestamp(seen_at, timezone.utc).isoformat())
+  return True
+
+
+def restart_under_way(chat: dict, now: float | None = None) -> bool:
+  """Whether the turn was just paused for a restart that hasn't happened yet.
+
+  Möbius confirms that it will continue the turn only once it is back up;
+  until then the chat reads as needing someone to resume it. A pause the
+  restart did leave to a person says so (``manual``)."""
+  pause = last_pause(chat)
+  if not stopped_for_good(chat) or pause.get("kind") != "restart" or pause.get("manual"):
+    return False
+  return (time.time() if now is None else now) - iso_time(pause.get("parked_at")) < RESTART_SECONDS
+
+
+def waiting_for(chat: dict) -> str:
+  """Why this chat's turn is paused, as a WAITING_FOR key, when Möbius will
+  continue it by itself; "" when it isn't paused or for a reason that is not
+  worth a notice."""
+  if chat.get("running"):
+    return ""
+  if restart_under_way(chat):
+    return "restart"
+  reason = (chat.get("handoff") or {}).get("reason") if resumes_by_itself(chat) else ""
+  return reason if reason in WAITING_FOR else ""
+
+
+def waiting_text(reason: str) -> str:
+  return (f"⏳ *{WAITING_FOR[reason][0]}, so this request is waiting.* "
+          "It continues by itself; there's no need to send it again.")
+
+
+def waited_text(reason: str, seconds: float) -> str:
+  minutes = round(seconds / 60)
+  took = "less than a minute" if minutes < 1 else "about a minute" if minutes == 1 else f"about {minutes} minutes"
+  return f"▶️ {WAITING_FOR[reason][1]}, so this request waited {took}. It has continued."
+
+
+def reader_time(at: float) -> str:
+  """A time Slack shows in each reader's own time zone."""
+  utc = datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+  return f"<!date^{int(at)}^{{date_short_pretty}} at {{time}}|{utc}>"
+
+
+def stopped_text(chat: dict, now: float | None = None) -> str:
+  """Why a turn that ended on a pause won't continue, and what to do; "" when
+  it didn't end on one that is known."""
+  pause = last_pause(chat)
+  kind = pause.get("kind")
+  if not stopped_for_good(chat) or kind not in WAITING_FOR:
+    return ""
+  if kind in LIMITS:
+    resets = iso_time(pause.get("resets_at"))
+    if not resets:
+      when = "Please send your message again later." if kind == "usage_limit" else (
+        "Please send your message again in a few minutes.")
+    elif resets > (time.time() if now is None else now):
+      when = f"It resets {reader_time(resets)}. Please send your message again after that."
+    else:
+      when = "It should have reset by now, so please send your message again."
+    return f"⚠️ *{WAITING_FOR[kind][0]}, so this request stopped.* {when}"
+  return f"⚠️ *{WAITING_FOR[kind][1]}, so this request stopped.* Please send your message again."
+
+
+# Messages missed while offline ---------------------------------------------------------
+
+LATE_TEXT = "👋 Möbius was offline when you sent this. It's back and working on it now."
+
+
+def missed_events(messages: list, channel: str, channel_type: str, team: str, since: float,
+                  bot_user: str) -> list[dict]:
+  """Slack history messages newer than ``since`` as the events Slack would have
+  sent, for parse_event to judge like any other."""
+  events = []
+  for m in messages:
+    if ts_value(m.get("ts")) <= since:
+      continue
+    mention = channel_type != "im" and f"<@{bot_user}>" in (m.get("text") or "")
+    events.append({"team_id": team, "event": {
+      **m, "type": "app_mention" if mention else "message", "channel": channel, "channel_type": channel_type}})
+  return events
 
 
 def files_to_upload(files) -> tuple[list, list[str]]:
