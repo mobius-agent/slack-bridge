@@ -45,11 +45,15 @@ for a one-off answer.
 - When Möbius pauses a turn (low on memory or disk, too many things running, a
   busy model, a restart), the thread gets one notice saying why it waits; it is
   edited once the turn is going again. A turn stopped by the AI plan's limit
-  isn't continued, so the thread says that and when the limit resets.
+  isn't continued, so the thread says that and when the limit resets. The same
+  goes for used-up credits, a model that stays busy, and a restart Möbius
+  couldn't continue after.
 - While Möbius is down nothing can be posted. When it is back, the bridge reads
   what was sent meanwhile (up to 12 hours back) in direct messages it already
   has, its channels, and the 40 latest threads of the last two days, and answers
-  it, saying Möbius was offline when that was over two minutes ago. A first-ever
+  it, saying Möbius was offline when that was over two minutes ago. It reads one
+  conversation every two seconds, to stay under Slack's limits, and what is
+  left when a run ends is read by the next one. A first-ever
   direct message sent while it was down isn't found.
 - Links in an answer to a page of this Möbius (such as `/shell/?app=…`, a
   Pages page or a chat) are posted with this Möbius's full web address, so they

@@ -25,6 +25,8 @@ def fast(monkeypatch):
   monkeypatch.setattr(bridge, "STREAM_POLL_SECONDS", 0.01)
   monkeypatch.setattr(bridge, "NO_ANSWER_SECONDS", 0.3)
   monkeypatch.setattr(bridge, "RESUMED_SECONDS", 0.05)
+  monkeypatch.setattr(bridge, "CATCH_UP_PACE_SECONDS", 0)
+  monkeypatch.setattr(bridge, "CATCH_UP_RETRY_SECONDS", 0.02)
 
 
 class Api(StreamingApi):
@@ -34,23 +36,30 @@ class Api(StreamingApi):
     super().__init__()
     self.history = {}      # channel -> messages
     self.replies = {}      # thread root ts -> messages
-    self.history_error = ""
+    self.errors = {}       # channel -> what Slack answers instead, once each
 
   def slack(self, method, params=None, **kw):
     result = super().slack(method, params, **kw)
     if method in ("conversations.history", "conversations.replies"):
-      if self.history_error:
-        raise bridge.SlackError(self.history_error)
-      found = self.history.get(params["channel"]) if method.endswith("history") else self.replies.get(params["ts"])
-      return {"ok": True, "messages": found or []}
+      if self.errors.get(params["channel"]):
+        raise bridge.SlackError(self.errors[params["channel"]].pop(0))
+      found = (self.history.get(params["channel"]) if method.endswith("history") else self.replies.get(params["ts"])) or []
+      # Like Slack: the newest first, 200 a page.
+      found = sorted((m for m in found if m["ts"] > params["oldest"]), key=lambda m: m["ts"], reverse=True)
+      at = int(params.get("cursor") or 0)
+      more = len(found) > at + 200
+      return {"ok": True, "messages": found[at:at + 200], "has_more": more,
+              "response_metadata": {"next_cursor": str(at + 200) if more else ""}}
     return result
 
-  def stop(self, chat_id, kind, *, pending=(), **pause):
-    """End the turn on a pause Möbius leaves to a person."""
+  def stop(self, chat_id, kind, *, pending=(), handoff="recovery", **pause):
+    """End the turn on a pause Möbius leaves to a person: ``recovery`` while
+    it still holds the paused run, ``none`` once it has given it up."""
     self.park(chat_id, kind=kind, resumes=False)
     note = self.chats[chat_id]["messages"][-1]["blocks"][-1]
     note["pause"] = {"kind": kind, **pause}
     self.chats[chat_id]["pending_messages"] = list(pending)
+    self.chats[chat_id]["handoff"] = {"kind": handoff, "reason": None}
 
   def texts(self):
     return [text(p) for p in self.posts()]
@@ -140,16 +149,48 @@ def test_a_restart_keeps_the_thread_waiting_for_its_answer(tmp_path):
   assert api.texts()[1:] == ["Done."]
 
 
-def test_a_restart_that_wont_continue_asks_to_send_it_again(tmp_path):
+@pytest.mark.parametrize("pending", [[], [{"content": "and?"}]])
+def test_a_restart_that_wont_continue_asks_to_send_it_again(tmp_path, pending):
   api, b = make(tmp_path)
 
   async def flow():
     await b.on_event(dm())
-    api.stop("chat-1", "restart", manual=True)
+    api.stop("chat-1", "restart", pending=pending)       # shutting down
+    await asyncio.sleep(0.1)
+    assert len(api.texts()) == 1 and "restarting" in api.texts()[0]
+    api.stop("chat-1", "restart", pending=pending, handoff="none", manual=True)   # back up, given up
     await settle(b)
 
   asyncio.run(flow())
-  assert len(api.texts()) == 1 and "send your message again" in api.texts()[0]
+  assert len(api.texts()) == 2 and "send your message again" in api.texts()[1]
+  assert any(m == "chat.delete" for m, _ in api.calls)   # the notice that promised it would continue
+
+
+def test_an_unplanned_restart_says_so(tmp_path):
+  api, b = make(tmp_path)
+
+  async def flow():
+    await b.on_event(dm())
+    api.stop("chat-1", "restart", handoff="none", manual=True)
+    await settle(b)
+
+  asyncio.run(flow())
+  assert len(api.texts()) == 1 and "Möbius restarted" in api.texts()[0]
+
+
+@pytest.mark.parametrize("kind, words", [
+  ("credits", "credits are used up"), ("model_capacity_exhausted", "stayed too busy"),
+  ("usage_limit", "usage limit")])
+def test_a_pause_already_given_up_still_says_why(tmp_path, kind, words):
+  api, b = make(tmp_path)
+
+  async def flow():
+    await b.on_event(dm())
+    api.stop("chat-1", kind, handoff="none", pending=[{"content": "and?"}])
+    await settle(b)
+
+  asyncio.run(flow())
+  assert len(api.texts()) == 1 and words in api.texts()[0]
 
 
 def test_a_restart_that_never_resolves_stops_the_wait(tmp_path, monkeypatch):
@@ -165,82 +206,170 @@ def test_a_restart_that_never_resolves_stops_the_wait(tmp_path, monkeypatch):
   assert "restarting" in api.texts()[0] and "send your message again" in api.texts()[-1]
 
 
-def test_a_reconnect_during_a_catch_up_reads_again(tmp_path):
-  api, b = make(tmp_path)
+def offline(b, seconds=900):
+  b.state.data["online_at"] = time.time() - seconds
 
-  async def flow():
-    b.connected()
-    b.connected()
-    await b.catching_up
-    assert b.caught_up
-    b.connected()
-    await asyncio.sleep(0)
-    b.state.data["online_at"] = time.time() - 900
-    task = asyncio.create_task(b.catch_up())
-    await asyncio.sleep(0)
-    b.connections += 1
-    b.caught_up = False
-    await task
-    assert not b.caught_up
-    b.note_online()
-    await b.catching_up
-    assert b.caught_up
 
-  asyncio.run(flow())
+def ago(seconds):
+  return f"{time.time() - seconds:.6f}"
+
+
+def said(words, ts, **more):
+  return {"user": "UANA", "text": words, "ts": ts, **more}
+
+
+async def caught_up(b):
+  b.connected()
+  if b.catching_up:
+    await asyncio.wait_for(b.catching_up, 3)
+
+
+def stop_watching(b):
+  for task in b.watchers.values():
+    task.cancel()
+
+
+def sent(api):
+  """What reached Möbius: each new chat's first message and each follow-up."""
+  return [body["content"].split("\n")[0] for _, path, body in api.mobius
+          if path.endswith(("/app-chats/start", "/messages"))]
 
 
 def test_messages_sent_while_offline_are_answered_once(tmp_path):
   api, b = make(tmp_path)
-  now = time.time()
-  old, late, mention, reply, chatter = (f"{now - ago:.6f}" for ago in (9000, 600, 500, 400, 300))
+  old, late, mention, reply, again, chatter = (ago(s) for s in (9000, 600, 500, 400, 390, 300))
   b.state.data["channel_list"] = [{"id": "CDEV", "name": "dev"}]
 
   async def flow():
     await b.on_event(dm("before", ts=old))
     api.answer("chat-1", "Hi.")
     await settle(b)
-    b.state.data["online_at"] = now - 900
+    offline(b)
     before = len(api.posts())
     api.history = {
-      "DANA": [{"user": "UANA", "text": "anyone?", "ts": late}, {"user": "UANA", "text": "before", "ts": old}],
-      "CDEV": [{"user": "UANA", "text": f"<@{BOT}> look", "ts": mention},
-               {"user": "UANA", "text": "just talking", "ts": chatter},
-               {"bot_id": "B1", "text": f"<@{BOT}> ci", "ts": chatter + "1"}]}
-    api.replies = {old: [{"user": "UANA", "text": "more", "ts": reply, "thread_ts": old}]}
-    b.connected()
-    await b.catching_up
-    assert api.texts()[before:] == [core.LATE_TEXT] * 3
-    assert {p["thread_ts"] for p in api.posts()[before:]} == {late, mention, old}
-    assert b.caught_up and b.state.data["online_at"] >= now
-    b.state.data["online_at"] = now - 900   # reading the same messages again starts nothing
-    b.connected()
-    await b.catching_up
-    assert len(api.posts()) == before + 3
-    for task in b.watchers.values():
-      task.cancel()
+      "DANA": [said("anyone?", late), said("before", old)],
+      "CDEV": [said(f"<@{BOT}> look", mention), said("just talking", chatter),
+               {"bot_id": "B1", "text": f"<@{BOT}> ci", "ts": ago(200)}]}
+    api.replies = {old: [said("before", old), said("more", reply, thread_ts=old),
+                         said("still there?", again, thread_ts=old)]}
+    await caught_up(b)
+    # one notice a thread, however many messages it got
+    assert sorted(p["thread_ts"] for p in api.posts()[before:]) == sorted([late, mention, old])
+    assert set(api.texts()[before:]) == {core.LATE_TEXT}
+    assert sorted(sent(api)) == sorted(["before", "anyone?", "look", "more", "still there?"])
+    assert b.state.data["missed"] == {}
+    offline(b)   # reading the same messages again starts nothing
+    await caught_up(b)
+    assert len(api.posts()) == before + 3 and len(sent(api)) == 5
+    stop_watching(b)
 
   asyncio.run(flow())
 
 
-def test_catching_up_is_tried_again_and_never_runs_on_the_first_start(tmp_path):
+def test_nothing_is_read_on_the_first_start(tmp_path):
   api, b = make(tmp_path)
+  b.state.data["channel_list"] = [{"id": "CDEV", "name": "dev"}]
 
   async def flow():
-    b.connected()
-    await b.catching_up
-    assert b.caught_up and not any(m.startswith("conversations.") for m, _ in api.calls)
-    b.state.data["channel_list"] = [{"id": "CDEV", "name": "dev"}]
-    b.state.data["online_at"] = at = time.time() - 900
-    api.history_error = "ratelimited"
-    b.connected()
-    await b.catching_up
-    assert not b.caught_up and b.state.data["online_at"] == at
-    api.history_error = ""
-    b.note_online()   # the next minute
-    await b.catching_up
-    assert b.caught_up and b.state.data["online_at"] > at
+    await caught_up(b)
+    assert b.state.data["online_at"] and not any(m.startswith("conversations.") for m, _ in api.calls)
 
   asyncio.run(flow())
+
+
+def test_one_unreadable_channel_neither_stops_nor_loses_the_others(tmp_path):
+  api, b = make(tmp_path)
+  b.state.data["channel_list"] = [{"id": c, "name": c} for c in ("CBUSY", "CDOWN", "CGONE", "CDEV")]
+  api.errors = {"CBUSY": ["ratelimited"], "CDOWN": ["conversations.history HTTP 503: b'x'"] * 2,
+                "CGONE": ["conversations.history: not_in_channel"] * 9}
+  api.history = {c: [said(f"<@{BOT}> {c}", ago(500 - i))] for i, c in enumerate(("CBUSY", "CDOWN", "CDEV"))}
+
+  async def flow():
+    offline(b)
+    await caught_up(b)
+    assert sent(api) == ["CDEV", "CBUSY", "CDOWN"]
+    assert len(api.errors["CGONE"]) == 8   # asked once
+    assert b.state.data["missed"] == {}
+    stop_watching(b)
+
+  asyncio.run(flow())
+
+
+def test_a_mention_under_a_busy_channels_first_page_is_found(tmp_path):
+  api, b = make(tmp_path)
+  b.state.data["channel_list"] = [{"id": "CDEV", "name": "dev"}]
+  api.history = {"CDEV": [said(f"<@{BOT}> look", ago(800))] + [said("talk", ago(700 - i)) for i in range(450)]}
+
+  async def flow():
+    offline(b)
+    await caught_up(b)
+    assert sent(api) == ["look"]
+    stop_watching(b)
+
+  asyncio.run(flow())
+
+
+def test_what_wasnt_read_yet_is_read_by_the_next_run(tmp_path):
+  api, b = make(tmp_path)
+  b.state.data["channel_list"] = [{"id": "CDEV", "name": "dev"}]
+  api.errors = {"CDEV": ["ratelimited"]}
+  api.history = {"CDEV": [said(f"<@{BOT}> look", ago(500))]}
+
+  async def first():
+    offline(b)
+    b.connected()
+    await asyncio.sleep(0.01)
+    b.catching_up.cancel()
+
+  asyncio.run(first())
+  assert sent(api) == []
+  again = bridge.Bridge(api, bridge.State(tmp_path / "s.json"), origin="https://m.example")
+  again.bot_user, again.team_id = BOT, "T1"
+
+  async def second():
+    await caught_up(again)   # online a moment ago, yet the older gap is still owed
+    assert sent(api) == ["look"] and again.state.data["missed"] == {}
+    stop_watching(again)
+
+  asyncio.run(second())
+
+
+def test_a_run_ending_mid_catch_up_finishes_the_message_it_began(tmp_path):
+  api, b = make(tmp_path)
+  b.state.data["channel_list"] = [{"id": "CDEV", "name": "dev"}]
+  api.history = {"CDEV": [said(f"<@{BOT}> look", ago(500)), said(f"<@{BOT}> next", ago(400))]}
+  begun, go = asyncio.Event(), asyncio.Event()
+  start = b.start_chat
+
+  async def slow(*args, **kw):
+    begun.set()
+    await go.wait()
+    return await start(*args, **kw)
+  b.start_chat = slow
+
+  async def flow():
+    offline(b)
+    b.connected()
+    await asyncio.wait_for(begun.wait(), 3)
+    b.catching_up.cancel()          # as run() does, before waiting for the inflight
+    await asyncio.sleep(0)
+    go.set()
+    await asyncio.wait(b.inflight, timeout=3)
+    assert sent(api) == ["look"]
+    assert any(t["channel"] == "CDEV" and t["watching"] for t in b.state.threads.values())
+    assert b.state.data["missed"]   # the rest of the channel is the next run's
+    stop_watching(b)
+
+  asyncio.run(flow())
+
+
+def test_gaps_that_touch_are_read_as_one_and_others_apart():
+  queue = {}
+  core.add_missed_reads(queue, [("C", "channel", "")], 100, 200)
+  core.add_missed_reads(queue, [("C", "channel", "")], 150, 300)
+  assert [(q["since"], q["until"]) for q in queue.values()] == [(100, 300)]
+  core.add_missed_reads(queue, [("C", "channel", "")], 900, 950)
+  assert sorted((q["since"], q["until"]) for q in queue.values()) == [(100, 300), (900, 950)]
 
 
 def test_a_notice_that_couldnt_be_posted_is_tried_again(tmp_path, monkeypatch):
