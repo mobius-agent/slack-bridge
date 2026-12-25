@@ -51,10 +51,12 @@ for a one-off answer.
   answered by Möbius itself (at a limit, once it resets), so the thread says
   that and is followed until then; what the stopped turn had written stays.
   Only after a restart may Möbius hold them: if they haven't started within
-  five minutes, the thread asks to send again.
+  five minutes, the thread asks to send again. After a model that stayed too
+  busy they are answered at once, without a word that the first one stopped.
 - While Möbius is down nothing can be posted. When it is back, the bridge reads
   what was sent meanwhile (up to 12 hours back) in direct messages it already
-  has, its channels, and the 40 latest threads of the last two days, and answers
+  has, its channels, and the 40 latest threads of the last two days (scheduled
+  posts and other posts that invite replies count too), and answers
   it, saying Möbius was offline when that was over two minutes ago. It reads one
   conversation every two seconds, to stay under Slack's limits, and what is
   left when a run ends is read by the next one. Two things sent while it was

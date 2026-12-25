@@ -4,6 +4,7 @@ was offline are answered once it is back.
 Run: python3 -m pytest -q tests  (from the app folder)
 """
 import asyncio
+import json
 import sys
 import time
 from pathlib import Path
@@ -45,7 +46,7 @@ class Api(StreamingApi):
         raise bridge.SlackError(self.errors[params["channel"]].pop(0))
       found = (self.history.get(params["channel"]) if method.endswith("history") else self.replies.get(params["ts"])) or []
       # Like Slack: the newest first, 200 a page.
-      found = sorted((m for m in found if m["ts"] > params["oldest"]), key=lambda m: m["ts"], reverse=True)
+      found = sorted((m for m in found if m["ts"] > params.get("oldest", "")), key=lambda m: m["ts"], reverse=True)
       at = int(params.get("cursor") or 0)
       more = len(found) > at + 200
       return {"ok": True, "messages": found[at:at + 200], "has_more": more,
@@ -240,6 +241,76 @@ def test_what_a_stopped_turn_had_written_stays_above_the_queued_answer(tmp_path,
   assert "this request stopped" in api.texts()[1] and api.texts()[2] == "Both done."
 
 
+async def write_then_pause(api, b, monkeypatch, pause):
+  """Stream an answer, then end it on ``pause`` as Möbius does: the same message."""
+  monkeypatch.setattr(bridge, "STREAM_EVERY_SECONDS", 0)
+  written = [{"type": "text", "content": "Findings 1-9."}]
+  api.write("chat-1", *written, mid="p1")
+  await asyncio.sleep(0.1)
+  assert core.STILL_WORKING in api.texts()[0]
+  api.chats["chat-1"]["messages"].pop()
+  pause()
+  api.chats["chat-1"]["messages"][-1]["blocks"][:0] = written
+  await asyncio.sleep(0.1)
+  assert api.edits() == ["Findings 1-9."]
+
+
+def test_what_a_paused_turn_had_written_stays_when_it_continues(tmp_path, monkeypatch):
+  api, b = make(tmp_path)
+
+  async def flow():
+    await b.on_event(dm())
+    await write_then_pause(api, b, monkeypatch, lambda: api.park("chat-1"))
+    api.chats["chat-1"]["running"] = True   # before the continued turn has written anything
+    await asyncio.sleep(0.03)
+    api.write("chat-1", {"type": "text", "content": "Finding"}, mid="a2")
+    await asyncio.sleep(0.03)
+    api.chats["chat-1"]["messages"].pop()
+    api.answer("chat-1", "Finding 10.", mid="a2")
+    await settle(b)
+
+  asyncio.run(flow())
+  assert "low on memory" in api.texts()[1]
+  assert api.texts()[2:] == [f"Finding\n\n{core.STILL_WORKING}"] and api.edits()[-1] == "Finding 10."
+  assert "kept" not in b.state.threads["slack:T1:DANA:7.0"]
+
+
+def test_what_a_paused_turn_had_written_is_not_repeated_when_it_stops_after_all(tmp_path, monkeypatch):
+  api, b = make(tmp_path)
+
+  async def flow():
+    await b.on_event(dm())
+    await write_then_pause(api, b, monkeypatch, lambda: api.stop("chat-1", "restart"))
+    api.chats["chat-1"]["messages"][-1]["blocks"][-1]["pause"]["manual"] = True
+    await settle(b)
+
+  asyncio.run(flow())
+  assert len(api.texts()) == 3 and "restarting" in api.texts()[1]
+  assert "send your message again" in api.texts()[2]
+  assert api.edits() == ["Findings 1-9."]
+
+
+def test_a_message_sent_while_the_last_notice_is_posted_is_followed(tmp_path):
+  api, b = make(tmp_path)
+  notice = b.notice
+
+  async def slow(thread, words, ts=""):
+    if not thread["watching"]:   # the watch is over, its last notice on the way
+      b.notice = notice
+      await b.on_event(dm("again?", ts="7.1", thread_ts="7.0"))
+      api.answer("chat-1", "Here it is.", mid="a2")
+    return await notice(thread, words, ts)
+  b.notice = slow
+
+  async def flow():
+    await b.on_event(dm())
+    api.stop("chat-1", "usage_limit")
+    await settle(b)
+
+  asyncio.run(flow())
+  assert "usage limit" in api.texts()[0] and api.texts()[1:] == ["Here it is."]
+
+
 def test_a_refused_notice_about_the_queue_is_tried_again(tmp_path, monkeypatch):
   monkeypatch.setattr(bridge, "NOTICE_RETRY_SECONDS", 0.05)
   api, b = make(tmp_path)
@@ -309,7 +380,6 @@ def test_a_restart_keeps_the_thread_waiting_for_its_answer(tmp_path):
 
 @pytest.mark.parametrize("pending", [[], [{"content": "and?"}]])
 def test_a_restart_that_wont_continue_asks_to_send_it_again(tmp_path, monkeypatch, pending):
-  monkeypatch.setattr(core, "RESTART_SECONDS", 0.5)   # how long a queue gets to start by itself
   api, b = make(tmp_path)
 
   async def flow():
@@ -318,6 +388,8 @@ def test_a_restart_that_wont_continue_asks_to_send_it_again(tmp_path, monkeypatc
     await asyncio.sleep(0.1)
     assert len(api.texts()) == 1 and "restarting" in api.texts()[0]
     api.stop("chat-1", "restart", pending=pending, handoff="none", manual=True)   # back up, given up
+    await asyncio.sleep(0.1)
+    monkeypatch.setattr(core, "RESTART_SECONDS", 0)   # the time a queue gets to start by itself is over
     await settle(b)
 
   asyncio.run(flow())
@@ -463,6 +535,52 @@ def test_a_long_catch_up_never_answers_a_message_twice(tmp_path, monkeypatch):
     stop_watching(b)
 
   asyncio.run(flow())
+
+
+def test_a_reply_to_a_scheduled_direct_message_is_found(tmp_path):
+  api, b = make(tmp_path)
+  post, old = ago(3600), ago(3 * 86400)
+  b.state.invite_replies("T1", "DANA", post)
+  b.state.data["offered"][f"slack:T1:DANA:{old}"] = float(old)
+  api.replies = {post: [{"bot_id": "B1", "text": "Good morning", "ts": post}, said("thanks, and?", ago(500), thread_ts=post)]}
+
+  async def flow():
+    offline(b)
+    await caught_up(b)
+    assert sent(api) == ["thanks, and?"]
+    assert [p["ts"] for m, p in api.calls if m == "conversations.replies" and "oldest" in p] == [post]
+    stop_watching(b)
+
+  asyncio.run(flow())
+
+
+@pytest.mark.parametrize("hello, answered", [
+  ({"type": "hello"}, []), ({"type": "hello", "connection_info": {"app_id": "ABRIDGE"}}, ["look"])])
+def test_missed_messages_wait_until_the_slack_app_is_confirmed(tmp_path, monkeypatch, hello, answered):
+  from websockets.asyncio.server import serve
+  monkeypatch.setattr(bridge, "HEARTBEAT_SECONDS", 0.05)
+  api, b = make(tmp_path)
+  b.bot_app = "ABRIDGE"
+  b.state.data["channel_list"] = [{"id": "CDEV", "name": "dev"}]
+  api.history = {"CDEV": [said(f"<@{BOT}> look", ago(500))]}
+  offline(b)
+  before = b.state.data["online_at"]
+
+  async def slack_side(ws):
+    await ws.send(json.dumps(hello))
+    await asyncio.sleep(1)
+
+  async def flow():
+    beat = asyncio.create_task(bridge.heartbeat(b))
+    async with serve(slack_side, "127.0.0.1", 0) as server:
+      api.ws_url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/"
+      await bridge.socket_loop(b, time.time() + 0.4)
+    beat.cancel()
+    stop_watching(b)
+
+  asyncio.run(flow())
+  assert sent(api) == answered
+  assert (b.state.data["online_at"] > before) == bool(answered)   # else that time still counts as offline
 
 
 def test_nothing_is_read_on_the_first_start(tmp_path):

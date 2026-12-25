@@ -1076,7 +1076,7 @@ class Bridge:
     live = thread.get("stream") or {}
     if live.get("off"):
       return
-    text = core.live_text(chat, int(thread.get("since") or 0), set(thread.get("posted") or []))
+    text = core.live_text(chat, int(thread.get("since") or 0), {*(thread.get("posted") or []), thread.get("kept")})
     shown = core.absolute_links(core.stream_preview(text), self.origin)
     if not shown or shown == live.get("text"):
       return
@@ -1441,11 +1441,16 @@ class Bridge:
 
   def conversations(self, now: float) -> list[tuple]:
     """Where someone may have written to the bot, as (channel, kind, thread_ts):
-    its direct messages, its latest threads, and its channels."""
+    its direct messages, its latest threads (its own posts that invite
+    replies too), and its channels."""
     threads = list(self.state.threads.values())
-    recent = sorted((t for t in threads if now - float(t.get("watch_started") or 0) < CATCH_UP_THREAD_SECONDS),
-                    key=lambda t: -float(t["watch_started"]))
-    roots = dict.fromkeys((t["channel"], "im" if t.get("dm") else "channel", t["thread_ts"]) for t in recent)
+    latest = [(float(t.get("watch_started") or 0), (t["channel"], "im" if t.get("dm") else "channel", t["thread_ts"]))
+              for t in threads]
+    for scope, at in self.state.data["offered"].items():
+      _, team, channel, thread_ts = scope.split(":")
+      if team == self.team_id:
+        latest.append((float(at), (channel, "im" if channel.startswith("D") else "channel", thread_ts)))
+    roots = dict.fromkeys(place for at, place in sorted(latest, reverse=True) if now - at < CATCH_UP_THREAD_SECONDS)
     return [*dict.fromkeys((t["channel"], "im", "") for t in threads if t.get("dm")),
             *list(roots)[:CATCH_UP_THREADS],
             *((c["id"], "channel", "") for c in self.state.data.get("channel_list") or [])]
@@ -1776,7 +1781,7 @@ class Bridge:
     task = self.watchers.get(scope)
     if task and not task.done():
       return
-    self.watchers[scope] = asyncio.create_task(self.follow(scope))
+    self.watchers[scope] = asyncio.create_task(self.follow_all(scope))
 
   async def read_chat(self, chat_id: str) -> dict:
     """A chat as Möbius has it now, with a pause for a restart dated."""
@@ -1784,6 +1789,13 @@ class Bridge:
     if not core.date_restart(chat, self.restarts.setdefault(chat_id, time.time())):
       self.restarts.pop(chat_id, None)
     return chat
+
+  async def follow_all(self, scope: str) -> None:
+    """Follow the thread until nothing is owed: a message taken while the last
+    notice was being posted found this task still running."""
+    await self.follow(scope)
+    while self.state.threads.get(scope, {}).get("watching"):
+      await self.follow(scope)
 
   async def follow(self, scope: str) -> None:
     """Post the chat's answers into the thread until it is idle and answered."""
@@ -1836,12 +1848,14 @@ class Bridge:
         self.state.log(where=thread["channel"], chat_id=chat_id, outcome="approval notice failed",
                        detail=type(exc).__name__)
       running_since = (running_since or time.time()) if running else 0.0
+      posted = set(thread.get("posted") or [])
+      reply = core.finished_reply(chat, int(thread.get("since") or 0), posted)
       if reason := core.waiting_for(chat):
+        if reply and not self.state.thread_is_quiet(thread["channel"], thread["thread_ts"]):
+          await self.keep_written(thread, reply)
         await self.tell_waiting(thread, reason)
       elif running_since and time.time() - running_since > RESUMED_SECONDS:
         await self.end_waiting(thread, continued=True)
-      posted = set(thread.get("posted") or [])
-      reply = core.finished_reply(chat, int(thread.get("since") or 0), posted)
       # The turn stopped, though Möbius will still answer what is queued behind it.
       queued = core.queued_text(chat) if reply else ""
       if hold or not (idle or queued):
@@ -1866,6 +1880,9 @@ class Bridge:
       text, asked = await self.apply_ask_blocks(thread, text)
       text, suggested = self.apply_suggest_blocks(scope, thread, text)
       cards = [(core.APPROVAL, item) for item in asked] + [(core.SUGGESTION, item) for item in suggested]
+      files = reply.files
+      if thread.get("kept") == reply.message_id and core.last_pause(chat):  # posted when it paused
+        text, files = "", ()
       if waiting_for_approval:
         text += ("\n\n_Waiting for the Möbius owner to approve this in Möbius._"
                  + self.approval_link_suffix(chat_id))
@@ -1873,13 +1890,13 @@ class Bridge:
         text += ("\n\n_Waiting for the Möbius owner to answer a question in Möbius._"
                  + self.link_suffix(chat_id))
       stopped = core.stopped_text(chat)
-      if not text and not cards and not reply.files and reply.failed and not stopped:
+      if not text and not cards and not files and reply.failed and not stopped:
         text = "Möbius couldn't finish this request." + self.link_suffix(chat_id)
       thread["posted"] = (list(posted) + [reply.message_id])[-50:]
       if queued:  # what it had written stays; the queued messages' answer is a new message
         thread.update(queue_due=core.queue_due(chat), notice_due=0)
         await self.end_waiting(thread, continued=False)
-        await self.deliver(thread, text, reply.files, cards)
+        await self.deliver(thread, text, files, cards)
         await self.tell_queued(thread, chat)
         continue
       if reply.asks_owner or owner_pending:
@@ -1887,15 +1904,15 @@ class Bridge:
         live = thread.pop("stream", None) or {}
         await self.post(thread["channel"], thread["thread_ts"], text.strip(),
                         replace_ts=live.get("ts", ""))
-        if reply.files:
-          await self.post_files(thread, reply.files)
+        if files:
+          await self.post_files(thread, files)
         await self.post_cards(thread, cards)
         thread["since"] = int(time.time() * 1000) - 1000
         self.state.save()
         continue  # the owner's answer starts another turn; keep following it
-      await self.finish(scope, text, reply.files, cards,
+      await self.finish(scope, text, files, cards,
                         answered_by=((chat.get("effective_agent_settings") or {}).get("model") or "")
-                        if (text or cards or reply.files) and not reply.failed else None)
+                        if (text or cards or files) and not reply.failed else None)
       if stopped:
         await self.tell_stopped(thread, chat)
       return
@@ -1929,6 +1946,22 @@ class Bridge:
     thread["waiting"] = {"reason": reason, "ts": ts or waiting.get("ts", ""),
                          "since": waiting.get("since") or time.time(),
                          "retry_at": time.time() + NOTICE_RETRY_SECONDS}
+    self.state.save()
+
+  async def keep_written(self, thread: dict, reply: core.Reply) -> None:
+    """Close what a turn had written when it paused: the turn continues in a
+    new answer, which would otherwise take the place of this one. Its bridge
+    blocks wait for the turn to end."""
+    if thread.get("kept") == reply.message_id:
+      return
+    live = thread.get("stream")
+    try:
+      await self.deliver(thread, core.without_bridge_blocks(reply.text).strip(), reply.files)
+    except Exception:  # noqa: BLE001 - Möbius may be going down for a restart: tried again
+      if live:
+        thread["stream"] = live
+      return
+    thread["kept"] = reply.message_id
     self.state.save()
 
   async def tell_stopped(self, thread: dict, chat: dict) -> None:
@@ -1997,7 +2030,7 @@ class Bridge:
       await self.react(False, thread["channel"], item["ts"])
     thread["pending"] = []
     thread["watching"] = False
-    for key in ("directed_reply", "queue_due", "notice_due"):
+    for key in ("directed_reply", "queue_due", "notice_due", "kept"):
       thread.pop(key, None)
     self.state.save()
 
@@ -4188,7 +4221,8 @@ async def socket_loop(bridge: Bridge, deadline: float, connect=None) -> None:
             if app:
               bridge.verified_app = app
             bridge.status = {"state": "connected", "since": int(time.time())}
-            bridge.connected()
+            if bridge.verified_app:  # else nothing is answered yet, so the time still counts as offline
+              bridge.connected()
             await asyncio.to_thread(write_status, bridge.api, bridge, **bridge.status)
           elif kind == "disconnect":
             break
@@ -4282,7 +4316,8 @@ async def heartbeat(bridge: Bridge) -> None:
   while True:
     await asyncio.sleep(HEARTBEAT_SECONDS)
     if bridge.status.get("state") == "connected":
-      bridge.note_online()
+      if bridge.verified_app:
+        bridge.note_online()
       try:
         await bridge.deliver_review_completions()
       except Exception as exc:  # a completion check must not take replies offline
