@@ -266,6 +266,45 @@ def test_messages_sent_while_offline_are_answered_once(tmp_path):
   asyncio.run(flow())
 
 
+def test_people_with_different_access_share_one_offline_notice_in_a_thread(tmp_path):
+  api, b = make(tmp_path)
+  api.users["UBOB"] = {**api.users["UANA"], "id": "UBOB"}
+  api.access = {"allowed": [{"id": "UANA", "name": "Ana", "level": "full"},
+                            {"id": "UBOB", "name": "Bob", "level": "limited"}], "blocked": []}
+  b.state.data["channel_list"] = [{"id": "CDEV", "name": "dev"}]
+  root, reply = ago(600), ago(500)
+  api.history = {"CDEV": [said(f"<@{BOT}> look", root),
+                          {**said(f"<@{BOT}> me too", reply, thread_ts=root), "user": "UBOB"}]}
+
+  async def flow():
+    offline(b)
+    await caught_up(b)
+    assert len(sent(api)) == 2 and len(b.state.threads) == 2   # a chat for each level
+    assert api.texts() == [core.LATE_TEXT]
+    stop_watching(b)
+
+  asyncio.run(flow())
+
+
+def test_a_long_catch_up_never_answers_a_message_twice(tmp_path, monkeypatch):
+  monkeypatch.setattr(bridge, "SEEN_KEEP", 5)
+  api, b = make(tmp_path)
+  b.state.data["channel_list"] = [{"id": "CBUSY", "name": "busy"}, {"id": "CDEV", "name": "dev"}]
+  live = ago(910)   # just before the connection dropped, so catching up reads it again
+  api.history = {"CBUSY": [said("talk", ago(800 - i)) for i in range(20)], "CDEV": [said(f"<@{BOT}> look", live)]}
+
+  async def flow():
+    await b.on_event(ev(type="app_mention", user="UANA", text=f"<@{BOT}> look", ts=live, channel="CDEV"))
+    offline(b)
+    await caught_up(b)
+    assert sent(api) == ["look"]
+    b.state.seen("CDEV:1.0")
+    assert len(b.state.data["seen"]) == 5   # and the list is short again afterwards
+    stop_watching(b)
+
+  asyncio.run(flow())
+
+
 def test_nothing_is_read_on_the_first_start(tmp_path):
   api, b = make(tmp_path)
   b.state.data["channel_list"] = [{"id": "CDEV", "name": "dev"}]

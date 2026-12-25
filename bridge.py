@@ -608,7 +608,10 @@ class State:
   def seen(self, key: str) -> bool:
     if key in self.data["seen"]:
       return True
-    self.data["seen"] = (self.data["seen"] + [key])[-SEEN_KEEP:]
+    seen = self.data["seen"] + [key]
+    # A long catch-up would push out messages already answered that it reads
+    # again (the overlap, a read cut short), so nothing is dropped until it ends.
+    self.data["seen"] = seen if self.data["missed"] else seen[-SEEN_KEEP:]
     return False
 
   def invite_replies(self, team: str, channel: str, thread_ts: str) -> None:
@@ -1498,7 +1501,12 @@ class Bridge:
     await self.on_event(event)
     thread = next((t for t in self.state.threads.values() if t["channel"] == sent["channel"]
                    and any(p["ts"] == sent["ts"] for p in t.get("pending") or [])), None)
-    if thread and time.time() - at > LATE_SECONDS and float(thread.get("told_late") or 0) < at:
+    if thread is None or time.time() - at <= LATE_SECONDS:
+      return
+    # People with different access have a chat each in the same Slack thread.
+    told = max(float(t.get("told_late") or 0) for t in self.state.threads.values()
+               if (t["channel"], t["thread_ts"]) == (thread["channel"], thread["thread_ts"]))
+    if told < at:
       thread["told_late"] = time.time()
       await self.notice(thread, core.LATE_TEXT)
       self.state.log(where=sent["channel"], chat_id=thread["chat_id"], outcome="answered late",
