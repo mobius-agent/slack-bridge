@@ -56,8 +56,10 @@ for a one-off answer.
   has, its channels, and the 40 latest threads of the last two days, and answers
   it, saying Möbius was offline when that was over two minutes ago. It reads one
   conversation every two seconds, to stay under Slack's limits, and what is
-  left when a run ends is read by the next one. A first-ever
-  direct message sent while it was down isn't found.
+  left when a run ends is read by the next one. Two things sent while it was
+  down aren't found: a first-ever direct message, and an @mention in a channel
+  thread the bot isn't in yet (Slack's channel history leaves out thread
+  replies), so tag the bot again there.
 - Links in an answer to a page of this Möbius (such as `/shell/?app=…`, a
   Pages page or a chat) are posted with this Möbius's full web address, so they
   open from Slack; code is left as written. They still need someone signed in
