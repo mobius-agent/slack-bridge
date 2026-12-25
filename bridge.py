@@ -662,8 +662,8 @@ class State:
 
   def tally_reply(self, seconds: float | None, model: str) -> None:
     """Count one answered request: how long the answer took (None when it
-    waited on the owner, which says nothing about the bot's speed) and the
-    model that wrote it."""
+    waited on the owner or for a pause to end, which says nothing about the
+    bot's speed) and the model that wrote it."""
     bucket = self.usage_day(time.time())
     if seconds is not None:
       seconds = max(0, round(seconds))
@@ -1840,17 +1840,22 @@ class Bridge:
         await self.tell_waiting(thread, reason)
       elif running_since and time.time() - running_since > RESUMED_SECONDS:
         await self.end_waiting(thread, continued=True)
-      if hold or not idle:
-        if not hold:
-          await self.tell_queued(thread, chat)
+      posted = set(thread.get("posted") or [])
+      reply = core.finished_reply(chat, int(thread.get("since") or 0), posted)
+      # The turn stopped, though Möbius will still answer what is queued behind it.
+      queued = core.queued_text(chat) if reply else ""
+      if hold or not (idle or queued):
+        await self.tell_queued(thread, chat)
         # In a quiet thread, even a directed @mention gets only a final
         # answer: streaming could expose an older turn the mention queued behind.
         if running and not self.state.thread_is_quiet(thread["channel"], thread["thread_ts"]):
           await self.stream(thread, chat)
         continue
-      posted = set(thread.get("posted") or [])
-      reply = core.finished_reply(chat, int(thread.get("since") or 0), posted)
       if reply is None:
+        if chat.get("pending_messages") and "queue_due" in thread:  # said to be queued, but Möbius holds it
+          await self.finish(scope, "")
+          await self.tell_stopped(thread, chat)
+          return
         if time.time() - last_busy > NO_ANSWER_SECONDS:
           await self.finish(scope, "Möbius finished without a written answer."
                             + self.link_suffix(chat_id))
@@ -1871,6 +1876,12 @@ class Bridge:
       if not text and not cards and not reply.files and reply.failed and not stopped:
         text = "Möbius couldn't finish this request." + self.link_suffix(chat_id)
       thread["posted"] = (list(posted) + [reply.message_id])[-50:]
+      if queued:  # what it had written stays; the queued messages' answer is a new message
+        thread.update(queue_due=core.queue_due(chat), notice_due=0)
+        await self.end_waiting(thread, continued=False)
+        await self.deliver(thread, text, reply.files, cards)
+        await self.tell_queued(thread, chat)
+        continue
       if reply.asks_owner or owner_pending:
         thread["owner_wait"] = True  # this answer's time is the owner's, not the bot's
         live = thread.pop("stream", None) or {}
@@ -1886,10 +1897,7 @@ class Bridge:
                         answered_by=((chat.get("effective_agent_settings") or {}).get("model") or "")
                         if (text or cards or reply.files) and not reply.failed else None)
       if stopped:
-        await self.notice(thread, stopped)
-        self.state.log(where=thread["channel"], chat_id=chat_id, outcome="told why it stopped",
-                       detail=core.last_pause(chat).get("kind", ""))
-        self.state.save()
+        await self.tell_stopped(thread, chat)
       return
     await self.finish(scope, "Stopped waiting for Möbius to answer." + self.link_suffix(chat_id))
 
@@ -1923,20 +1931,27 @@ class Bridge:
                          "retry_at": time.time() + NOTICE_RETRY_SECONDS}
     self.state.save()
 
-  async def tell_queued(self, thread: dict, chat: dict) -> None:
-    """Say once that a turn stopped while Möbius will still answer what was
-    queued behind it, and keep following until it has, however late that is."""
-    text = core.queued_text(chat)
-    posted = list(thread.get("posted") or [])
-    stopped = core.finished_reply(chat, int(thread.get("since") or 0), set(posted)) if text else None
-    if stopped is None:
-      return
-    thread["posted"] = (posted + [stopped.message_id])[-50:]
-    thread["queue_due"] = core.queue_due(chat)
-    await self.end_waiting(thread, continued=False)
-    await self.notice(thread, text)
+  async def tell_stopped(self, thread: dict, chat: dict) -> None:
+    """Say why a turn stopped that nothing will continue."""
+    await self.notice(thread, core.stopped_text(chat))
     self.state.log(where=thread["channel"], chat_id=thread["chat_id"], outcome="told why it stopped",
-                   detail=f"{core.last_pause(chat).get('kind', '')}, with messages queued")
+                   detail=core.last_pause(chat).get("kind", ""))
+    self.state.save()
+
+  async def tell_queued(self, thread: dict, chat: dict) -> None:
+    """Say, when that is due (``notice_due``), that a turn stopped with
+    messages queued behind it. Tried again later when Slack refuses, for as
+    long as they are still queued."""
+    if time.time() < float(thread.get("notice_due", float("inf"))):
+      return
+    text = core.queued_text(chat)
+    if text and not await self.notice(thread, text):
+      thread["notice_due"] = time.time() + NOTICE_RETRY_SECONDS
+    else:
+      thread.pop("notice_due")
+      if text:
+        self.state.log(where=thread["channel"], chat_id=thread["chat_id"], outcome="told why it stopped",
+                       detail=f"{core.last_pause(chat).get('kind', '')}, with messages queued")
     self.state.save()
 
   async def end_waiting(self, thread: dict, *, continued: bool) -> None:
@@ -1971,11 +1986,24 @@ class Bridge:
     thread = self.state.threads[scope]
     if answered_by is not None:
       started = thread.get("watch_started")
-      self.state.tally_reply(None if thread.get("owner_wait") or not started
+      waited = thread.get("owner_wait") or "queue_due" in thread  # on the owner, or for a pause to end
+      self.state.tally_reply(None if waited or not started
                              else time.time() - float(started), answered_by)
     thread.pop("owner_wait", None)
     await self.end_waiting(thread, continued=answered_by is not None)
     self.note_spend(thread["chat_id"], "requests", scope)
+    await self.deliver(thread, text, files, cards)
+    for item in thread.get("pending") or []:
+      await self.react(False, thread["channel"], item["ts"])
+    thread["pending"] = []
+    thread["watching"] = False
+    for key in ("directed_reply", "queue_due", "notice_due"):
+      thread.pop(key, None)
+    self.state.save()
+
+  async def deliver(self, thread: dict, text: str, files=(), cards=()) -> None:
+    """Post what a turn ended with. Its text takes the place of the
+    in-progress message, which goes when there is none."""
     live_ts = (thread.pop("stream", None) or {}).get("ts", "")
     if text:
       try:
@@ -1991,13 +2019,6 @@ class Bridge:
       await self.post_files(thread, files)
     if cards:
       await self.post_cards(thread, cards)
-    for item in thread.get("pending") or []:
-      await self.react(False, thread["channel"], item["ts"])
-    thread["pending"] = []
-    thread["watching"] = False
-    thread.pop("directed_reply", None)
-    thread.pop("queue_due", None)
-    self.state.save()
 
   def resume(self) -> None:
     for scope, thread in self.state.threads.items():

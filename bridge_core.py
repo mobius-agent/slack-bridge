@@ -1329,11 +1329,14 @@ def stopped_text(chat: dict, now: float | None = None) -> str:
 def queued_text(chat: dict, now: float | None = None) -> str:
   """What to say when a pause ended the turn but Möbius will still answer the
   messages queued behind it; "" when that isn't so. It starts them at once
-  after a STOPPED_BY pause, and may not start them after a restart."""
+  after a STOPPED_BY pause, and may hold them after a restart."""
   pause = last_pause(chat)
   kind = pause.get("kind")
-  if not chat.get("pending_messages") or not stopped_for_good(chat) or kind not in WAITING_FOR or kind == "restart":
+  if not chat.get("pending_messages") or not stopped_for_good(chat) or kind not in WAITING_FOR or queue_is_held(chat, now):
     return ""
+  if kind == "restart":
+    return (f"⚠️ *{WAITING_FOR[kind][1]}, so this request stopped.* What was sent after it is still queued. "
+            f"If Möbius doesn't start on that within {RESTART_SECONDS // 60} minutes, this thread will say so.")
   resets, when = iso_time(pause.get("resets_at")), "shortly"
   if kind in LIMITS:
     known = resets > (time.time() if now is None else now)

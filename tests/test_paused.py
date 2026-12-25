@@ -204,11 +204,79 @@ def test_a_follow_up_queued_before_a_crash_still_gets_its_answer(tmp_path):
     await ask_twice(b)
     api.stop("chat-1", "restart", pending=[{"content": "and?"}], handoff="none", manual=True)
     await asyncio.sleep(0.1)
-    assert api.texts() == []
+    assert len(api.texts()) == 1 and "Möbius restarted" in api.texts()[0]
     await answer_the_queued(api, b)
 
   asyncio.run(flow())
-  assert api.texts() == ["Both done."]
+  assert api.texts()[1:] == ["Both done."]
+
+
+@pytest.mark.parametrize("kind, how", [("usage_limit", {}), ("restart", {"handoff": "none", "manual": True})])
+@pytest.mark.parametrize("last, kept", [("First 9 of 10.", "First 9 of 10."), ("", "")])
+def test_what_a_stopped_turn_had_written_stays_above_the_queued_answer(tmp_path, monkeypatch, kind, how, last, kept):
+  monkeypatch.setattr(bridge, "STREAM_EVERY_SECONDS", 0)
+  api, b = make(tmp_path)
+  written = [{"type": "text", "content": "Looking."}, {"type": "tool"}] + ([{"type": "text", "content": last}] if last else [])
+
+  async def flow():
+    await ask_twice(b)
+    api.write("chat-1", *written, mid="p1")
+    await asyncio.sleep(0.1)
+    assert core.STILL_WORKING in api.texts()[0]
+    api.chats["chat-1"]["messages"].pop()   # the same answer, now ending on the pause
+    api.stop("chat-1", kind, pending=[{"content": "and?"}], **how)
+    api.chats["chat-1"]["messages"][-1]["blocks"][:0] = written
+    await asyncio.sleep(0.1)
+    if kept:
+      assert api.edits()[-1] == kept   # no longer "Still working…"
+    else:
+      assert len(api.sent("chat.delete")) == 1   # only progress notes: nothing to keep
+    before = len(api.edits())
+    await answer_the_queued(api, b)
+    assert len(api.edits()) == before   # the answer is a message of its own
+
+  asyncio.run(flow())
+  assert len(api.texts()) == 3
+  assert "this request stopped" in api.texts()[1] and api.texts()[2] == "Both done."
+
+
+def test_a_refused_notice_about_the_queue_is_tried_again(tmp_path, monkeypatch):
+  monkeypatch.setattr(bridge, "NOTICE_RETRY_SECONDS", 0.05)
+  api, b = make(tmp_path)
+  refuse, slack = ["ratelimited"], api.slack
+
+  def once(method, params=None, **kw):
+    if method == "chat.postMessage" and refuse:
+      raise bridge.SlackError(refuse.pop())
+    return slack(method, params, **kw)
+  api.slack = once
+
+  async def flow():
+    await ask_twice(b)
+    api.stop("chat-1", "usage_limit", pending=[{"content": "and?"}])
+    await asyncio.sleep(0.3)
+    assert len(api.texts()) == 1 and "still queued" in api.texts()[0]
+    await answer_the_queued(api, b)
+
+  asyncio.run(flow())
+  assert api.texts()[1:] == ["Both done."]
+  assert "notice_due" not in b.state.threads["slack:T1:DANA:7.0"]
+
+
+def test_waiting_for_a_pause_to_end_is_not_reply_time(tmp_path):
+  api, b = make(tmp_path)
+
+  async def flow():
+    await ask_twice(b)
+    api.stop("chat-1", "usage_limit", pending=[{"content": "and?"}])
+    await asyncio.sleep(0.1)
+    b.state.threads["slack:T1:DANA:7.0"]["watch_started"] -= 5 * 86400
+    await answer_the_queued(api, b)
+
+  before = b.state.usage_day(time.time()).get("replies", 0)
+  asyncio.run(flow())
+  assert api.texts()[1:] == ["Both done."]
+  assert b.state.usage_day(time.time()).get("replies", 0) == before
 
 
 def test_the_limit_text_follows_its_reset_time():
@@ -253,7 +321,8 @@ def test_a_restart_that_wont_continue_asks_to_send_it_again(tmp_path, monkeypatc
     await settle(b)
 
   asyncio.run(flow())
-  assert len(api.texts()) == 2 and "send your message again" in api.texts()[1]
+  assert len(api.texts()) == (3 if pending else 2) and "send your message again" in api.texts()[-1]
+  assert all("this thread will say so" in t for t in api.texts()[1:-1])   # said at once while it is unclear
   assert any(m == "chat.delete" for m, _ in api.calls)   # the notice that promised it would continue
 
 
