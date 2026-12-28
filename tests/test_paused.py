@@ -358,6 +358,63 @@ def test_text_refused_at_a_pause_is_not_lost(tmp_path, monkeypatch, continues):
   assert ("Finding 10." if continues else "send your message again") in api.texts()[-1]
 
 
+LONG = "\n\n".join(["Part 1. " + "x" * 9000, "Part 2. " + "x" * 9000,
+                    *("| Name | Count |\n|---|---|\n| " + n + " | 1 |" for n in ("first", "second")),
+                    "Part 3. " + "x" * 9000])
+
+
+@pytest.mark.parametrize("error", [bridge.SlackError("ratelimited"), OSError("timed out")])
+@pytest.mark.parametrize("ends", ["continues", "stops"])
+def test_a_long_answer_refused_halfway_is_not_repeated(tmp_path, monkeypatch, ends, error):
+  """Four messages (one table each at most); the third is refused at first, or until the request stops."""
+  monkeypatch.setattr(bridge, "NOTICE_RETRY_SECONDS", 0.05)
+  monkeypatch.setattr(bridge, "STREAM_EVERY_SECONDS", 0)
+  api, b = make(tmp_path)
+  refusing, tries, shown_by_ts, slack = [True], [], {}, api.slack
+
+  def flaky(method, params=None, **kw):
+    if method == "chat.postMessage" and "second" in json.dumps(params["blocks"]):
+      tries.append(1)
+      if refusing[0]:
+        raise error
+    sent = slack(method, params, **kw)
+    if method in ("chat.postMessage", "chat.update"):
+      shown_by_ts[params.get("ts") or sent["ts"]] = json.dumps(params["blocks"])
+    return sent
+  api.slack = flaky
+
+  def shown():
+    """How often the thread holds each piece, every message as last edited."""
+    said = " ".join(shown_by_ts.values())
+    return [said.count(w) for w in ("Part 1.", "Part 2.", "first", "second", "Part 3.")]
+
+  async def flow():
+    await b.on_event(dm())
+    api.write("chat-1", {"type": "text", "content": LONG}, mid="p1")   # streamed first
+    await asyncio.sleep(0.1)
+    assert len(shown_by_ts) == 1
+    api.chats["chat-1"]["messages"].pop()
+    api.park("chat-1") if ends == "continues" else api.stop("chat-1", "restart")
+    api.chats["chat-1"]["messages"][-1]["blocks"][:0] = [{"type": "text", "content": LONG}]
+    await asyncio.sleep(0.3)
+    assert len(tries) > 1 and shown() == [1, 1, 1, 0, 0]   # tried again, nothing twice
+    if ends == "stops":
+      bridge.NOTICE_RETRY_SECONDS = 60
+      await asyncio.sleep(0.1)
+      api.chats["chat-1"]["messages"][-1]["blocks"][-1]["pause"]["manual"] = True
+    refusing[0] = False
+    await asyncio.sleep(0.2)
+    assert shown() == [1, 1, 1, 1, 1]
+    if ends == "continues":
+      api.answer("chat-1", "All done.", mid="a2")
+    await settle(b)
+
+  asyncio.run(flow())
+  assert shown() == [1, 1, 1, 1, 1]
+  assert ("All done." if ends == "continues" else "send your message again") in text(api.posts()[-1])
+  assert "keep_rest" not in b.state.threads["slack:T1:DANA:7.0"]
+
+
 def test_a_message_sent_while_the_last_notice_is_posted_is_followed(tmp_path):
   api, b = make(tmp_path)
   notice = b.notice

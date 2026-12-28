@@ -1017,16 +1017,21 @@ class Bridge:
       await self.publish_requests()
 
   async def post(self, channel: str, thread_ts: str, markdown: str, replace_ts: str = "",
-                 *, invite_replies: bool = False) -> None:
+                 *, invite_replies: bool = False, unsent: list | None = None) -> None:
     """Post an answer into the thread. With ``replace_ts`` its first message
     takes the place of that one (the answer's in-progress message).
-    A scheduled post can invite replies to each new root Slack creates."""
+    A scheduled post can invite replies to each new root Slack creates.
+    When only the start of a long answer went out before an error,
+    ``unsent`` is left holding the Markdown of the rest."""
     markdown = core.absolute_links(markdown, self.origin)
-    for part in core.split_markdown(markdown) or ["(empty reply)"]:
+    parts = core.split_markdown(markdown) or ["(empty reply)"]
+    for n, part in enumerate(parts):
       messages = core.message_blocks(part)
       if not any(b["type"] == "table" for blocks, _ in messages for b in blocks):
         messages = [([{"type": "markdown", "text": part}], "")]
-      for blocks, source in messages:
+      for m, (blocks, source) in enumerate(messages):
+        if unsent is not None and (n or m):
+          unsent[:] = [src or part for _, src in messages[m:]] + parts[n + 1:]
         message = {
           "channel": channel, "text": core.fallback_text(source or part),
           "blocks": blocks, "unfurl_links": False,
@@ -1049,6 +1054,8 @@ class Bridge:
         if invite_replies and not thread_ts and posted.get("ts") and self.team_id:
           # Slack can open a DM for a user ID and return its actual channel ID.
           self.state.invite_replies(self.team_id, posted.get("channel") or channel, posted["ts"])
+    if unsent:
+      unsent.clear()
 
   async def replace(self, ts: str, message: dict, source: str) -> bool:
     """Edit the in-progress message into ``message``. When Slack won't, the
@@ -1140,12 +1147,17 @@ class Bridge:
       except SlackError as exc:
         problems = [core.FILES_SCOPE_MISSING] if "missing_scope" in str(exc) else [
           f"Slack refused to share the files ({str(exc)[:80]})"]
+      except Exception as exc:  # noqa: BLE001 - the connection failed: say so, keep following
+        problems.append("Slack didn't confirm that the files were shared")
+        self.state.log(where=thread["channel"], chat_id=thread["chat_id"],
+                       outcome="file share failed", detail=f"{type(exc).__name__}: {str(exc)[:150]}")
     if problems:
       note = "_" + "; ".join(problems) + "._" + self.link_suffix(thread["chat_id"])
       try:
         await self.post(thread["channel"], thread["thread_ts"], note)
-      except SlackError:
-        pass
+      except Exception as exc:  # noqa: BLE001 - a note must not end the watch
+        self.state.log(where=thread["channel"], chat_id=thread["chat_id"],
+                       outcome="file note failed", detail=f"{type(exc).__name__}: {str(exc)[:150]}")
 
   def completion_posts(self, result: dict, threads: dict):
     for review in result["completions"]:
@@ -1883,6 +1895,8 @@ class Bridge:
       files = reply.files
       if thread.get("kept") == reply.message_id and core.last_pause(chat):  # posted when it paused
         text, files = "", ()
+      elif core.last_pause(chat):  # its start may have been
+        text = self.kept_rest(thread, reply) or text
       if waiting_for_approval:
         text += ("\n\n_Waiting for the Möbius owner to approve this in Möbius._"
                  + self.approval_link_suffix(chat_id))
@@ -1951,25 +1965,36 @@ class Bridge:
   async def keep_written(self, thread: dict, reply: core.Reply) -> None:
     """Close what a turn had written when it paused: the turn continues in a
     new answer, which would otherwise take the place of this one. Its bridge
-    blocks wait for the turn to end. Refused text is tried again later, and
-    counts as kept (its files then follow) only once it is in the thread."""
+    blocks wait for the turn to end. Refused text is tried again later, from
+    the first message not in the thread yet, and counts as kept (its files
+    then follow) only once all of it is there."""
     if thread.get("kept") == reply.message_id or time.time() < float(thread.get("keep_due") or 0):
       return
-    live = thread.get("stream")
+    live, unsent = thread.get("stream"), []
+    text = self.kept_rest(thread, reply) or core.without_bridge_blocks(reply.text).strip()
     try:
-      out = await self.deliver(thread, core.without_bridge_blocks(reply.text).strip())
+      out = await self.deliver(thread, text, unsent=unsent)
     except Exception:  # noqa: BLE001 - Möbius may be going down for a restart
       out = False
-      if live:
+      if live and not unsent:
         thread["stream"] = live
+    if unsent:
+      thread["keep_rest"] = {"id": reply.message_id, "text": "\n\n".join(unsent)}
     if out:
       thread["kept"] = reply.message_id
       thread.pop("keep_due", None)
+      thread.pop("keep_rest", None)
     else:
       thread["keep_due"] = time.time() + NOTICE_RETRY_SECONDS
     self.state.save()
     if out and reply.files:
       await self.post_files(thread, reply.files)
+
+  @staticmethod
+  def kept_rest(thread: dict, reply: core.Reply) -> str:
+    """What Slack hasn't taken yet of a long answer kept in part, else ''."""
+    rest = thread.get("keep_rest") or {}
+    return rest["text"] if rest.get("id") == reply.message_id else ""
 
   async def tell_stopped(self, thread: dict, chat: dict) -> None:
     """Say why a turn stopped that nothing will continue."""
@@ -2037,19 +2062,19 @@ class Bridge:
       await self.react(False, thread["channel"], item["ts"])
     thread["pending"] = []
     thread["watching"] = False
-    for key in ("directed_reply", "queue_due", "notice_due", "kept", "keep_due"):
+    for key in ("directed_reply", "queue_due", "notice_due", "kept", "keep_due", "keep_rest"):
       thread.pop(key, None)
     self.state.save()
 
-  async def deliver(self, thread: dict, text: str, files=(), cards=()) -> bool:
+  async def deliver(self, thread: dict, text: str, files=(), cards=(), *, unsent: list | None = None) -> bool:
     """Post what a turn ended with. Its text takes the place of the
     in-progress message, which goes when there is none. Returns False when
-    Slack refused the text."""
+    Slack refused the text; ``unsent`` is as in ``post``."""
     out = True
     live_ts = (thread.pop("stream", None) or {}).get("ts", "")
     if text:
       try:
-        await self.post(thread["channel"], thread["thread_ts"], text, replace_ts=live_ts)
+        await self.post(thread["channel"], thread["thread_ts"], text, replace_ts=live_ts, unsent=unsent)
       except SlackError as exc:
         out = False
         self.state.log(where=thread["channel"], outcome="reply failed", detail=str(exc)[:200])
