@@ -42,6 +42,27 @@ for a one-off answer.
   refuses the table that message is posted as Markdown). If
   the agent needs the owner's own decision (a card), Slack gets a link to open
   it in Möbius.
+- When Möbius pauses a turn (low on memory or disk, too many things running, a
+  busy model, a restart), the thread gets one notice saying why it waits; it is
+  edited once the turn is going again. A turn stopped by the AI plan's limit
+  isn't continued, so the thread says that and when the limit resets. The same
+  goes for used-up credits, a model that stays busy, and a restart Möbius
+  couldn't continue after. Messages queued behind a stopped turn are still
+  answered by Möbius itself (at a limit, once it resets), so the thread says
+  that and is followed until then; what the stopped turn had written stays.
+  Only after a restart may Möbius hold them: if they haven't started within
+  five minutes, the thread asks to send again. After a model that stayed too
+  busy they are answered at once, without a word that the first one stopped.
+- While Möbius is down nothing can be posted. When it is back, the bridge reads
+  what was sent meanwhile (up to 12 hours back) in direct messages it already
+  has, its channels, and the 40 latest threads of the last two days (scheduled
+  posts and other posts that invite replies count too), and answers
+  it, saying Möbius was offline when that was over two minutes ago. It reads one
+  conversation every two seconds, to stay under Slack's limits, and what is
+  left when a run ends is read by the next one. Two things sent while it was
+  down aren't found: a first-ever direct message, and an @mention in a channel
+  thread the bot isn't in yet (Slack's channel history leaves out thread
+  replies), so tag the bot again there.
 - Links in an answer to a page of this Möbius (such as `/shell/?app=…`, a
   Pages page or a chat) are posted with this Möbius's full web address, so they
   open from Slack; code is left as written. They still need someone signed in

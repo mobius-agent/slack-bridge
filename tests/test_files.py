@@ -7,6 +7,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bridge  # noqa: E402
@@ -129,3 +131,36 @@ def test_every_level_is_told_images_and_documents_from_slack_reach_it():
     assert "not forwarded" not in prompt
     assert "reach you as attachments" in prompt
     assert "documents (PDF, Word, Excel" in prompt
+
+
+@pytest.mark.parametrize("note_fails", [False, True])
+@pytest.mark.parametrize("paused", [False, True])
+def test_a_connection_error_while_sharing_files_does_not_end_the_watch(tmp_path, paused, note_fails):
+  api, b = make(tmp_path)
+  slack = api.slack
+
+  def flaky(method, params=None, **kw):
+    if method == "files.completeUploadExternal" or (
+        note_fails and method == "chat.postMessage" and "didn't confirm" in str(params["blocks"])):
+      raise TimeoutError("timed out")
+    return slack(method, params, **kw)
+  api.slack = flaky
+
+  async def flow():
+    await b.on_event(ev(type="app_mention", user="UANA", text=f"<@{BOT}> export it", ts="1.0", channel="CDEV"))
+    api.deliver("chat-1", "Here is the report.", [("report.csv", b"x")])
+    if paused:
+      chat = api.chats["chat-1"]
+      chat["messages"][-1]["blocks"].append({"type": "error", "pause": {"kind": "memory"}})
+      chat["handoff"] = {"kind": "automatic", "reason": "memory"}
+      await asyncio.sleep(0.2)
+      chat["handoff"] = None
+      api.answer("chat-1", "And the summary.", mid="a2")
+    await settle(b)
+
+  asyncio.run(flow())
+  said = [str(p["blocks"][0]["text"]) for p in api.posts()]
+  assert said[0] == "Here is the report." and any("didn't confirm" in t for t in said) != note_fails
+  assert not paused or (said[-1] == "And the summary." and any("low on memory" in t for t in said))
+  thread = next(iter(b.state.threads.values()))
+  assert thread["watching"] is False and thread["pending"] == []
