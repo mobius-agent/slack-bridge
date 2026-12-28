@@ -1951,18 +1951,25 @@ class Bridge:
   async def keep_written(self, thread: dict, reply: core.Reply) -> None:
     """Close what a turn had written when it paused: the turn continues in a
     new answer, which would otherwise take the place of this one. Its bridge
-    blocks wait for the turn to end."""
-    if thread.get("kept") == reply.message_id:
+    blocks wait for the turn to end. Refused text is tried again later, and
+    counts as kept (its files then follow) only once it is in the thread."""
+    if thread.get("kept") == reply.message_id or time.time() < float(thread.get("keep_due") or 0):
       return
     live = thread.get("stream")
     try:
-      await self.deliver(thread, core.without_bridge_blocks(reply.text).strip(), reply.files)
-    except Exception:  # noqa: BLE001 - Möbius may be going down for a restart: tried again
+      out = await self.deliver(thread, core.without_bridge_blocks(reply.text).strip())
+    except Exception:  # noqa: BLE001 - Möbius may be going down for a restart
+      out = False
       if live:
         thread["stream"] = live
-      return
-    thread["kept"] = reply.message_id
+    if out:
+      thread["kept"] = reply.message_id
+      thread.pop("keep_due", None)
+    else:
+      thread["keep_due"] = time.time() + NOTICE_RETRY_SECONDS
     self.state.save()
+    if out and reply.files:
+      await self.post_files(thread, reply.files)
 
   async def tell_stopped(self, thread: dict, chat: dict) -> None:
     """Say why a turn stopped that nothing will continue."""
@@ -2030,18 +2037,21 @@ class Bridge:
       await self.react(False, thread["channel"], item["ts"])
     thread["pending"] = []
     thread["watching"] = False
-    for key in ("directed_reply", "queue_due", "notice_due", "kept"):
+    for key in ("directed_reply", "queue_due", "notice_due", "kept", "keep_due"):
       thread.pop(key, None)
     self.state.save()
 
-  async def deliver(self, thread: dict, text: str, files=(), cards=()) -> None:
+  async def deliver(self, thread: dict, text: str, files=(), cards=()) -> bool:
     """Post what a turn ended with. Its text takes the place of the
-    in-progress message, which goes when there is none."""
+    in-progress message, which goes when there is none. Returns False when
+    Slack refused the text."""
+    out = True
     live_ts = (thread.pop("stream", None) or {}).get("ts", "")
     if text:
       try:
         await self.post(thread["channel"], thread["thread_ts"], text, replace_ts=live_ts)
       except SlackError as exc:
+        out = False
         self.state.log(where=thread["channel"], outcome="reply failed", detail=str(exc)[:200])
     elif live_ts:  # nothing written to keep: the in-progress message goes
       try:
@@ -2052,6 +2062,7 @@ class Bridge:
       await self.post_files(thread, files)
     if cards:
       await self.post_cards(thread, cards)
+    return out
 
   def resume(self) -> None:
     for scope, thread in self.state.threads.items():

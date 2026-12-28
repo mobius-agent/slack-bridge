@@ -53,6 +53,14 @@ class Api(StreamingApi):
               "response_metadata": {"next_cursor": str(at + 200) if more else ""}}
     return result
 
+  def read_chat(self, chat_id, limit=6):
+    """Like Möbius, an answer's ``content`` joins every text in it, progress notes too."""
+    chat = super().read_chat(chat_id, limit)
+    for m in chat["messages"]:
+      if m["role"] == "assistant":
+        m["content"] = "\n\n".join(b["content"] for b in m["blocks"] if b["type"] == "text")
+    return chat
+
   def stop(self, chat_id, kind, *, pending=(), handoff="recovery", **pause):
     """End the turn on a pause Möbius leaves to a person: ``recovery`` while
     it still holds the paused run, ``none`` once it has given it up."""
@@ -288,6 +296,66 @@ def test_what_a_paused_turn_had_written_is_not_repeated_when_it_stops_after_all(
   assert len(api.texts()) == 3 and "restarting" in api.texts()[1]
   assert "send your message again" in api.texts()[2]
   assert api.edits() == ["Findings 1-9."]
+
+
+def test_progress_notes_go_when_a_turn_pauses_before_answering(tmp_path, monkeypatch):
+  monkeypatch.setattr(bridge, "STREAM_EVERY_SECONDS", 0)
+  api, b = make(tmp_path)
+  notes = [{"type": "text", "content": "I'll check the repo."}, {"type": "tool"},
+           {"type": "text", "content": "Found a lead."}, {"type": "tool"}]
+
+  async def flow():
+    await b.on_event(dm())
+    api.write("chat-1", *notes, mid="p1")
+    await asyncio.sleep(0.1)
+    api.chats["chat-1"]["messages"].pop()
+    api.park("chat-1")
+    api.chats["chat-1"]["messages"][-1]["blocks"][:0] = notes
+    await asyncio.sleep(0.1)
+    assert len(api.sent("chat.delete")) == 1 and api.edits() == []   # nothing to keep
+    api.answer("chat-1", "Fixed the parser.", mid="a2")
+    await settle(b)
+
+  asyncio.run(flow())
+  assert "Found a lead." in api.texts()[0] and "low on memory" in api.texts()[1]
+  assert api.texts()[2:] == ["Fixed the parser."]
+
+
+@pytest.mark.parametrize("continues", [True, False])
+def test_text_refused_at_a_pause_is_not_lost(tmp_path, monkeypatch, continues):
+  monkeypatch.setattr(bridge, "NOTICE_RETRY_SECONDS", 0.1 if continues else 60)
+  api, b = make(tmp_path)
+  refuse, uploads, slack = ["chat.postMessage HTTP 502: b''"], [], api.slack
+
+  def once(method, params=None, **kw):
+    if method == "chat.postMessage" and refuse and text(params) == "Findings 1-9.":
+      raise bridge.SlackError(refuse.pop())
+    return slack(method, params, **kw)
+  api.slack = once
+
+  async def upload(thread, files):
+    uploads.append([f["name"] for f in files])
+  b.post_files = upload
+  monkeypatch.setattr(core, "reply_files", lambda blocks: (
+    [{"name": "report.pdf"}] if any(x.get("content") == "Findings 1-9." for x in blocks) else []))
+
+  async def flow():
+    await b.on_event(dm())
+    api.park("chat-1") if continues else api.stop("chat-1", "restart")
+    api.chats["chat-1"]["messages"][-1]["blocks"][:0] = [{"type": "text", "content": "Findings 1-9."}]
+    if continues:
+      await asyncio.sleep(0.3)
+      assert api.texts().count("Findings 1-9.") == 1   # tried again
+      api.answer("chat-1", "Finding 10.", mid="a2")
+    else:
+      await asyncio.sleep(0.05)
+      assert "Findings 1-9." not in api.texts()
+      api.chats["chat-1"]["messages"][-1]["blocks"][-1]["pause"]["manual"] = True   # it stops before that
+    await settle(b)
+
+  asyncio.run(flow())
+  assert api.texts().count("Findings 1-9.") == 1 and uploads == [["report.pdf"]]
+  assert ("Finding 10." if continues else "send your message again") in api.texts()[-1]
 
 
 def test_a_message_sent_while_the_last_notice_is_posted_is_followed(tmp_path):

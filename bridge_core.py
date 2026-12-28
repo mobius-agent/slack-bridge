@@ -976,7 +976,9 @@ def finished_reply(chat: dict, since_ms: int, posted: set[str]) -> Reply | None:
   """The newest assistant answer at or after ``since_ms`` not yet posted.
 
   Only the text after the agent's last tool step is its answer; earlier text
-  is progress narration. Returns None while nothing new has been said.
+  is progress narration, and so is the message's ``content``, which joins
+  every text in it: a turn that ended on a pause without an answer has none.
+  Returns None while nothing new has been said.
   """
   found = _newest_answer(chat, since_ms, posted)
   if found is None:
@@ -990,7 +992,7 @@ def finished_reply(chat: dict, since_ms: int, posted: set[str]) -> Reply | None:
     if b.get("type") == "text"
   ]
   text = "\n\n".join(t.strip() for t in tail if t.strip())
-  if not text:
+  if not text and not last_pause(chat):
     text = (message.get("content") or "").strip()
   # A newer user message is not the author of an older reply.
   before_answer = False
