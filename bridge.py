@@ -808,6 +808,7 @@ class Bridge:
     self._channels: dict[str, tuple[float, str, bool]] = {}  # id -> (read at, name, shared outside)
     self.channel_choices: dict = {}   # the owner's channels-owner.json, refreshed each watch tick
     self.look_tasks: dict[str, asyncio.Task] = {}
+    self.chat_channels_lock = asyncio.Lock()    # saves of the chat list reach storage in order
     self.review_bot: bool | None = None  # learned from Review Bot's completion check; None until then
     self._listed_at = 0.0
     self._shared: list = []          # the owner's shared skills, as last read
@@ -1320,8 +1321,9 @@ class Bridge:
       chats.pop(old)
     self.state.save()
     try:
-      await asyncio.to_thread(
-        self.api.request, "PUT", f"/api/storage/apps/{self.api.app_id}/{core.CHAT_CHANNELS_FILE}", {"chats": dict(chats)})
+      async with self.chat_channels_lock:
+        await asyncio.to_thread(
+          self.api.request, "PUT", f"/api/storage/apps/{self.api.app_id}/{core.CHAT_CHANNELS_FILE}", {"chats": dict(chats)})
     except Exception as exc:  # noqa: BLE001 - the chat goes on without learned skills
       self.state.log(where=channel, chat_id=chat_id, outcome="learned skills not opened to this chat",
                      detail=f"{type(exc).__name__}: {str(exc)[:150]}")
@@ -1387,10 +1389,14 @@ class Bridge:
     ``access`` when given (a watched channel's web-only looks, a learning
     run)."""
     wanted = access or core.start_access(level, self.api.slug).get("agent_access")
-    if wanted:
-      await self.create_chat(body, wanted, channel)
-      body = {**body, "agent_access": wanted}
-    return await asyncio.to_thread(self.api.json, "POST", "/api/app-chats/start", body)
+    if not wanted:
+      return await asyncio.to_thread(self.api.json, "POST", "/api/app-chats/start", body)
+    chat_id = await self.create_chat(body, wanted, channel)
+    try:
+      return await asyncio.to_thread(self.api.json, "POST", "/api/app-chats/start", {**body, "agent_access": wanted})
+    except BaseException:  # also when cancelled: a chat nobody follows keeps no place in the list
+      self.state.data["skill_chats"].pop(chat_id, None)
+      raise
 
   def _not_passed_on(self, msg: core.Incoming, where: str, name: str, why: str,
                      exc: Exception) -> str:
@@ -3864,7 +3870,7 @@ class Bridge:
           task.cancel()  # a look under way never posts its offer
         w["buffer"] = []  # switched off: forget what was waiting, and start
         w.pop("read_from", None)  # from the moment it's next switched on
-        w.pop("pending", None)
+        self.state.data["skill_chats"].pop((w.pop("pending", None) or {}).get("chat_id"), None)
         changed = True
     if time.time() - self._listed_at > CHANNEL_LIST_SECONDS:
       try:

@@ -471,6 +471,47 @@ def test_a_finished_look_leaves_no_place_in_the_list_of_chats_and_their_channels
   assert b.state.data["skill_chats"] == used    # ... and gives it back, so no thread in use is pushed out
 
 
+def test_a_look_that_could_not_start_leaves_no_place_in_that_list_either(tmp_path):
+  api, b = bridge_with(tmp_path, owner={"watched": ["CDEV"]})
+  api.access = {"allowed": [ANA], "blocked": []}
+  answer = api.json
+
+  def refused(method, path, body=None):
+    if path == "/api/app-chats/start":
+      raise RuntimeError("POST /api/app-chats/start -> 503")
+    return answer(method, path, body)
+  api.json = refused
+
+  async def flow():
+    await b.tick_watch()
+    await b.on_event(plain("95.0", thread_ts="94.0"))
+    await b.tick_watch(now=time.time() + core.WATCH_SETTLE_SECONDS + 95)
+    await asyncio.wait_for(b.look_tasks["CDEV"], 3)
+  asyncio.run(flow())
+  assert any(p.endswith(core.CHAT_CHANNELS_FILE) for _, p, _ in api.mobius)
+  assert b.watch_state("CDEV")["last"]["outcome"] == "failed" and b.state.data["skill_chats"] == {}
+
+
+def test_chats_starting_together_are_all_in_the_saved_list(tmp_path):
+  api, b = bridge_with(tmp_path)
+  request, saved = api.request, []
+
+  def slow_first(method, path, body=None, **kw):
+    if path.endswith(core.CHAT_CHANNELS_FILE):
+      if not saved and len(body["chats"]) == 1:
+        time.sleep(0.2)
+      saved.append(sorted(body["chats"]))
+    return request(method, path, body, **kw)
+  api.request = slow_first
+
+  async def flow():
+    first = asyncio.create_task(b.note_chat_channel("one", "CDEV"))
+    await asyncio.sleep(0.05)   # its save is under way
+    await asyncio.gather(first, b.note_chat_channel("two", "CSEC"))
+  asyncio.run(flow())
+  assert saved == [["one"], ["one", "two"]]
+
+
 def test_a_look_parked_for_memory_waits_for_its_answer_instead_of_failing(tmp_path):
   api, b = bridge_with(tmp_path, owner={"watched": ["CDEV"]})
   api.access = {"allowed": [ANA], "blocked": []}
@@ -619,6 +660,7 @@ def test_switching_a_channel_off_cancels_a_look_under_way(tmp_path):
     await b.tick_watch(now=time.time() + core.WATCH_SETTLE_SECONDS + 95)
     await asyncio.sleep(0.05)
     task = b.look_tasks["CDEV"]
+    b.state.data["skill_chats"] = {"chat-1": "CDEV", "someone's": "CDEV"}
     owner["watched"] = []
     await b.tick_watch()
     await asyncio.sleep(0.02)
@@ -626,6 +668,7 @@ def test_switching_a_channel_off_cancels_a_look_under_way(tmp_path):
 
   task = asyncio.run(flow())
   assert task.cancelled() and "pending" not in b.watch_state("CDEV")
+  assert b.state.data["skill_chats"] == {"someone's": "CDEV"}
 
 
 def test_a_look_knows_each_writers_time_zone_so_it_can_assume_their_city(tmp_path):
