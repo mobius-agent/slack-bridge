@@ -316,6 +316,16 @@ def test_a_learned_skill_never_overwrites_one_and_a_deleted_one_is_not_learned_a
   assert [d["title"] for d in b.state.data["drafts"].values()] == ["Deploying to staging"]
 
 
+def test_another_channels_unshared_skill_never_costs_a_channel_its_own(tmp_path):
+  api = LearningApi()
+  api.files["skills/shared/deploying-to-staging.md"] = (
+    b"---\ntitle: Deploying to staging\nadded: automatically\nlearned_in: COPS0001\n---\nTheirs.")
+  b, did = learned_draft(tmp_path, api)
+  assert b.state.data["drafts"][did]["skill"] == "deploying-to-staging-2"
+  kept = b.state.data["drafts"].pop(did)
+  assert b"Theirs." in api.files["skills/shared/deploying-to-staging.md"] and kept["channel"] == "CDEV0001"
+
+
 def test_a_skill_that_cant_be_saved_is_left_for_a_later_run(tmp_path):
   api = LearningApi()
   b = learner(tmp_path, api)
