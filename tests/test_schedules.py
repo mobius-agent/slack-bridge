@@ -994,7 +994,7 @@ def test_edit_from_a_dm_keeps_the_original_channel_history_and_owner_settings(tm
   [updated] = b.schedules
   assert updated == {**item, "instructions": new_instructions}
   assert b.schedule_run(sid) is existing_run
-  assert b.schedule_access(updated, api.owner_choices) is None
+  assert b.schedule_access(updated, api.owner_choices) == core.SCHEDULE_FULL_ACCESS
   [published] = api.published()
   assert published["channel"] == "CDEV" and published["last"] == existing_run["last"]
   assert any(p["title"] == "Slack schedule edited" for p in api.pushes())

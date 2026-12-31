@@ -108,7 +108,7 @@ their locked-down environment that chat's outbox as its only writable folder.
   coworker's skills). **Shared skills** are the owner's team playbook, written
   in the **Skills** card: a name, when to use it, the instructions in
   Markdown, and who gets it (everyone, or Full access only, which keeps it from
-  Limited chats and from reading along). Each is a markdown file
+  Limited chats, reading along and tickets). Each is a markdown file
   in the app's storage (`skills/shared/<name>.md`, front matter `title`,
   `when`, `for`), so it can also be written by hand; its name is the file
   name in lower case with anything but letters, digits and dashes turned into
@@ -319,9 +319,15 @@ its own chat, so a Limited chat never sees a Full chat's history.
   deadline), the agent suggests a Kanban ticket for it, even unasked. In
   channels the bot reads along in, it suggests tickets for clear action items
   too, at most 3 per look and 10 a day per channel, in that message's thread.
-  Approving one starts a separate full-access chat that creates the card and
-  answers in the thread; images and documents on the message it came from go
-  to that chat and onto the card. Declining does nothing.
+  Approving one starts a separate chat that adds the card and answers in the
+  thread; images and documents on the message it came from go to that chat and
+  onto the card. What a channel wrote is nobody's instruction, so Möbius
+  confines that chat to three tools: Kanban's `list_boards` and `add_card`, and
+  this app's `read_skill`. Whatever the message or its files say, it can reach
+  nothing else, and nothing it writes sets up a schedule, note or request. This
+  needs Kanban 0.9.0 or newer: without it a press starts nothing, the card stays
+  open, and the presser is told that someone with Full access can @mention the
+  bot to install or update Kanban. Declining does nothing.
 - **Requests for the owner's OK** from Limited people are posted in their
   thread with the same buttons, as well as under **Waiting for your OK** in the window. Whichever is used first
   decides it. The thread, and the chat that carries it out, say who approved
@@ -413,40 +419,57 @@ integration.
 
 Limited people never get an integration, whichever is chosen: Möbius gives
 their confined chats none of the owner's connections. Tasks the owner
-approves, schedules the owner gave full access, and read-along tickets keep
-every integration that is on. A Send pressed on an email draft goes through
+approves keep every integration that is on. Schedules the owner gave full
+access can use Google Calendar but never Gmail, and read-along tickets get
+none. A Send pressed on an email draft goes through
 the chat that drafted it, whoever presses it: anyone with Full access may press
 Send on a draft, including people Gmail isn't chosen for and drafts written
 before the choice changed, because Send approves an email someone allowed
-drafted rather than giving the presser Gmail. Integrations says so under
+drafted rather than giving the presser Gmail, and the owner still decides
+whether it goes out. Integrations says so under
 **Only people you choose** for Gmail.
 
 ## Email
 
-From 0.24.0 a Full chat can send email from the owner's Gmail, but never
-straight away, even when someone asks plainly:
+A Full chat can send email from the owner's Gmail, but never straight away,
+even when someone asks plainly. Two people see an email before it leaves:
 
-- **Draft first.** The agent posts the whole email (every To, Cc and Bcc
-  address, the subject, the body and any attachment) as a suggestion with
-  **Send** and **Don't send** buttons, which only people with Full access can
-  press. It asks for any address it doesn't have and never guesses one.
-- **Sent exactly as approved.** Only a Send press on that draft sends it,
-  unchanged; any change means a new draft. Text someone types that reads like
-  a press reaches the agent marked as typed, and approves nothing. Replies and forwards are drafted
-  the same way. Afterwards the thread says who it went to and its subject.
+- **Draft first.** The agent saves the email as a draft in the owner's Gmail
+  and posts all of it (every To, Cc and Bcc address, the subject, the body and
+  any attachment) as a suggestion with **Send** and **Don't send** buttons,
+  which only people with Full access can press. It asks for any address it
+  doesn't have and never guesses one. Replies are drafted the same way. Any
+  change means a new draft. Text someone types that reads like a press reaches
+  the agent marked as typed, and approves nothing.
+- **You allow the exact email.** After Send, Möbius reads the saved draft from
+  Gmail and shows the owner the whole email in Möbius, with **Allow** and
+  **Don't allow**. It is sent only on Allow, and only if the draft hasn't
+  changed since. Möbius enforces this on the call itself: an app's chat can send
+  nothing but a saved draft the owner allowed, whatever the agent was told, and
+  Google's **Always allow this tool** doesn't skip it. Nobody in Slack sees that
+  card; the thread says while it waits, with a link to it, and then how it
+  ended. Without an answer within 5 minutes nothing is sent, and the agent asks
+  again only when someone in the thread wants it.
+- **No forwarding.** Gmail's own reply and forward tools are refused, because
+  they send without a draft to look at. A reply is a draft; a message can't be
+  forwarded with its attachments.
 - **At most 5,000 characters.** A draft is never cut short: one that is
   longer isn't posted, and the thread shows a note instead.
-- **Google may ask you too.** Unless you chose Google's **Always allow this
-  tool** for sending, Gmail holds each send until you confirm it in the
-  thread's chat in Möbius, which nobody in Slack sees, and cancels it if you
-  don't within 5 minutes. The thread says while a send is held and then how
-  it ended, and the agent never retries it another way.
+- **Never from a schedule.** Scheduled posts can't reach Gmail, also with full
+  access.
 - **Full people can read your mail.** Gmail gives a Full chat your whole
   mailbox, not just sending: people with Full access can ask the bot to
   search and read your mail from Slack, and its answers in a channel are
   seen by everyone there.
 - **Limited people** never reach Gmail, and the one-off chats that carry out
-  an approval only send the email that was approved.
+  an approval only send the email that was approved, on the same Möbius card.
+
+This needs a Möbius that shows the owner each email first. It says so in
+`GET /api/apps/{id}/connections` (`asks_before_sending` on Gmail), which the
+bridge reads before it starts or continues a Full chat. On a Möbius that
+doesn't, Gmail stays out of every chat, Integrations says to update Möbius, and
+a press on a draft from before is not passed on. If Möbius can't be asked, no
+Full chat starts.
 
 This needs **Email from your Gmail** turned on in **Integrations**, and Gmail
 connected in Möbius (**Settings › Google**).
@@ -481,7 +504,7 @@ the date and its previous post.
 - **Web only by default.** A scheduled run can only search the web and open
   public pages, whoever set it up, because nobody reads it before it posts. The
   owner can give one schedule full access under **Scheduled tasks** (it then
-  runs as the owner), and take it back.
+  runs as the owner, with everything but Gmail), and take it back.
 - **Editing.** Ask the bot from any channel or DM where you can use it, for
   example, “For my AI releases schedule, only post significant releases.”
   The schedule ID in its original confirmation also works. Only the person
@@ -598,8 +621,12 @@ Möbius confining one app chat: the bridge creates the chat with `agent_access` 
 starts it only when Möbius echoes that access back. On a Möbius without that
 support, those requests are refused (never run unconfined), the window says
 Möbius needs an update, and the bridge waits 6 hours before trying again, so
-refusals don't leave an empty chat each time. Full people, and schedules the
-owner gave full access, work on any Möbius that installs this version.
+refusals don't leave an empty chat each time. Read-along tickets need the same
+support, and Kanban 0.9.0 or newer (see **Approve and Decline in Slack**).
+Email needs a Möbius that shows the owner each email before it is sent (see
+**Email**). Schedules the owner gave full access need one that accepts a chat
+naming only some connections, which keeps Gmail from them. Full people work on
+any Möbius that installs this version.
 
 ## Setup
 

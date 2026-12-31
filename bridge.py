@@ -176,11 +176,18 @@ class Policy:
   """One current decision about a sender: their access (the Team page), the
   integrations kept from them at Full, and why nothing may be sent at all
   (problem: "reset" while a deleted app's reset is under way, "audience" when
-  who may use integrations can't be read)."""
+  who may use integrations can't be read). ``unheld``: Gmail is among the
+  withheld only because this Möbius can't show the owner each email first."""
   access: "core.Access"
   decisions: dict | None
   withheld: tuple = ()
   problem: str = ""
+  unheld: bool = False
+
+
+class NotNow(Exception):
+  """Why a press can't be carried out as things are, in words for the presser;
+  nothing reached Möbius, so the card stays open."""
 
 
 class IntegrationsLimitUnavailable(Exception):
@@ -189,6 +196,11 @@ class IntegrationsLimitUnavailable(Exception):
 
 LIMIT_UNAVAILABLE = ("Your access to this bot is Limited, and this Möbius can't enforce that "
                      "yet, so I didn't start. Ask the owner to update Möbius.")
+TICKET_LIMIT_UNAVAILABLE = ("I can't add the ticket: this Möbius can't keep the chat that adds it to Kanban "
+                            "alone yet. Ask the owner to update Möbius, then press again.")
+DRAFTED_BEFORE_HOLD = ("I can't pass that on: this conversation could send email without the owner seeing it "
+                       "first, and this Möbius can't hold it for them yet. Ask again in the thread; "
+                       "email works once the owner updates Möbius.")
 INTEGRATIONS_LIMIT_UNAVAILABLE = (
   "The owner chose who can use some of this bot's integrations, and this Möbius can't keep "
   "them to those people yet, so I didn't start. Ask the owner to update Möbius.")
@@ -895,6 +907,18 @@ class Bridge:
         return None
       try:
         return json.loads(payload)
+      except ValueError:
+        return None
+    return await asyncio.to_thread(read)
+
+  async def gmail_unheld(self) -> bool | None:
+    """core.gmail_unheld for this app now, None when Möbius can't say: then no
+    Full chat starts. Möbius holds each email itself; this only keeps Gmail
+    from chats on a Möbius that doesn't yet."""
+    def read():
+      status, _, payload = self.api.request("GET", f"/api/apps/{self.api.app_id}/connections")
+      try:
+        return core.gmail_unheld(json.loads(payload)) if status == 200 else None
       except ValueError:
         return None
     return await asyncio.to_thread(read)
@@ -1614,7 +1638,7 @@ class Bridge:
       lock = self.locks.setdefault(key, asyncio.Lock())
       try:
         async with lock:
-          await self.forward(msg, user, policy.access.level, policy.decisions, policy.withheld)
+          await self.forward(msg, user, policy.access.level, policy.decisions, policy.withheld, policy.unheld)
         return
       except AudienceChanged:
         policy = await self.policy(msg.user, user)
@@ -1640,9 +1664,13 @@ class Bridge:
     if not access.allowed or access.level != core.FULL:
       return Policy(access, decisions)
     audiences = await self.integration_audiences()
-    if audiences is None:
+    gmail_unheld = await self.gmail_unheld()
+    if audiences is None or gmail_unheld is None:
       return Policy(access, decisions, problem="audience")
-    return Policy(access, decisions, core.withheld_integrations(audiences, uid))
+    withheld = core.withheld_integrations(audiences, uid)
+    if gmail_unheld and core.GMAIL not in withheld:
+      return Policy(access, decisions, (*withheld, core.GMAIL), unheld=True)
+    return Policy(access, decisions, withheld)
 
   async def reset_pending(self) -> bool:
     """Whether TEAM_RESET_FILE names a reset the job hasn't finished (no
@@ -1663,7 +1691,7 @@ class Bridge:
     return await asyncio.to_thread(read)
 
   async def forward(self, msg: core.Incoming, user: dict, level: str,
-                    decisions: dict | None = None, withheld=()) -> None:
+                    decisions: dict | None = None, withheld=(), unheld: bool = False) -> None:
     key = core.known_thread_key(self.state.threads, msg.scope, level, withheld)
     names = {}
     for uid in {m for m in core._MENTION.findall(msg.text) if m != self.bot_user}:
@@ -1721,7 +1749,7 @@ class Bridge:
             notes=[] if msg.is_dm else core.notes_for(self.notes(msg.channel), level),
             shared=shared,
             personal=core.personal_for(self.personal(msg.user), level, msg.is_dm),
-            slug=self.api.slug, withheld=withheld),
+            slug=self.api.slug, withheld=withheld, unheld=unheld),
           "owner_visible": await self.shown_in_chat_list("slack"),
         }
         await still_chosen()
@@ -1912,12 +1940,15 @@ class Bridge:
                             + self.link_suffix(chat_id))
           return
         continue
-      text = await self.apply_schedule_blocks(thread, reply.text, request_cid=reply.request_cid)
-      text = await self.apply_memory_blocks(thread, text)
-      text, asked = await self.apply_ask_blocks(thread, text)
-      text, suggested = self.apply_suggest_blocks(scope, thread, text)
-      cards = [(core.APPROVAL, item) for item in asked] + [(core.SUGGESTION, item) for item in suggested]
-      files = reply.files
+      if thread.get("text_only"):  # a ticket's chat read a channel's words: they start nothing here
+        text, cards, files = core.without_bridge_blocks(reply.text), [], ()
+      else:
+        text = await self.apply_schedule_blocks(thread, reply.text, request_cid=reply.request_cid)
+        text = await self.apply_memory_blocks(thread, text)
+        text, asked = await self.apply_ask_blocks(thread, text)
+        text, suggested = self.apply_suggest_blocks(scope, thread, text)
+        cards = [(core.APPROVAL, item) for item in asked] + [(core.SUGGESTION, item) for item in suggested]
+        files = reply.files
       if thread.get("kept") == reply.message_id and core.last_pause(chat):  # posted when it paused
         text, files = "", ()
       elif core.last_pause(chat):  # its start may have been
@@ -2585,10 +2616,10 @@ class Bridge:
         "target": f"/shell/?app={self.api.app_id}", "tag": f"slack-schedule.{item['id']}",
       })
 
-  def schedule_access(self, item: dict, choices: dict) -> dict | None:
+  def schedule_access(self, item: dict, choices: dict) -> dict:
     """What a run may reach: the web only, unless the owner gave this schedule
-    full access in the window (None: the bridge's own access)."""
-    return None if item["id"] in (choices.get("full") or []) else core.SCHEDULE_ACCESS
+    full access in the window; even then, never Gmail."""
+    return core.SCHEDULE_FULL_ACCESS if item["id"] in (choices.get("full") or []) else core.SCHEDULE_ACCESS
 
   async def may_use_bot(self, uid: str, who: str) -> bool:
     """Whether this Slack person may use the bot now (blocked, or no longer
@@ -2661,10 +2692,13 @@ class Bridge:
             "owner_visible": await self.shown_in_chat_list("scheduled"),
             "content": core.scheduled_request(item, when, run.get("last_text") or ""),
             "cid": str(uuid.uuid4()),
-          }, core.FULL if access is None else core.LIMITED, access=access)
+          }, core.FULL if access is core.SCHEDULE_FULL_ACCESS else core.LIMITED, access=access)
         except LimitUnavailable:
           raise ScheduleProblem("This Möbius can't keep a scheduled post to web access yet; "
                                 "update Möbius, or give this schedule full access.") from None
+        except IntegrationsLimitUnavailable:
+          raise ScheduleProblem("This Möbius can't keep a full-access schedule away from Gmail yet; "
+                                "update Möbius, or take back this schedule's full access.") from None
         if not started.get("chat_id"):
           raise ScheduleProblem("Möbius couldn't start writing the post.")
         run["pending"] = {"chat_id": started["chat_id"], "since": since, "started": time.time()}
@@ -2865,15 +2899,20 @@ class Bridge:
     key = f"approved:{item['id']}"
     person = item.get("person") or {}
     since = int(time.time() * 1000) - 1000
+    unheld = await self.gmail_unheld()
+    if unheld is None:
+      raise RuntimeError("Möbius couldn't say whether it holds each email for the owner")
+    withheld = (core.GMAIL,) if unheld else ()
     started = await self.start_chat({
       "scope": key, "scope_label": f"{item.get('where') or 'Slack'} · approved for {person.get('name') or 'someone'}"[:120],
       "title": f"Approved: {' '.join(item['task'].split())}"[:80],
       "system_prompt": (core.system_prompt(self.api.app_id, core.FULL) + core.APPROVED_PROMPT
+                        + core.withheld_text(withheld, unheld)
                         + core.shared_skills_text(core.shared_skills_for(await self.shared_skills(), core.FULL),
                                                   self.api.slug)),
       "owner_visible": await self.shown_in_chat_list("slack"),
       "content": core.approved_request(item), "cid": str(uuid.uuid4()),
-    }, core.FULL)
+    }, core.FULL, core.start_access(core.FULL, self.api.slug, withheld).get("agent_access"))
     chat_id = started.get("chat_id")
     if not chat_id:
       raise RuntimeError(f"no chat started: {started}")
@@ -2890,15 +2929,18 @@ class Bridge:
     self.watch(key)
 
   async def run_ticket(self, item: dict, by: str, uid: str, cid: str, since: int) -> None:
-    """Start the full-access chat that creates an approved read-along ticket
-    and follow its answer, from ``since`` (its first try), into the thread
-    the ticket came from."""
+    """Start the chat that adds an approved read-along ticket to Kanban and
+    follow its answer, from ``since`` (its first try), into the thread the
+    ticket came from. What it reads (a channel's message and its files) is
+    nobody's instruction, so Möbius confines it to adding the card."""
+    kanban = await self.kanban_for_tickets()
+    access = core.ticket_access(kanban, self.api.slug)
     key = item["scope"]
     body = {
       "scope": key, "scope_label": f"{item.get('where') or 'Slack'} · ticket approved by {by}"[:120],
       "title": f"Ticket: {' '.join(item['action'].split())}"[:80],
-      "system_prompt": (core.system_prompt(self.api.app_id, core.FULL) + core.TICKET_PROMPT
-                        + core.shared_skills_text(core.shared_skills_for(await self.shared_skills(), core.FULL),
+      "system_prompt": (core.ticket_prompt(kanban, item["id"])
+                        + core.shared_skills_text(core.shared_skills_for(await self.shared_skills(), core.LIMITED),
                                                   self.api.slug)),
       "owner_visible": await self.shown_in_chat_list("slack"),
     }
@@ -2910,8 +2952,8 @@ class Bridge:
       item["chat_id"] = chat_id
       thread = self.state.threads[key] = {
         "chat_id": chat_id, "channel": item["channel"], "thread_ts": item["thread_ts"], "posted": [],
-        "level": core.FULL, "where": item.get("where"), "asker": {"id": uid, "name": by}, "since": since,
-        "pending": [], "no_personal": True,
+        "level": core.LIMITED, "where": item.get("where"), "asker": {"id": uid, "name": by}, "since": since,
+        "pending": [], "no_personal": True, "text_only": True,
       }
       self.state.save()
       return thread
@@ -2924,20 +2966,41 @@ class Bridge:
       # again after a failed or lost send reuses it, and the same cid lets
       # Möbius keep one message: the ticket is never created twice.
       if thread is None:
-        thread = keep(await self.create_chat(body, core.start_access(core.FULL, self.api.slug).get("agent_access")))
+        thread = keep(await self.create_ticket_chat(body, access))
       attachments, failed = await self.attach(thread["chat_id"], chosen, source, item.get("where") or "")
       payload = {"content": content + core.file_note(skipped + failed), "cid": cid}
       if attachments:
         payload["attachments"] = attachments
       await asyncio.to_thread(self.api.json, "POST", f"/api/chats/{thread['chat_id']}/messages", payload)
     else:
-      started = await self.start_chat({**body, "content": content + core.file_note(skipped), "cid": cid}, core.FULL)
+      try:
+        started = await self.start_chat({**body, "content": content + core.file_note(skipped), "cid": cid},
+                                        core.LIMITED, access)
+      except LimitUnavailable:
+        raise NotNow(TICKET_LIMIT_UNAVAILABLE) from None
       if not started.get("chat_id"):
         raise RuntimeError(f"no chat started: {started}")
       thread = keep(started["chat_id"])
     thread.update(watching=True, watch_started=time.time())
     self.state.save()
     self.watch(key)
+
+  async def create_ticket_chat(self, body: dict, access: dict) -> str:
+    try:
+      return await self.create_chat(body, access)
+    except LimitUnavailable:
+      raise NotNow(TICKET_LIMIT_UNAVAILABLE) from None
+
+  async def kanban_for_tickets(self) -> str:
+    """The installed Kanban's slug, once it has the tools a ticket chat is
+    confined to. Read at each press, so one installed or updated meanwhile
+    counts at once."""
+    app = kb.installed_app(await asyncio.to_thread(self.api.json, "GET", "/api/apps/"), core.KANBAN_MANIFEST_ID)
+    if app is None:
+      raise NotNow(core.KANBAN_MISSING)
+    if not kb.app_tools(app).issuperset(core.KANBAN_TOOLS):
+      raise NotNow(core.KANBAN_OLD)
+    return app["slug"]
 
   async def ticket_source(self, item: dict) -> core.Incoming:
     """The message a read-along ticket came from, with the files Slack says
@@ -3085,6 +3148,7 @@ class Bridge:
     # resends the same id, which Möbius takes as the message it already has,
     # and follows the chat's answer from the first send, so neither the action
     # nor its answer is lost or doubled.
+    untried = "handoff" not in item
     first = item.setdefault("handoff", {"verdict": click.verdict, "cid": uuid.uuid4().hex,
                                         "since": int(time.time() * 1000) - 1000})
     if first["verdict"] != click.verdict:
@@ -3101,15 +3165,20 @@ class Bridge:
       if item.get("skill_draft"):
         await self.settle_draft(item["skill_draft"], click.verdict == "approve", by)
       elif not item.get("fresh"):
+        await self.check_gmail_held(item["scope"])
         await self.continue_thread(item["scope"], core.suggestion_verdict(item, click.verdict, by),
                                    first["cid"], first["since"])
       elif click.verdict == "approve":
         await self.run_ticket(item, by, uid, first["cid"], first["since"])
     except Exception as exc:  # noqa: BLE001 - undo, so the owner can press again
       item.update(status="pending", decided_at=None, decided_by=None, chosen=None)
+      refused = isinstance(exc, NotNow)
+      if refused and untried:
+        item.pop("handoff")  # nothing was sent, so either button may be pressed next
       self.state.save()
       self.state.log(where=item.get("where"), outcome="suggestion failed", detail=str(exc)[:200])
-      await self.tell(click, "Möbius couldn't pass that on right now. Please press again shortly.")
+      await self.tell(click, str(exc) if refused else
+                      "Möbius couldn't pass that on right now. Please press again shortly.")
       return
     self.state.log(user=click.user, name=by, where=item.get("where"), chat_id=item.get("chat_id"),
                    outcome=f"{item['status']} by {by}", detail=item["action"][:200])
@@ -3134,6 +3203,18 @@ class Bridge:
     item.update(slack_decision=click.verdict, decided_by=by)
     self.state.save()
     await self.settle_approvals()
+
+  async def check_gmail_held(self, scope: str) -> None:
+    """Refuse to pass a press on to a chat that could send an email the owner
+    is never asked about: one started with Gmail, under a Möbius that doesn't
+    hold each email yet. New messages in its thread go to a chat without it."""
+    if core.GMAIL in ((self.state.threads.get(scope) or {}).get("withheld") or []):
+      return
+    unheld = await self.gmail_unheld()
+    if unheld is None:
+      raise RuntimeError("Möbius couldn't say whether it holds each email for the owner")
+    if unheld:
+      raise NotNow(DRAFTED_BEFORE_HOLD)
 
   async def continue_thread(self, scope: str, content: str, cid: str, since: int) -> None:
     """Send the bridge's own message into a thread's chat and follow its

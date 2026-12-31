@@ -153,17 +153,29 @@ def learn_access(memory: str | None = None) -> dict:
 MEMORY_MANIFEST_ID = "memory"
 
 
-def memory_slug(apps) -> str | None:
-  """The slug Möbius gave the Memory app, from the app list, or None when it
-  isn't installed. Matched by its manifest id; a bare "memory" slug counts
-  only when no app carries that id."""
+def installed_app(apps, manifest_id: str) -> dict | None:
+  """The app published under ``manifest_id``, from the app list, or None when
+  it isn't installed. An app whose bare slug is that id counts only when no
+  app carries the id."""
   if not isinstance(apps, list):
     return None
   live = [a for a in apps if isinstance(a, dict) and isinstance(a.get("slug"), str) and a["slug"]]
   for app in live:
-    if str(app.get("manifest_url") or "").endswith(f"#manifest-id={MEMORY_MANIFEST_ID}"):
-      return app["slug"]
-  return next((a["slug"] for a in live if a["slug"] == MEMORY_MANIFEST_ID), None)
+    if str(app.get("manifest_url") or "").endswith(f"#manifest-id={manifest_id}"):
+      return app
+  return next((a for a in live if a["slug"] == manifest_id), None)
+
+
+def memory_slug(apps) -> str | None:
+  """The slug Möbius gave the Memory app, or None when it isn't installed."""
+  return (installed_app(apps, MEMORY_MANIFEST_ID) or {}).get("slug")
+
+
+def app_tools(app: dict) -> set[str]:
+  """The names of the tools an installed app gives agents, as Möbius accepted
+  them when it was installed or updated."""
+  tools = ((app.get("capability_contract") or {}).get("agent") or {}).get("tools") or []
+  return {t["name"] for t in tools if isinstance(t, dict) and isinstance(t.get("name"), str)}
 
 
 LEARN_PROMPT = """\

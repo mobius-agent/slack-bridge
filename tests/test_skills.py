@@ -317,7 +317,8 @@ def test_an_approved_task_or_a_ticket_never_gets_a_learned_skill_nobody_kept(tmp
   for start in (ticket, approved):
     assert "- kanban: Kanban tickets" in start["system_prompt"]
     assert "Deploying to staging" not in start["system_prompt"] and "Learned skills" not in start["system_prompt"]
-    assert "agent_access" not in start
+  assert ticket["agent_access"] == core.ticket_access("kanban")   # its message is a channel's words
+  assert "agent_access" not in approved
 
 
 # Personal skills ----------------------------------------------------------------
