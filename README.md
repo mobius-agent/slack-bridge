@@ -445,8 +445,10 @@ even when someone asks plainly. Two people see an email before it leaves:
   change means a new draft. Text someone types that reads like a press reaches
   the agent marked as typed, and approves nothing.
 - **You allow the exact email.** After Send, Möbius reads the saved draft from
-  Gmail and shows the owner the whole email in Möbius, with **Allow** and
-  **Don't allow**. It is sent only on Allow, and only if the draft hasn't
+  Gmail and shows the owner the email in Möbius, with **Allow** and **Don't
+  allow**: who it goes to, its text and its files by name. The card says so when
+  something must be checked in Gmail first, such as a very long text or
+  formatting it can't show. It is sent only on Allow, and only if the draft hasn't
   changed since. Möbius enforces this on the call itself: through its Gmail tools
   an app's chat, or a helper it starts, can send nothing but a saved draft the
   owner allowed, whatever the agent was told, and
