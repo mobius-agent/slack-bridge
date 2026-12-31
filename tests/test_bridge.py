@@ -141,6 +141,8 @@ class FakeApi:
     if method == "GET" and path == f"/api/apps/{self.app_id}/connections":
       if self.connections is None:
         return 503, {}, b'{"detail":"unavailable"}'
+      if self.connections == "dropped":
+        raise ConnectionResetError("Connection reset by peer")
       return 200, {}, json.dumps({"connections": self.connections}).encode()
     # Files nobody saved don't exist, as in Möbius: no audience choice, no reset.
     if method == "GET" and path.endswith(("/integrations.json", "/team-reset.json")):

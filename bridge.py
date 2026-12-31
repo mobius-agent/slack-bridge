@@ -945,10 +945,10 @@ class Bridge:
     Full chat starts. Möbius holds each email itself; this only keeps Gmail
     from chats on a Möbius that doesn't yet."""
     def read():
-      status, _, payload = self.api.request("GET", f"/api/apps/{self.api.app_id}/connections")
       try:
+        status, _, payload = self.api.request("GET", f"/api/apps/{self.api.app_id}/connections")
         return core.gmail_unheld(json.loads(payload)) if status == 200 else None
-      except ValueError:
+      except Exception:  # noqa: BLE001 - a dropped connection or an unreadable answer: can't say
         return None
     return await asyncio.to_thread(read)
 
@@ -1319,8 +1319,12 @@ class Bridge:
     for old in list(chats)[:-core.MAX_CHAT_CHANNELS]:
       chats.pop(old)
     self.state.save()
-    await asyncio.to_thread(
-      self.api.request, "PUT", f"/api/storage/apps/{self.api.app_id}/{core.CHAT_CHANNELS_FILE}", {"chats": chats})
+    try:
+      await asyncio.to_thread(
+        self.api.request, "PUT", f"/api/storage/apps/{self.api.app_id}/{core.CHAT_CHANNELS_FILE}", {"chats": dict(chats)})
+    except Exception as exc:  # noqa: BLE001 - the chat goes on without learned skills
+      self.state.log(where=channel, chat_id=chat_id, outcome="learned skills not opened to this chat",
+                     detail=f"{type(exc).__name__}: {str(exc)[:150]}")
 
   async def create_chat(self, body: dict, wanted: dict | None, channel: str = "") -> str:
     """Create a scoped chat without a turn, confined to ``wanted`` when given.
@@ -3987,6 +3991,9 @@ class Bridge:
     record["at"] = int(time.time())
     w.pop("pending", None)
     w["last"] = record
+    # A look needs its place only while it runs; kept, looks would push out
+    # the Limited threads people still use (MAX_CHAT_CHANNELS).
+    self.state.data["skill_chats"].pop(record.get("chat_id"), None)
     self.note_spend(record.get("chat_id"), "reading")
     self.state.log(where=where, chat_id=record.get("chat_id"), outcome=f"watching: {record['outcome']}",
                    detail=record.get("detail", ""))

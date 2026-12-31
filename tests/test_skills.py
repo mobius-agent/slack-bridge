@@ -254,6 +254,25 @@ def test_a_learned_skill_nobody_shared_reaches_only_its_channels_confined_chats(
     assert not found and "staging job" not in text and "Deploying" not in text
 
 
+def test_a_limited_person_is_answered_when_the_chats_channel_cannot_be_saved(tmp_path):
+  api, b = skills_bridge(tmp_path, access=[{"id": "UBEN", "name": "Ben", "level": "limited"}])
+  api.users["UBEN"] = {"id": "UBEN", "team_id": "T1", "profile": {"display_name": "ben"}}
+  request = api.request
+
+  def dropped(method, path, body=None, **kw):
+    if path.endswith(core.CHAT_CHANNELS_FILE):
+      raise ConnectionResetError("Connection reset by peer")
+    return request(method, path, body, **kw)
+  api.request = dropped
+
+  async def flow():
+    await b.on_event(ev(type="app_mention", user="UBEN", text=f"<@{BOT}> hi", ts="1.0", channel="CDEV"))
+    api.answer("chat-1", "Hi.")
+    await settle(b)
+  asyncio.run(flow())
+  assert len(starts(api)) == 1 and "Hi." in json.dumps(api.calls[-3:])
+
+
 def test_the_service_takes_the_chat_from_the_call_not_from_the_agents_words(tmp_path, monkeypatch):
   import service
   storage = write_skills(tmp_path, {"deploy.md": LEARNED})

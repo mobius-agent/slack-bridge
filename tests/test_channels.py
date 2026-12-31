@@ -455,6 +455,22 @@ def test_a_look_runs_hidden_and_web_only_and_says_nothing_when_it_has_nothing(tm
   assert w["buffer"] == [] and w["looks"] == 1 and w["last"]["outcome"] == "nothing to add"
 
 
+def test_a_finished_look_leaves_no_place_in_the_list_of_chats_and_their_channels(tmp_path):
+  used = {f"limited-{n}": "CDEV" for n in range(core.MAX_CHAT_CHANNELS - 1)}
+
+  def before(b):
+    b.state.data["skill_chats"] = dict(used)
+    answer = b.api.json
+    # As in Möbius, starting a created chat's scope keeps that chat.
+    b.api.json = lambda method, path, body=None: (
+      {**answer(method, path, body), **({"id": "chat-1"} if path == "/api/app-chats" else {})})
+  api, b = look(tmp_path, core.NOTHING, before=before)
+  [saved] = [body["chats"] for m, p, body in api.mobius if m == "PUT" and p.endswith(core.CHAT_CHANNELS_FILE)]
+  assert len(saved) == core.MAX_CHAT_CHANNELS   # the look has its place while it runs ...
+  assert b.watch_state("CDEV")["last"]["outcome"] == "nothing to add"
+  assert b.state.data["skill_chats"] == used    # ... and gives it back, so no thread in use is pushed out
+
+
 def test_a_look_parked_for_memory_waits_for_its_answer_instead_of_failing(tmp_path):
   api, b = bridge_with(tmp_path, owner={"watched": ["CDEV"]})
   api.access = {"allowed": [ANA], "blocked": []}

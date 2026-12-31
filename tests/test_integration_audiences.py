@@ -118,11 +118,12 @@ def test_a_full_chat_gets_no_gmail_while_moebius_cannot_hold_each_email(tmp_path
   assert "isn't one of them" not in start["system_prompt"]
 
 
-def test_no_full_chat_starts_while_moebius_cannot_say_whether_it_holds_email(tmp_path):
+@pytest.mark.parametrize("answer", [None, "dropped"])
+def test_no_full_chat_starts_while_moebius_cannot_say_whether_it_holds_email(tmp_path, answer):
   api, b = make(tmp_path)
   b.bot_user = BOT
   api.access = {"allowed": [ANA], "blocked": []}
-  api.connections = None
+  api.connections = answer
   send(api, b)
   assert starts(api) == []
 
@@ -141,7 +142,8 @@ def test_an_approved_task_gets_no_gmail_while_moebius_cannot_hold_each_email(tmp
   assert len(starts(api)) == 1
 
 
-def test_a_press_never_reaches_a_chat_that_could_send_unseen_email(tmp_path):
+@pytest.mark.parametrize("answer", [None, "dropped"])
+def test_a_press_never_reaches_a_chat_that_could_send_unseen_email(tmp_path, answer):
   api, b = make(tmp_path)
   b.bot_user = BOT
   api.access = {"allowed": [ANA], "blocked": []}
@@ -156,7 +158,7 @@ def test_a_press_never_reaches_a_chat_that_could_send_unseen_email(tmp_path):
   assert sent == [] and b.state.data["suggestions"]["s1"]["status"] == "pending"
   assert "couldn't pass" not in json.dumps(api.calls[-1], ensure_ascii=False)
   assert "once the owner updates Möbius" in json.dumps(api.calls[-1], ensure_ascii=False)
-  api.connections = None   # Möbius couldn't say: nothing was sent, so either button still works
+  api.connections = answer   # Möbius couldn't say: nothing was sent, so either button still works
   asyncio.run(b.decide_suggestion(press, "Ana", "UANA"))
   assert "press again shortly" in json.dumps(api.calls[-1], ensure_ascii=False)
   assert "handoff" not in b.state.data["suggestions"]["s1"]
