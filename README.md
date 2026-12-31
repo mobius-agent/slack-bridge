@@ -221,8 +221,8 @@ Every channel the bot is in **learns** unless the owner switches it off under
   included) can shape it, so only confined chats get it: Limited chats and
   reading along, where Möbius limits what a chat can do whatever it is told.
   Their index lists it apart, as learned from its channel and not reviewed,
-  never as the owner's. Full chats, and the Full chats of approved tasks and
-  tickets, never see it. The **Skills** page marks it **Learned · not
+  never as the owner's. Full chats, also those of approved tasks, and ticket
+  chats never see it. The **Skills** page marks it **Learned · not
   reviewed**; **Share with everyone** removes the `added` and `learned_in`
   lines, and from then on it is an ordinary shared skill for everyone. A skill
   an earlier version learned doesn't say which channel it came from, so no
@@ -444,8 +444,9 @@ even when someone asks plainly. Two people see an email before it leaves:
 - **You allow the exact email.** After Send, Möbius reads the saved draft from
   Gmail and shows the owner the whole email in Möbius, with **Allow** and
   **Don't allow**. It is sent only on Allow, and only if the draft hasn't
-  changed since. Möbius enforces this on the call itself: an app's chat can send
-  nothing but a saved draft the owner allowed, whatever the agent was told, and
+  changed since. Möbius enforces this on the call itself: through its Gmail tools
+  an app's chat, or a helper it starts, can send nothing but a saved draft the
+  owner allowed, whatever the agent was told, and
   Google's **Always allow this tool** doesn't skip it. Nobody in Slack sees that
   card; the thread says while it waits, with a link to it, and then how it
   ended. Without an answer within 5 minutes nothing is sent, and the agent asks
@@ -463,6 +464,9 @@ even when someone asks plainly. Two people see an email before it leaves:
   seen by everyone there.
 - **Limited people** never reach Gmail, and the one-off chats that carry out
   an approval only send the email that was approved, on the same Möbius card.
+
+Full access still means what it says: such an agent works as the owner on their
+Möbius, beyond these tools too, so give Full only to people you trust with that.
 
 This needs a Möbius that shows the owner each email first. It says so in
 `GET /api/apps/{id}/connections` (`asks_before_sending` on Gmail), which the
@@ -626,7 +630,18 @@ support, and Kanban 0.9.0 or newer (see **Approve and Decline in Slack**).
 Email needs a Möbius that shows the owner each email before it is sent (see
 **Email**). Schedules the owner gave full access need one that accepts a chat
 naming only some connections, which keeps Gmail from them. Full people work on
-any Möbius that installs this version.
+any Möbius that installs this version, except one that can do neither while
+Gmail is on: there the bot asks for a Möbius update, or for Gmail to be turned
+off.
+
+### Updating from 0.33 or earlier
+
+Earlier versions gave some chats more than they get now, so the first run after
+the update leaves those chats behind. A ticket approved just before the update
+finishes in its old chat, but its answer is posted as text only and nothing
+continues it; one whose approval got no answer is closed, and the presser is told
+to look on the board first. A Limited thread gets a new chat with its next
+message, because its old one was told other channels' learned skills.
 
 ## Setup
 

@@ -183,6 +183,13 @@ class FakeApi:
     return [p for m, p in self.calls if m == "chat.postMessage"]
 
 
+async def started(api, chat_id="chat-1"):
+  """Wait until the bridge has started this chat."""
+  async with asyncio.timeout(5):
+    while chat_id not in api.chats:
+      await asyncio.sleep(0.005)
+
+
 @pytest.fixture(autouse=True)
 def fast(monkeypatch):
   monkeypatch.setattr(bridge, "POLL_SECONDS", 0.01)

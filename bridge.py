@@ -198,6 +198,15 @@ LIMIT_UNAVAILABLE = ("Your access to this bot is Limited, and this Möbius can't
                      "yet, so I didn't start. Ask the owner to update Möbius.")
 TICKET_LIMIT_UNAVAILABLE = ("I can't add the ticket: this Möbius can't keep the chat that adds it to Kanban "
                             "alone yet. Ask the owner to update Möbius, then press again.")
+GMAIL_HOLD_UNAVAILABLE = (
+  "This Möbius can't show the owner each email before it is sent, and can't keep Gmail from this "
+  "chat either, so I didn't start. Ask the owner to update Möbius, or to turn off Gmail in "
+  "Möbius for Slack › Integrations.")
+TICKET_BEFORE_UPDATE = (
+  "This ticket was approved just before Möbius for Slack was updated, so it may already be on your "
+  "Kanban board, and I won't add it twice. If it isn't there, @mention me and ask for it.")
+CARD_BEFORE_UPDATE = ("This card is from before Möbius for Slack was updated, so I didn't pass it on. If it's "
+                      "still needed, @mention me and ask for it.")
 DRAFTED_BEFORE_HOLD = ("I can't pass that on: this conversation could send email without the owner seeing it "
                        "first, and this Möbius can't hold it for them yet. Ask again in the thread; "
                        "email works once the owner updates Möbius.")
@@ -579,11 +588,30 @@ class State:
     self.data.setdefault("skill_chats", {})     # confined chat id -> its channel, for the read_skill tool
     self.data.setdefault("full_posts", {})      # thread scope -> when a Full person's schedule posted it
     self.data.pop("chat_channels", None)        # where each chat was, for knowledge pages (gone since 0.19.0)
+    if not self.data.setdefault("narrowed", False):
+      self.narrow()
     if "usage" not in self.data:                # {since, days: {YYYY-MM-DD: counts}}, for the Usage page
       seed = [e for e in reversed(self.data["activity"]) if e.get("at")]
       self.data["usage"] = {"since": min((e["at"] for e in seed), default=int(time.time())), "days": {}}
       for entry in seed:
         self.tally(entry)
+
+  def narrow(self) -> None:
+    """Once, on the first run of 0.34.0: mark what earlier versions left in
+    chats that reach further than such chats do now. A ticket's chat had full
+    access: its answer is posted as text only and nothing continues it. A
+    Limited chat was told every channel's learned skills: its thread gets a
+    new chat with the next message."""
+    for key, thread in self.data["threads"].items():
+      if key.startswith("ticket:"):
+        thread.update(text_only=True, outdated=True)
+      elif thread.get("level") not in (None, core.FULL):
+        thread["outdated"] = True
+    for item in self.data["suggestions"].values():
+      # Pressed already but still open (a lost answer), or suggested by a ticket's own chat.
+      if (item.get("scope") or "").startswith("ticket:") and ("handoff" in item or not item.get("fresh")):
+        item["outdated"] = True
+    self.data["narrowed"] = True
 
   def save(self) -> None:
     tmp = self.path.with_suffix(".tmp")
@@ -1706,6 +1734,9 @@ class Bridge:
     where = await self.where(msg)
     await self.react(True, msg.channel, msg.ts)
     thread = self.state.threads.get(key)
+    renewed = bool(thread and thread.get("outdated") and not thread.get("watching"))
+    if renewed:
+      thread = None  # State.narrow
     # A new chat learns who it is with from its standing instructions; after
     # that, only someone other than the last person to write is named.
     newcomer = thread is not None and (thread.get("asker") or {}).get("id") != msg.user
@@ -1743,7 +1774,8 @@ class Bridge:
         channel = "" if msg.is_dm else msg.channel
         shared = core.shared_skills_for(await self.shared_skills(), level, channel)
         body = {
-          "scope": key, "scope_label": label, "title": title,
+          # The scope names one chat to Möbius, so a renewed thread needs another.
+          "scope": f"{key}:2" if renewed else key, "scope_label": label, "title": title,
           "system_prompt": core.conversation_prompt(
             self.api.app_id, level, who=core.sender(user, msg.user), where=where,
             notes=[] if msg.is_dm else core.notes_for(self.notes(msg.channel), level),
@@ -1792,6 +1824,7 @@ class Bridge:
                      else str(exc)[:200])
       self.state.save()
       await self.post(msg.channel, msg.thread_ts, LIMIT_UNAVAILABLE if unenforced else
+                      GMAIL_HOLD_UNAVAILABLE if kept and unheld else
                       INTEGRATIONS_LIMIT_UNAVAILABLE if kept else
                       "Möbius couldn't take this request right now. Please try again shortly.")
       return
@@ -2043,7 +2076,7 @@ class Bridge:
     else:
       thread["keep_due"] = time.time() + NOTICE_RETRY_SECONDS
     self.state.save()
-    if out and reply.files:
+    if out and reply.files and not thread.get("text_only"):
       await self.post_files(thread, reply.files)
 
   @staticmethod
@@ -2903,7 +2936,7 @@ class Bridge:
     if unheld is None:
       raise RuntimeError("Möbius couldn't say whether it holds each email for the owner")
     withheld = (core.GMAIL,) if unheld else ()
-    started = await self.start_chat({
+    body = {
       "scope": key, "scope_label": f"{item.get('where') or 'Slack'} · approved for {person.get('name') or 'someone'}"[:120],
       "title": f"Approved: {' '.join(item['task'].split())}"[:80],
       "system_prompt": (core.system_prompt(self.api.app_id, core.FULL) + core.APPROVED_PROMPT
@@ -2912,7 +2945,12 @@ class Bridge:
                                                   self.api.slug)),
       "owner_visible": await self.shown_in_chat_list("slack"),
       "content": core.approved_request(item), "cid": str(uuid.uuid4()),
-    }, core.FULL, core.start_access(core.FULL, self.api.slug, withheld).get("agent_access"))
+    }
+    try:
+      started = await self.start_chat(body, core.FULL,
+                                      core.start_access(core.FULL, self.api.slug, withheld).get("agent_access"))
+    except IntegrationsLimitUnavailable:
+      raise RuntimeError(GMAIL_HOLD_UNAVAILABLE) from None
     chat_id = started.get("chat_id")
     if not chat_id:
       raise RuntimeError(f"no chat started: {started}")
@@ -3139,6 +3177,12 @@ class Bridge:
     if item.get("status") != "pending":
       await self.tell(click, f"This suggestion was already {item.get('status')}.")
       return
+    if item.get("outdated"):  # State.narrow
+      item["status"] = "expired"
+      self.state.save()
+      await self.close_card(core.SUGGESTION, item)
+      await self.tell(click, TICKET_BEFORE_UPDATE if item.get("fresh") else CARD_BEFORE_UPDATE)
+      return
     if not core.verdict_fits(item, click.verdict):
       await self.tell(click, "That button doesn't belong to this suggestion, so nothing was done.")
       return
@@ -3165,9 +3209,14 @@ class Bridge:
       if item.get("skill_draft"):
         await self.settle_draft(item["skill_draft"], click.verdict == "approve", by)
       elif not item.get("fresh"):
-        await self.check_gmail_held(item["scope"])
-        await self.continue_thread(item["scope"], core.suggestion_verdict(item, click.verdict, by),
-                                   first["cid"], first["since"])
+        try:
+          await self.check_gmail_held(item["scope"])
+        except NotNow:
+          if click.verdict != "decline":
+            raise  # a decline needs no turn there: the card closes, and that is all
+        else:
+          await self.continue_thread(item["scope"], core.suggestion_verdict(item, click.verdict, by),
+                                     first["cid"], first["since"])
       elif click.verdict == "approve":
         await self.run_ticket(item, by, uid, first["cid"], first["since"])
     except Exception as exc:  # noqa: BLE001 - undo, so the owner can press again
@@ -3941,7 +3990,7 @@ class Bridge:
   async def suggest_tickets(self, channel: str, where: str, tickets: list, messages: list) -> int:
     """Post each ticket a look suggested in its message's thread with the
     Approve and Decline buttons. Nothing is created until someone with Full
-    access approves; then a fresh full-access chat creates the card."""
+    access approves; then a chat confined to Kanban adds the card."""
     by_ts = {m["ts"]: m for m in messages}
     suggestions = self.state.data["suggestions"]
     posted = 0
@@ -4055,8 +4104,11 @@ class Bridge:
       record["chat_id"] = pending["chat_id"]
       text = await self.scheduled_text(pending)
       saved = kb.saved_count(text) if pending.get("memory") else 0
-      taken = {s["title"] for s in await self.shared_skills()} | {s["name"] for s in await self.shared_skills()}
-      taken |= {d["title"] for d in self.state.data["drafts"].values() if d.get("status") in ("pending", "added")}
+      # Another channel's unshared skill never costs this one its own.
+      known = [s for s in await self.shared_skills() if s.get("reviewed", True) or s.get("learned_in") == channel]
+      taken = {s["title"] for s in known} | {s["name"] for s in known}
+      taken |= {d["title"] for d in self.state.data["drafts"].values()
+                if d.get("status") in ("pending", "added") and d.get("channel") == channel}
       taken |= set(kb.dismissed_titles(self.state.data["drafts"], channel))
       drafts = kb.parse_drafts(text, taken)
       added = await self.add_learned_skills(channel, where, drafts) if drafts else 0

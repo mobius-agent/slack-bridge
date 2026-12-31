@@ -7,6 +7,7 @@ Run: python3 -m pytest -q tests  (from the app folder)
 import asyncio
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -784,3 +785,76 @@ def test_an_approval_card_links_to_moebius_and_a_suggestion_does_not():
   [plain] = [b for b in core.card_blocks(core.SUGGESTION, {"id": "s1", "action": "x"})
              if b["type"] == "context"]
   assert "Open in Möbius" not in plain["elements"][0]["text"]
+
+
+# Updating from a version whose ticket chats had full access --------------------------
+
+def updated(tmp_path, api, b):
+  """The same job on its first run after the update."""
+  b.state.data.pop("narrowed")
+  b.state.save()
+  after = bridge.Bridge(api, bridge.State(b.state.path), origin="https://m.example")
+  after.bot_user, after.team_id = BOT, "T1"
+  return after
+
+
+def old_ticket_thread(b, item, **extra):
+  b.state.threads[item["scope"]] = {
+    "chat_id": "chat-old", "channel": "CDEV", "thread_ts": "94.0", "posted": [], "level": "full",
+    "where": "#dev", "asker": {"id": "UADA", "name": "Ada"}, "since": 1, "pending": [], "no_personal": True, **extra}
+
+
+@pytest.mark.parametrize("kept", [True, False])
+@pytest.mark.parametrize("verdict", ["approve", "decline"])
+def test_a_ticket_left_open_by_an_earlier_version_never_reaches_its_full_chat(tmp_path, kept, verdict):
+  api, b = read_along_ticket(tmp_path, source_with_a_file())
+  [card] = cards(api)
+  [item] = b.state.data["suggestions"].values()
+  item["handoff"] = {"verdict": "approve", "cid": "c1", "since": 1}
+  if kept:
+    old_ticket_thread(b, item)
+  b = updated(tmp_path, api, b)
+  before = len(api.mobius)
+  asyncio.run(b.on_click(click(card, verdict=verdict)))
+  assert not [p for m, p, _ in api.mobius[before:] if p.startswith("/api/app-chats") or p.endswith("/messages")]
+  assert "may already be on your Kanban board" in calls(api, "chat.postEphemeral")[-1]["text"]
+  [item] = b.state.data["suggestions"].values()
+  assert item["status"] == "expired" and calls(api, "chat.update")
+
+
+def test_a_ticket_still_running_at_the_update_posts_text_and_starts_nothing(tmp_path):
+  api, b = read_along_ticket(tmp_path)
+  [item] = b.state.data["suggestions"].values()
+  old_ticket_thread(b, item, watching=True, watch_started=time.time())
+  item["status"] = "approved"
+  api.chats["chat-old"] = {"running": True, "messages": []}
+  b = updated(tmp_path, api, b)
+
+  async def flow():
+    b.watch(item["scope"])
+    api.answer("chat-old", "Added it.\n" + suggest_block())
+    await settle(b)
+  asyncio.run(flow())
+  assert calls(api, "chat.postMessage")[-1]["blocks"][0]["text"].strip() == "Added it."
+  assert len(b.state.data["suggestions"]) == 1
+
+
+def test_a_card_an_earlier_ticket_chat_posted_is_closed_not_passed_on(tmp_path):
+  api, b = read_along_ticket(tmp_path)
+  [card] = cards(api)
+  [item] = b.state.data["suggestions"].values()
+  item.pop("fresh")   # suggested by the ticket's chat itself
+  old_ticket_thread(b, item)
+  b = updated(tmp_path, api, b)
+  asyncio.run(b.on_click(click(card)))
+  assert not [p for m, p, _ in api.mobius if p.endswith("/messages")]
+  assert "from before Möbius for Slack was updated" in calls(api, "chat.postEphemeral")[-1]["text"]
+
+
+def test_a_ticket_never_pressed_before_the_update_goes_ahead_confined(tmp_path):
+  api, b = read_along_ticket(tmp_path)
+  [card] = cards(api)
+  b = updated(tmp_path, api, b)
+  asyncio.run(b.on_click(click(card)))
+  [start] = [body for m, p, body in api.mobius if p == "/api/app-chats/start"]
+  assert start["agent_access"] == core.ticket_access("kanban")

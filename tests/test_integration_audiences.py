@@ -408,3 +408,29 @@ def test_access_and_audience_changing_together_while_a_message_waited_is_decided
   asyncio.run(flow())
   # Never moved to an unrestricted Full chat: she is decided again as she is now.
   assert not [s for s in starts(api) if "agent_access" not in s]
+
+
+def test_a_moebius_that_can_neither_hold_email_nor_keep_gmail_back_says_so(tmp_path):
+  api, b = make(tmp_path)
+  b.bot_user = BOT
+  api.access = {"allowed": [ANA], "blocked": []}
+  unheld(api)
+  api.old_moebius = True
+  send(api, b)
+  assert starts(api) == []
+  [post] = api.posts()
+  assert "turn off Gmail" in post["blocks"][0]["text"] and "chose who can use" not in post["blocks"][0]["text"]
+
+
+def test_declining_a_draft_from_before_the_hold_closes_it(tmp_path):
+  api, b = make(tmp_path)
+  b.bot_user = BOT
+  api.access = {"allowed": [ANA], "blocked": []}
+  send(api, b)
+  item = b.state.data["suggestions"]["s1"] = {
+    "id": "s1", "scope": "slack:T1:DANA:2.0", "status": "pending", "action": "Send this email.",
+    "why": "", "asked_at": time.time(), "channel": "DANA", "card": {"channel": "DANA", "ts": "5.0"}}
+  unheld(api)
+  asyncio.run(b.decide_suggestion(core.Click("UANA", "decline", core.SUGGESTION, "s1", "DANA", "5.0", "2.0"),
+                                  "Ana", "UANA"))
+  assert item["status"] == "declined" and not [p for m, p, _ in api.mobius if p.endswith("/messages")]

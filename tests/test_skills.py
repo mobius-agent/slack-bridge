@@ -677,3 +677,27 @@ def test_a_failed_shared_skills_read_is_not_retried_by_every_new_chat(tmp_path, 
   monkeypatch.setattr(bridge.time, "time", lambda: 1000.0 + bridge.SHARED_SKILLS_RETRY_SECONDS)
   asyncio.run(b.shared_skills())
   assert len([p for m, p, _ in api.mobius if "/apps-list/" in p and "/skills/" in p]) == 2
+
+
+def test_a_limited_thread_from_before_the_update_gets_a_new_chat_with_its_next_message(tmp_path):
+  api, b = make(tmp_path)
+  b.bot_user = BOT
+  api.access = {"allowed": [{"id": "UANA", "name": "Ana", "level": "limited"}], "blocked": []}
+
+  def ask(ts, thread_ts=None):
+    async def flow():
+      await b.on_event(ev(type="app_mention", user="UANA", text=f"<@{BOT}> hi", ts=ts, channel="CDEV",
+                          **({"thread_ts": thread_ts} if thread_ts else {})))
+      api.answer(f"chat-{len(starts(api))}", "Hi.", mid=f"a{ts}")
+      await settle(b)
+    asyncio.run(flow())
+  ask("1.0")
+  key = "slack:T1:CDEV:1.0:limited"
+  b.state.data.pop("narrowed")
+  b.state.save()
+  b.state = bridge.State(b.state.path)
+  assert b.state.threads[key]["outdated"]
+  ask("2.0", "1.0")
+  first, second = starts(api)
+  assert (first["scope"], second["scope"]) == (key, f"{key}:2")
+  assert b.state.threads[key]["chat_id"] == "chat-2" and "outdated" not in b.state.threads[key]

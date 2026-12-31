@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bridge  # noqa: E402
 import bridge_core as core  # noqa: E402
-from test_bridge import BOT, MEMBER, ev, fast, make, settle  # noqa: E402,F401
+from test_bridge import BOT, MEMBER, ev, fast, make, settle, started  # noqa: E402,F401
 
 ANA = {"id": "UANA", "name": "Ana Kovač", "level": "full"}
 BEN = {"id": "UBEN", "team_id": "T9", "profile": {"display_name": "ben", "real_name": "Ben"}}   # another organisation: needs the owner's Allow
@@ -436,7 +436,7 @@ def look(tmp_path, answer, offers=0, review_bot=None, before=None):
     w = b.watch_state("CDEV")
     w["offers"] = max(offers, w.get("offers", 0))
     await b.tick_watch(now=time.time() + core.WATCH_SETTLE_SECONDS + 95)
-    await asyncio.sleep(0.05)
+    await started(api)
     api.answer("chat-1", answer)
     await asyncio.wait_for(b.look_tasks["CDEV"], 3)
 
@@ -621,7 +621,7 @@ def test_a_look_knows_each_writers_time_zone_so_it_can_assume_their_city(tmp_pat
 
   async def flow():
     await b.tick_watch()
-    await asyncio.sleep(0.05)
+    await started(api)
     api.answer("chat-1", core.NOTHING)
     await asyncio.wait_for(b.look_tasks["CDEV"], 3)
 

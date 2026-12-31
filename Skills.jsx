@@ -428,7 +428,7 @@ export function Skills({ shared, channels, drafts }) {
                     {s.learnedFrom && (
                       <div className="sbk-meta">
                         Learned from {s.learnedFrom}.{s.auto
-                          ? s.learnedIn
+                          ? s.learnedIn && s.for !== 'full'
                             ? ' Until you share it, only Limited chats and reading along in that channel use it.'
                             : ' Until you share it, no chat uses it.'
                           : ''}
@@ -452,7 +452,7 @@ export function Skills({ shared, channels, drafts }) {
                         {s.auto && (
                           <button type="button" className="sb-btn" disabled={shared.busy || !!editing}
                             onClick={() => shared.save({ ...s, audience: s.for, auto: false })}>
-                            <Check width={14} height={14} aria-hidden="true" />Share with everyone
+                            <Check width={14} height={14} aria-hidden="true" />{s.for === 'full' ? 'Share with Full access' : 'Share with everyone'}
                           </button>
                         )}
                         <button type="button" className="sb-btn quiet" disabled={shared.busy || !!editing}
