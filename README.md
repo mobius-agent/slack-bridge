@@ -456,7 +456,7 @@ even when someone asks plainly. Two people see an email before it leaves:
   forwarded with its attachments.
 - **At most 5,000 characters.** A draft is never cut short: one that is
   longer isn't posted, and the thread shows a note instead.
-- **Never from a schedule.** Scheduled posts can't reach Gmail, also with full
+- **Never from a schedule.** Scheduled posts get no Gmail, also with full
   access.
 - **Full people can read your mail.** Gmail gives a Full chat your whole
   mailbox, not just sending: people with Full access can ask the bot to

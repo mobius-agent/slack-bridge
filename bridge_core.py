@@ -2995,9 +2995,10 @@ Someone with full access approved, in Slack, one Kanban ticket that Möbius for 
 Slack suggested while reading along in a channel. Do exactly that and nothing \
 more: add the one card. You can only list the owner's boards and add a card.
 
-Use {list_boards} to find the board and list that fit (one that can take \
-cards; when none clearly fits, the first of them and its first list). Skip \
-boards that are shared with other people unless the ticket names one. Then \
+Use {list_boards} to find the board and list that fit, among those that can \
+take cards. Prefer a board that isn't shared with other people, unless a \
+shared one plainly fits the ticket better; when none clearly fits, take the \
+first and its first list. Then \
 call {add_card} once with requestId "{request_id}". If its answer is unclear, \
 call it again with that same requestId, which never makes a second card. Files \
 attached to this message came with the Slack message the ticket is about: name \
