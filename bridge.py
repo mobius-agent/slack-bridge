@@ -207,6 +207,7 @@ TICKET_BEFORE_UPDATE = (
   "Kanban board, and I won't add it twice. If it isn't there, @mention me and ask for it.")
 CARD_BEFORE_UPDATE = ("This card is from before Möbius for Slack was updated, so I didn't pass it on. If it's "
                       "still needed, @mention me and ask for it.")
+TRY_AGAIN = "Möbius couldn't pass that on right now. Please press again shortly."
 DRAFTED_BEFORE_HOLD = ("I can't pass that on: this conversation could send email without the owner seeing it "
                        "first, and this Möbius can't hold it for them yet. Ask again in the thread; "
                        "email works once the owner updates Möbius.")
@@ -1806,6 +1807,8 @@ class Bridge:
         thread = {"chat_id": chat_id, "channel": msg.channel, "dm": msg.is_dm,
                   "thread_ts": msg.thread_ts, "posted": [], "level": level, "withheld": list(withheld),
                   "starter": {"id": msg.user, "name": core.display_name(user)}, "people": [msg.user]}
+        if renewed:  # what the old chat is still owed (a review's verdict) keeps its address
+          self.state.threads[f"{key}:1"] = self.state.threads[key]
         self.state.threads[key] = thread
         if chosen:
           await send(chat_id)
@@ -3033,7 +3036,11 @@ class Bridge:
     """The installed Kanban's slug, once it has the tools a ticket chat is
     confined to. Read at each press, so one installed or updated meanwhile
     counts at once."""
-    app = kb.installed_app(await asyncio.to_thread(self.api.json, "GET", "/api/apps/"), core.KANBAN_MANIFEST_ID)
+    try:
+      apps = await asyncio.to_thread(self.api.json, "GET", "/api/apps/")
+    except Exception as exc:  # noqa: BLE001 - nothing was sent yet
+      raise NotNow(TRY_AGAIN) from exc
+    app = kb.installed_app(apps, core.KANBAN_MANIFEST_ID)
     if app is None:
       raise NotNow(core.KANBAN_MISSING)
     if not kb.app_tools(app).issuperset(core.KANBAN_TOOLS):
@@ -3226,8 +3233,7 @@ class Bridge:
         item.pop("handoff")  # nothing was sent, so either button may be pressed next
       self.state.save()
       self.state.log(where=item.get("where"), outcome="suggestion failed", detail=str(exc)[:200])
-      await self.tell(click, str(exc) if refused else
-                      "Möbius couldn't pass that on right now. Please press again shortly.")
+      await self.tell(click, str(exc) if refused else TRY_AGAIN)
       return
     self.state.log(user=click.user, name=by, where=item.get("where"), chat_id=item.get("chat_id"),
                    outcome=f"{item['status']} by {by}", detail=item["action"][:200])
@@ -3261,7 +3267,7 @@ class Bridge:
       return
     unheld = await self.gmail_unheld()
     if unheld is None:
-      raise RuntimeError("Möbius couldn't say whether it holds each email for the owner")
+      raise NotNow(TRY_AGAIN)
     if unheld:
       raise NotNow(DRAFTED_BEFORE_HOLD)
 

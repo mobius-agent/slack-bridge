@@ -156,6 +156,10 @@ def test_a_press_never_reaches_a_chat_that_could_send_unseen_email(tmp_path):
   assert sent == [] and b.state.data["suggestions"]["s1"]["status"] == "pending"
   assert "couldn't pass" not in json.dumps(api.calls[-1], ensure_ascii=False)
   assert "once the owner updates Möbius" in json.dumps(api.calls[-1], ensure_ascii=False)
+  api.connections = None   # Möbius couldn't say: nothing was sent, so either button still works
+  asyncio.run(b.decide_suggestion(press, "Ana", "UANA"))
+  assert "press again shortly" in json.dumps(api.calls[-1], ensure_ascii=False)
+  assert "handoff" not in b.state.data["suggestions"]["s1"]
   del api.connections   # Möbius updated: the same press goes through
   asyncio.run(b.decide_suggestion(press, "Ana", "UANA"))
   assert len([p for m, p, _ in api.mobius if p.endswith("/messages")]) == 1

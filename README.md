@@ -324,7 +324,10 @@ its own chat, so a Limited chat never sees a Full chat's history.
   onto the card. What a channel wrote is nobody's instruction, so Möbius
   confines that chat to three tools: Kanban's `list_boards` and `add_card`, and
   this app's `read_skill`. Whatever the message or its files say, it can reach
-  nothing else, and nothing it writes sets up a schedule, note or request. This
+  nothing else, and nothing it writes sets up a schedule, note or request. It
+  does see the names of all your boards and lists. It is told never to name your
+  other boards in its reply, which the channel sees, and to prefer a board that
+  isn't shared with other people; those two are instructions, not limits. This
   needs Kanban 0.9.0 or newer: without it a press starts nothing, the card stays
   open, and the presser is told that someone with Full access can @mention the
   bot to install or update Kanban. Declining does nothing.
@@ -637,11 +640,16 @@ off.
 ### Updating from 0.33 or earlier
 
 Earlier versions gave some chats more than they get now, so the first run after
-the update leaves those chats behind. A ticket approved just before the update
+the update leaves those chats behind, with two exceptions below. A ticket approved just before the update
 finishes in its old chat, but its answer is posted as text only and nothing
 continues it; one whose approval got no answer is closed, and the presser is told
 to look on the board first. A Limited thread gets a new chat with its next
 message, because its old one was told other channels' learned skills.
+
+Two things carry over. A Full thread continues in its chat, which may already
+have read other people's messages as background; nothing new of theirs is added,
+and a new Slack thread starts clean. A full-access scheduled post that was being
+written during the update finishes with the access it started with.
 
 ## Setup
 

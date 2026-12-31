@@ -459,6 +459,7 @@ def test_a_ticket_chat_uses_the_name_this_install_gave_kanban(tmp_path):
   ([], "Kanban isn't installed"),
   ([{"slug": "kanban", "capability_contract": {"agent": {"tools": []}}}], "too old"),
   ([{"slug": "kanban", "capability_contract": None}], "too old"),
+  (None, "Please press again shortly"),
 ])
 def test_a_ticket_without_a_kanban_that_can_take_it_starts_nothing_and_stays_open(tmp_path, apps, said):
   api, b = read_along_ticket(tmp_path)

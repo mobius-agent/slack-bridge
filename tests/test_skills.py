@@ -679,7 +679,7 @@ def test_a_failed_shared_skills_read_is_not_retried_by_every_new_chat(tmp_path, 
   assert len([p for m, p, _ in api.mobius if "/apps-list/" in p and "/skills/" in p]) == 2
 
 
-def test_a_limited_thread_from_before_the_update_gets_a_new_chat_with_its_next_message(tmp_path):
+def test_a_limited_thread_from_before_the_update_gets_a_new_chat_with_its_next_message(tmp_path, monkeypatch):
   api, b = make(tmp_path)
   b.bot_user = BOT
   api.access = {"allowed": [{"id": "UANA", "name": "Ana", "level": "limited"}], "blocked": []}
@@ -701,3 +701,13 @@ def test_a_limited_thread_from_before_the_update_gets_a_new_chat_with_its_next_m
   first, second = starts(api)
   assert (first["scope"], second["scope"]) == (key, f"{key}:2")
   assert b.state.threads[key]["chat_id"] == "chat-2" and "outdated" not in b.state.threads[key]
+
+  # A review the old chat asked for still finds its way to the thread.
+  def completions(method, path, body):
+    rows = [{"key": "r", "chat_id": "chat-1", "pr": "team/repo#3", "verdict": "APPROVE",
+             "url": "https://github.com/team/repo/pull/3#pullrequestreview-1"}]
+    return 200, {}, json.dumps({"completions": rows if "chat-1" in body["chat_ids"] else []}).encode()
+  monkeypatch.setattr(api, "request", completions)
+  asyncio.run(b.deliver_review_completions())
+  assert "team/repo#3" in api.posts()[-1]["blocks"][0]["text"]
+  assert api.posts()[-1]["thread_ts"] == "1.0"

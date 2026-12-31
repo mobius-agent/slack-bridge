@@ -101,6 +101,8 @@ class FakeApi:
       return self.thread_reply_settings
     self.mobius.append((method, path, body))
     if method == "GET" and path == "/api/apps/":
+      if self.apps is None:
+        raise RuntimeError("GET /api/apps/ -> 503")
       return self.apps
     if path == "/api/app-chats/start":
       chat_id = f"chat-{len(self.chats) + 1}"
