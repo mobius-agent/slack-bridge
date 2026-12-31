@@ -11,13 +11,13 @@ import { ago, NOTE_LEVEL } from './Channels.jsx'
 // same way as a channel note.
 const SHARED_DIR = 'skills/shared'
 // Skills learning drafts are added straight away as shared skills (front
-// matter "added: automatically" and "learned_from"). Until the owner presses
-// Keep, which drops the "added" line, the job gives such a skill only to
-// confined chats (Limited and reading along), never to Full ones; editing
-// keeps both lines. Deleting one tells learning not to add it again. Drafts
-// suggested before that (skill-drafts.json) can still be answered: the job
-// carries out the owner's Add or Dismiss from skill-drafts-owner.json within
-// a minute, like a press in Slack.
+// matter "added: automatically", "learned_from" and "learned_in", the
+// channel's id). Until the owner presses Share with everyone, which drops the
+// "added" and "learned_in" lines, the job gives such a skill only to confined
+// chats (Limited and reading along) in that channel; editing keeps the lines.
+// Deleting one tells learning not to add it again. Drafts suggested before
+// that (skill-drafts.json) can still be answered: the job carries out the
+// owner's Add or Dismiss from skill-drafts-owner.json within a minute.
 const DRAFTS = 'skill-drafts.json'
 const DRAFTS_OWNER = 'skill-drafts-owner.json'
 const MAX_BODY = 20000
@@ -113,6 +113,7 @@ export function parseSkill(name, text) {
     when: meta.when || '',
     for: meta.for === 'full' ? 'full' : 'everyone',
     learnedFrom: meta.learned_from || '',
+    learnedIn: meta.learned_in || '',
     auto: meta.added === 'automatically',
     body: body.trim(),
   }
@@ -122,10 +123,10 @@ function oneLine(value) {
   return String(value || '').replace(/\s+/g, ' ').trim()
 }
 
-export function skillMarkdown({ title, when, audience, learnedFrom, auto, body }) {
+export function skillMarkdown({ title, when, audience, learnedFrom, learnedIn, auto, body }) {
   return ['---', `title: ${oneLine(title)}`, ...(oneLine(when) ? [`when: ${oneLine(when)}`] : []),
     `for: ${audience}`, ...(oneLine(learnedFrom) ? [`learned_from: ${oneLine(learnedFrom)}`] : []),
-    ...(auto ? ['added: automatically'] : []), '---', '', body.trim(), ''].join('\n')
+    ...(auto ? [`learned_in: ${oneLine(learnedIn)}`, 'added: automatically'] : []), '---', '', body.trim(), ''].join('\n')
 }
 
 function slugFor(title, taken) {
@@ -169,7 +170,7 @@ export function useSharedSkills() {
     try {
       await store.setText(`${SHARED_DIR}/${name}.md`, skillMarkdown(draft), { contentType: 'text/markdown;charset=utf-8' })
       const saved = { name, title: oneLine(draft.title), when: oneLine(draft.when), for: draft.audience,
-        learnedFrom: oneLine(draft.learnedFrom), auto: !!draft.auto, body: draft.body.trim() }
+        learnedFrom: oneLine(draft.learnedFrom), learnedIn: oneLine(draft.learnedIn), auto: !!draft.auto, body: draft.body.trim() }
       setSkills((now) => [...now.filter((s) => s.name !== name), saved].sort((a, b) => a.title.localeCompare(b.title)))
       setError('')
       setBusy(false)
@@ -281,7 +282,7 @@ function SkillForm({ initial, busy, onSave, onCancel }) {
 
   const submit = (event) => {
     event.preventDefault()
-    if (ready) onSave({ name: initial.name, title, when, audience, learnedFrom: initial.learnedFrom, auto: initial.auto, body })
+    if (ready) onSave({ name: initial.name, title, when, audience, learnedFrom: initial.learnedFrom, learnedIn: initial.learnedIn, auto: initial.auto, body })
   }
 
   return (
@@ -427,7 +428,10 @@ export function Skills({ shared, channels, drafts }) {
                     {s.learnedFrom && (
                       <div className="sbk-meta">
                         Learned from {s.learnedFrom}.{s.auto
-                          ? ' Until you keep it, only Limited chats and reading along use it; Full chats don’t.' : ''}
+                          ? s.learnedIn
+                            ? ' Until you share it, only Limited chats and reading along in that channel use it.'
+                            : ' Until you share it, no chat uses it.'
+                          : ''}
                       </div>
                     )}
                     <div>
@@ -448,7 +452,7 @@ export function Skills({ shared, channels, drafts }) {
                         {s.auto && (
                           <button type="button" className="sb-btn" disabled={shared.busy || !!editing}
                             onClick={() => shared.save({ ...s, audience: s.for, auto: false })}>
-                            <Check width={14} height={14} aria-hidden="true" />Keep
+                            <Check width={14} height={14} aria-hidden="true" />Share with everyone
                           </button>
                         )}
                         <button type="button" className="sb-btn quiet" disabled={shared.busy || !!editing}

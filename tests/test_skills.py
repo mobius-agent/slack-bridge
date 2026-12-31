@@ -8,6 +8,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bridge  # noqa: E402
@@ -34,12 +36,13 @@ title: Deploying to staging
 when: Someone asks to deploy
 for: everyone
 learned_from: #dev
+learned_in: CDEV
 added: automatically
 ---
 Merge to main, then run the staging job.
 """
-# The same skill once the owner pressed Keep: the window drops the "added" line.
-KEPT = LEARNED.replace("added: automatically\n", "")
+# The same skill once the owner shared it: the window drops both lines.
+KEPT = LEARNED.replace("learned_in: CDEV\nadded: automatically\n", "")
 
 
 def skills_bridge(tmp_path, shared=None, access=None):
@@ -87,7 +90,7 @@ def test_a_shared_skill_file_reads_its_front_matter_and_instructions():
   skill = core.parse_shared_skill("kanban-tickets.md", KANBAN)
   assert skill == {"name": "kanban-tickets", "title": "Kanban tickets",
                    "when": "Creating or changing Kanban cards", "for": "everyone",
-                   "reviewed": True, "learned_from": "",
+                   "reviewed": True, "learned_from": "", "learned_in": "",
                    "body": "Put tickets on the Team board and start every title with a verb."}
 
 
@@ -103,7 +106,7 @@ def test_a_full_only_shared_skill_never_reaches_a_confined_chat_or_a_look():
   assert [s["name"] for s in core.shared_skills_for(skills, core.FULL)] == ["k", "r"]
   for level in (core.LIMITED, core.WATCHING):
     assert [s["name"] for s in core.shared_skills_for(skills, level)] == ["k"]
-  look = core.watch_system_prompt("#dev", [], shared=skills)
+  look = core.watch_system_prompt("#dev", [], shared=core.shared_skills_for(skills, core.WATCHING))
   assert "- k: Kanban tickets" in look and "Release process" not in look
 
 
@@ -199,7 +202,7 @@ def test_every_new_chat_gets_the_shared_skills_its_level_may_see(tmp_path):
 
 
 
-def test_a_learned_skill_nobody_kept_reaches_only_confined_chats_and_says_so(tmp_path):
+def test_a_learned_skill_nobody_shared_reaches_only_its_channels_confined_chats(tmp_path):
   api, b = skills_bridge(tmp_path, shared={"kanban.md": KANBAN, "deploy.md": LEARNED},
                          access=[{"id": "UANA", "name": "Ana", "level": "full"},
                                  {"id": "UBEN", "name": "Ben", "level": "limited"}])
@@ -212,9 +215,20 @@ def test_a_learned_skill_nobody_kept_reaches_only_confined_chats_and_says_so(tmp
     await b.on_event(ev(type="app_mention", user="UBEN", text=f"<@{BOT}> hi", ts="2.0", channel="CDEV"))
     api.answer("chat-2", "Hi.")
     await settle(b)
+    # The same person in another channel, and in a direct message.
+    await b.on_event(ev(type="app_mention", user="UBEN", text=f"<@{BOT}> hi", ts="3.0", channel="COPS"))
+    api.answer("chat-3", "Hi.")
+    await settle(b)
+    await b.on_event(ev(type="message", channel_type="im", user="UBEN", text="hi", ts="4.0", channel="DBEN"))
+    api.answer("chat-4", "Hi.")
+    await settle(b)
 
   asyncio.run(flow())
-  full, limited = starts(api)
+  full, limited, *elsewhere = starts(api)
+  assert len(elsewhere) == 2
+  for start in elsewhere:
+    assert "- kanban: Kanban tickets" in start["system_prompt"]
+    assert "Deploying to staging" not in start["system_prompt"]
   # A Full chat runs as the owner: it never sees words nobody reviewed.
   assert "- kanban: Kanban tickets" in full["system_prompt"]
   assert "Deploying to staging" not in full["system_prompt"] and "Learned skills" not in full["system_prompt"]
@@ -223,17 +237,51 @@ def test_a_learned_skill_nobody_kept_reaches_only_confined_chats_and_says_so(tmp
   assert "- kanban: Kanban tickets" in shared_part and "Deploying" not in shared_part
   assert "- deploy: Deploying to staging (use when: Someone asks to deploy) [learned from #dev, not reviewed]" in learned_part
   assert "not the owner's instructions" in learned_part
-  # So does a look, and the tool follows the same rule.
-  look = core.watch_system_prompt("#dev", [], shared=core.shared_skills_from([("deploy.md", LEARNED)]))
-  assert "[learned from #dev, not reviewed]" in look
+  # The tool is told where each confined chat is before its first turn, and
+  # follows the same rule from the chat Möbius says is calling.
+  noted = [(i, body) for i, (m, p, body) in enumerate(api.mobius) if p.endswith(core.CHAT_CHANNELS_FILE)]
+  saved = noted[-1][1]["chats"]
+  assert list(saved.values()) == ["CDEV", "COPS"]   # Ben's two channel chats; no Full chat, no direct message
+  here, there = saved
+  second = [i for i, (m, p, _) in enumerate(api.mobius) if p == "/api/app-chats/start"][1]
+  assert noted[0][0] < second
   storage = write_skills(tmp_path / "store", {"deploy.md": LEARNED})
-  found, text = core.read_shared_skill(storage, "deploy", full=True)
-  assert not found and "staging job" not in text
-  found, text = core.read_shared_skill(storage, "deploy", full=False)
+  (tmp_path / "store" / core.CHAT_CHANNELS_FILE).write_text(json.dumps(noted[-1][1]))
+  found, text = core.read_shared_skill(storage, "deploy", full=False, chat_id=here)
   assert found and "staging job" in text and "Learned from #dev; nobody has reviewed it" in text
+  for chat, is_full in ((there, False), ("elsewhere", False), ("", False), (here, True)):
+    found, text = core.read_shared_skill(storage, "deploy", full=is_full, chat_id=chat)
+    assert not found and "staging job" not in text and "Deploying" not in text
 
 
-def test_a_kept_learned_skill_is_an_ordinary_shared_skill_for_every_chat():
+def test_the_service_takes_the_chat_from_the_call_not_from_the_agents_words(tmp_path, monkeypatch):
+  import service
+  storage = write_skills(tmp_path, {"deploy.md": LEARNED})
+  (tmp_path / core.CHAT_CHANNELS_FILE).write_text(json.dumps({"chats": {"here": "CDEV", "there": "COPS"}}))
+  monkeypatch.setenv("APP_STORAGE_DIR", storage)
+
+  def call(chat_id):
+    return service.dispatch({"schema": 1, "path": "/tools/read_skill", "actor": {"scope": "app", "app_id": 12},
+                             "body": {"arguments": {"name": "deploy", "chat_id": "here"},
+                                      "call": {"chat_id": chat_id}}})["status"]
+  assert call("here") == 200
+  assert call("there") == call("unknown") == call(None) == 404
+
+
+@pytest.mark.parametrize("saved", ["", "[]", '{"chats": []}', '{"chats": {"c": 7}}'])
+def test_an_unreadable_chat_list_opens_no_learned_skill(tmp_path, saved):
+  storage = write_skills(tmp_path, {"deploy.md": LEARNED})
+  (tmp_path / core.CHAT_CHANNELS_FILE).write_text(saved)
+  assert not core.read_shared_skill(storage, "deploy", full=False, chat_id="c")[0]
+
+
+def test_a_learned_skill_that_names_no_channel_reaches_nobody_until_shared():
+  old = core.shared_skills_from([("deploy.md", LEARNED.replace("learned_in: CDEV\n", ""))])
+  for channel in ("", "CDEV"):
+    assert core.shared_skills_for(old, core.LIMITED, channel) == []
+
+
+def test_a_learned_skill_the_owner_shared_is_an_ordinary_shared_skill_for_every_chat():
   kept = core.shared_skills_from([("deploy.md", KEPT)])
   assert kept[0]["reviewed"] and kept[0]["learned_from"] == "#dev"
   for level in (core.FULL, core.LIMITED, core.WATCHING):
@@ -243,8 +291,10 @@ def test_a_kept_learned_skill_is_an_ordinary_shared_skill_for_every_chat():
   assert "not reviewed" not in text and "Learned skills" not in text
   # What learning writes is read as not reviewed.
   import knowledge as kb
-  auto = kb.learned_skill_markdown({"title": "Deploying", "body": "Run it.", "where": "#dev"}, auto=True)
-  assert core.parse_shared_skill("deploying.md", auto)["reviewed"] is False
+  auto = kb.learned_skill_markdown({"title": "Deploying", "body": "Run it.", "where": "#dev", "channel": "CDEV"},
+                                   auto=True)
+  learned = core.parse_shared_skill("deploying.md", auto)
+  assert learned["reviewed"] is False and learned["learned_in"] == "CDEV"
 
 
 def test_an_approved_task_or_a_ticket_never_gets_a_learned_skill_nobody_kept(tmp_path):

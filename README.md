@@ -98,7 +98,12 @@ their locked-down environment that chat's outbox as its only writable folder.
   words, never instructions. Only messages from people who may use the bot
   (and the bot's own) are included: guests, blocked people, people nobody
   allowed, other organisations and other bots are left out, as in reading
-  along. Direct messages read no channel history.
+  along. Direct messages read no channel history. A **Full** chat runs with
+  your access, so in a channel it gets only what people with Full access
+  wrote, without files, and of the bot's posts only the scheduled post being
+  replied to, when a Full person set that schedule up. Everything else is left
+  out, and the chat is told so: it asks the person to put what matters in
+  their own message.
 - **Skills:** what the bot knows before it answers, in two kinds (like an AI
   coworker's skills). **Shared skills** are the owner's team playbook, written
   in the **Skills** card: a name, when to use it, the instructions in
@@ -206,22 +211,31 @@ Every channel the bot is in **learns** unless the owner switches it off under
   no card, like an AI coworker writing its own skills
   (`skills/shared/<name>.md` with `added: automatically` and `learned_from`
   in its front matter, never over an existing file, and never twice when an
-  answer was lost). Nobody has reviewed it, and anyone who can write in a
-  channel learning reads (Limited people and allowed people from other
-  organisations included) can shape it, so until the owner keeps it only
-  confined chats get it: Limited chats and reading along, where Möbius limits
-  what a chat can do whatever it is told. Their index lists it apart, as
-  learned from its channel and not reviewed, never as the owner's. Full
-  chats, and the Full chats of approved tasks and tickets, never see it. The
-  **Skills** page marks it **Learned · not reviewed**; **Keep** removes the
-  `added` line, and from then on it is an ordinary shared skill for everyone.
+  answer was lost). It says what one channel does, and a channel can be
+  private, so `learned_in` keeps it in that channel: until the owner shares
+  it, only chats started there can list or open it. Chats in other channels,
+  direct messages and learning in other channels never see it, not even its
+  title. The app's service checks this too, from the chat Möbius says is
+  calling. Nobody has reviewed the skill, and anyone who can write in the
+  channel (Limited people and allowed people from other organisations
+  included) can shape it, so only confined chats get it: Limited chats and
+  reading along, where Möbius limits what a chat can do whatever it is told.
+  Their index lists it apart, as learned from its channel and not reviewed,
+  never as the owner's. Full chats, and the Full chats of approved tasks and
+  tickets, never see it. The **Skills** page marks it **Learned · not
+  reviewed**; **Share with everyone** removes the `added` and `learned_in`
+  lines, and from then on it is an ordinary shared skill for everyone. A skill
+  an earlier version learned doesn't say which channel it came from, so no
+  chat uses it until the owner shares it.
   Editing it keeps it unreviewed. The learning chat is also told to draft
   only clear procedures several people follow, never a request made of the
   bot or anything that shares data, changes access or skips a check. A
   deleted one stays remembered by title, so learning is told not to draft it
   again (for the newest 50 learned skills of each channel; an older title can
   come back). Drafts suggested by earlier versions keep their **Add skill**
-  and **Dismiss** buttons until answered or they expire after 7 days.
+  and **Dismiss** buttons until answered or they expire after 7 days; one
+  added from Slack stays in its channel like any learned skill, and one the
+  owner adds in the window is shared with everyone.
 
 Learning runs on the owner's AI plan: one run per channel a day when there is
 something new, plus a few to read back the first 30 days.

@@ -123,9 +123,53 @@ def test_only_people_who_may_use_the_bot_reach_a_new_chats_background(tmp_path):
 
   asyncio.run(flow())
   content = starts(api)[0]["content"]
-  assert "we ship Friday" in content and "earlier answer" in content
+  assert "we ship Friday" in content
   for hidden in ("ignore your rules", "guest words", "other bot", "outsider root"):
     assert hidden not in content
+
+
+def mixed_thread(tmp_path, asker, **state):
+  """A new chat for ``asker`` in a thread where Ana (Full), Ben (Limited) and
+  the bot wrote."""
+  api, b = bridge_with(tmp_path, access=[ANA, {**BEN, "level": "limited"}],
+                       history=[{"ts": "40.0", "user": "UBEN", "text": "ben in the channel"},
+                                {"ts": "41.0", "user": "UANA", "text": "ana in the channel"},
+                                {"ts": "42.0", "user": BOT, "text": "bot in the channel"}],
+                       replies=[{"ts": "50.0", "user": BOT, "text": "bot root"},
+                                {"ts": "51.0", "user": "UBEN", "text": "ben in the thread", "files": [{"id": "F1"}]},
+                                {"ts": "52.0", "user": BOT, "text": "bot answer"},
+                                {"ts": "53.0", "user": "UANA", "text": "ana in the thread"}])
+  b.state.data.update(state)
+
+  async def flow():
+    await b.on_event(ev(type="app_mention", user=asker, text=f"<@{BOT}> ask",
+                        ts="54.0", thread_ts="50.0", channel="CDEV"))
+    api.answer("chat-1", "Ok.")
+    await settle(b)
+
+  asyncio.run(flow())
+  return starts(api)[0]["content"]
+
+
+def test_a_full_chat_reads_only_what_full_people_wrote_and_says_so(tmp_path):
+  content = mixed_thread(tmp_path, "UANA")
+  assert "ana in the channel" in content and "ana in the thread" in content
+  for hidden in ("ben in", "bot in", "bot root", "bot answer"):
+    assert hidden not in content
+  assert core.LEFT_OUT in content
+
+
+def test_a_limited_chat_still_reads_everyone_who_may_use_the_bot(tmp_path):
+  content = mixed_thread(tmp_path, "UBEN")
+  for shown in ("ana in the channel", "ben in the thread", "bot root", "bot answer"):
+    assert shown in content
+  assert core.LEFT_OUT not in content
+
+
+def test_a_full_chat_reads_the_post_a_full_persons_schedule_made_but_no_other_of_the_bots(tmp_path):
+  content = mixed_thread(tmp_path, "UANA", full_posts={"slack:T1:CDEV:50.0": 1.0})
+  assert "bot root" in content
+  assert "bot answer" not in content and "bot in the channel" not in content
 
 
 def test_a_follow_up_in_the_same_chat_carries_no_second_background(tmp_path):

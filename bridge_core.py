@@ -2317,11 +2317,17 @@ def notes_text(notes: list) -> str:
   return "\n".join(f"- ({n['id']}) {n['text']}" for n in notes)
 
 
+LEFT_OUT = ("Messages here from people without full access, and the bot's own posts, are left out "
+            "because this chat has the owner's access. If the request depends on one, ask the "
+            "person to put what matters in their own message.")
+
+
 def channel_context(where: str, recent: list, thread: list,
-                    names: dict[str, str], bot_user: str) -> str:
+                    names: dict[str, str], bot_user: str, left_out: bool = False) -> str:
   """The background a new chat's first message ends with: the thread so far
   and recent channel talk. Empty when there is nothing to add. The notes are
-  in the chat's standing instructions instead."""
+  in the chat's standing instructions instead. ``left_out`` says some
+  messages were kept from a Full chat (Bridge.background)."""
   parts = []
   budget = CONTEXT_TOTAL_CHARS
   if thread:
@@ -2333,6 +2339,8 @@ def channel_context(where: str, recent: list, thread: list,
     lines = _fit([message_line(m, names, bot_user) for m in recent], budget)
     if lines:
       parts.append(f"Recent messages in {where} before this thread:\n" + "\n".join(lines))
+  if left_out:
+    parts.append(LEFT_OUT)
   if not parts:
     return ""
   return "---\n\n" + "\n\n".join(parts)
@@ -2471,9 +2479,9 @@ def apply_memory_blocks(text: str, notes: list | None, personal: list | None, ne
 # needs it, so any number of skills fit; each also says whether people at the
 # limited levels may have it, which the tool enforces. A skill learning added
 # by itself (front matter "added: automatically") is nobody's reviewed
-# instructions yet: it reaches only confined chats and looks, labelled as
-# learned and not reviewed, until the owner keeps it in the window, which
-# removes that line. Personal skills are what one person asked the bot
+# instructions yet: it reaches only confined chats and looks in the channel it
+# was learned in ("learned_in"), labelled as learned and not reviewed, until
+# the owner shares it in the window, which removes both lines. Personal skills are what one person asked the bot
 # to remember about working with them: the job keeps them and writes each
 # person's skills/people/<user>.md, and they are given only to chats that
 # person starts. Both are words, never more access: a chat's level still
@@ -2481,6 +2489,8 @@ def apply_memory_blocks(text: str, notes: list | None, personal: list | None, ne
 
 SHARED_SKILLS_DIR = "skills/shared"
 PEOPLE_SKILLS_DIR = "skills/people"
+CHAT_CHANNELS_FILE = "chat-channels.json"  # {"chats": {chat id: channel id}}, written by the job for read_skill
+MAX_CHAT_CHANNELS = 500                    # the newest confined chats kept there
 MAX_SKILL_CHARS = 500           # one personal skill
 MAX_PERSONAL_SKILLS = 30        # per person; the oldest goes first
 MAX_SHARED_SKILL_CHARS = 20_000  # one shared skill's instructions, as the tool gives them
@@ -2533,17 +2543,21 @@ def parse_shared_skill(name: str, text: str) -> dict | None:
   return {"name": slug, "title": meta.get("title") or slug.replace("-", " ").capitalize(),
           "when": meta.get("when", ""), "for": audience if audience in SHARED_FOR else "everyone",
           "reviewed": meta.get("added", "").lower() != "automatically",
-          "learned_from": meta.get("learned_from", ""), "body": body}
+          "learned_from": meta.get("learned_from", ""), "learned_in": meta.get("learned_in", ""),
+          "body": body}
 
 
-def shared_skills_for(skills: list, level: str) -> list:
+def shared_skills_for(skills: list, level: str, channel: str = "") -> list:
   """The shared skills a chat at this level gets. Full chats (and the
   one-off Full chats of approved tasks and tickets) get every reviewed one;
-  every other chat, confined by Möbius, gets those meant for everyone,
-  including learned ones nobody has reviewed yet."""
+  every other chat, confined by Möbius, gets those meant for everyone, plus
+  the ones learned in its own ``channel`` that nobody has reviewed yet. Only
+  a channel's members can write there, so what was learned in one stays with
+  them; one that doesn't say where it was learned reaches nobody."""
   if level == FULL:
     return [s for s in skills if s.get("reviewed", True)]
-  return [s for s in skills if s.get("for") != "full"]
+  return [s for s in skills if s.get("for") != "full"
+          and (s.get("reviewed", True) or bool(channel) and s.get("learned_in") == channel)]
 
 
 def shared_skills_text(skills: list, slug: str = DEFAULT_SLUG) -> str:
@@ -2593,12 +2607,25 @@ def shared_skill_files(storage: str) -> list:
   return files
 
 
-def read_shared_skill(storage: str, name: str, full: bool) -> tuple[bool, str]:
+def chat_channel(storage: str, chat_id: str) -> str:
+  """The Slack channel the bridge started this confined chat in, from the
+  file it keeps for the read_skill tool; empty when it noted none."""
+  try:
+    chats = json.loads((Path(storage) / CHAT_CHANNELS_FILE).read_text(encoding="utf-8"))["chats"]
+    channel = chats.get(chat_id)
+  except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    return ""
+  return channel if isinstance(channel, str) else ""
+
+
+def read_shared_skill(storage: str, name: str, full: bool, chat_id: str = "") -> tuple[bool, str]:
   """One shared skill's instructions for the read_skill tool, from the app's
   storage folder: (found, text). A chat without Full access never gets a
-  skill meant for Full access; it hears the skill doesn't exist."""
+  skill meant for Full access, nor one learned in a channel other than its
+  own; it hears the skill doesn't exist."""
   available = {s["name"]: s for s in shared_skills_for(
-    shared_skills_from(shared_skill_files(storage)), FULL if full else LIMITED)}
+    shared_skills_from(shared_skill_files(storage)), FULL if full else LIMITED,
+    "" if full else chat_channel(storage, chat_id))}
   wanted = skill_name(name)
   skill = available.get(wanted)
   if skill is None:
@@ -2832,13 +2859,12 @@ def look_due(buffer: list, last_look: float, looks_today: int, now: float, pace:
 
 def watch_system_prompt(where: str, notes: list, review_bot: bool = False,
                         shared: list = (), slug: str = DEFAULT_SLUG) -> str:
-  """A look's standing instructions: the rules, where, the shared skills meant
-  for everyone and the channel's notes. Review offers are part of the rules
+  """A look's standing instructions: the rules, where, the shared skills it
+  gets (shared_skills_for) and the channel's notes. Review offers are part of the rules
   only when Review Bot is installed."""
   review = WATCH_REVIEW_PROMPT if review_bot else ""
   return (WATCH_RULES_PROMPT + review + WATCH_OFFER_PROMPT
-          + conversation_facts("", where, notes, shared_skills_for(list(shared), WATCHING),
-                               slug=slug))
+          + conversation_facts("", where, notes, shared, slug=slug))
 
 
 def watch_request(messages: list, names: dict[str, str], bot_user: str,

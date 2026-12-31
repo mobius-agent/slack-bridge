@@ -564,6 +564,8 @@ class State:
     self.data.setdefault("drafts", {})          # id -> a skill a learning run drafted, and its outcome
     self.data.setdefault("spend_due", {})       # chat id -> {kind, at, scope?, spend_runs?}: tokens and cost not yet counted
     self.data.pop("spend_counted", None)        # run-id lists of a pre-release 0.21.0 build
+    self.data.setdefault("skill_chats", {})     # confined chat id -> its channel, for the read_skill tool
+    self.data.setdefault("full_posts", {})      # thread scope -> when a Full person's schedule posted it
     self.data.pop("chat_channels", None)        # where each chat was, for knowledge pages (gone since 0.19.0)
     if "usage" not in self.data:                # {since, days: {YYYY-MM-DD: counts}}, for the Usage page
       seed = [e for e in reversed(self.data["activity"]) if e.get("at")]
@@ -619,13 +621,15 @@ class State:
     """Forget a message that wasn't taken after all, so it can be tried again."""
     self.data["seen"] = [k for k in self.data["seen"] if k != key]
 
-  def invite_replies(self, team: str, channel: str, thread_ts: str) -> None:
+  def invite_replies(self, team: str, channel: str, thread_ts: str, *, full: bool = False) -> None:
     # A reply starts a normal chat at the writer's access level; it never
     # resumes the scheduled or read-along run that produced the post.
-    offered = self.data["offered"]
-    offered[f"slack:{team}:{channel}:{thread_ts}"] = time.time()
-    for scope in sorted(offered, key=offered.get)[:max(0, len(offered) - 300)]:
-      offered.pop(scope)
+    # ``full``: the post came from a Full person's own schedule, so a Full
+    # chat that answers a reply may read it (background).
+    for posts in (self.data["offered"], *([self.data["full_posts"]] if full else [])):
+      posts[f"slack:{team}:{channel}:{thread_ts}"] = time.time()
+      for scope in sorted(posts, key=posts.get)[:max(0, len(posts) - 300)]:
+        posts.pop(scope)
     self.save()
 
   def log(self, **entry) -> None:
@@ -1017,7 +1021,8 @@ class Bridge:
       await self.publish_requests()
 
   async def post(self, channel: str, thread_ts: str, markdown: str, replace_ts: str = "",
-                 *, invite_replies: bool = False, unsent: list | None = None) -> None:
+                 *, invite_replies: bool = False, from_full: bool = False,
+                 unsent: list | None = None) -> None:
     """Post an answer into the thread. With ``replace_ts`` its first message
     takes the place of that one (the answer's in-progress message).
     A scheduled post can invite replies to each new root Slack creates.
@@ -1053,7 +1058,8 @@ class Bridge:
           posted = await self.slack("chat.postMessage", message, as_json=True)
         if invite_replies and not thread_ts and posted.get("ts") and self.team_id:
           # Slack can open a DM for a user ID and return its actual channel ID.
-          self.state.invite_replies(self.team_id, posted.get("channel") or channel, posted["ts"])
+          self.state.invite_replies(self.team_id, posted.get("channel") or channel, posted["ts"],
+                                    full=from_full)
     if unsent:
       unsent.clear()
 
@@ -1251,8 +1257,21 @@ class Bridge:
   def chat_link(self, chat_id: str) -> str:
     return f"{self.origin}/shell/?chat={chat_id}" if self.origin else ""
 
-  async def create_chat(self, body: dict, wanted: dict | None) -> str:
+  async def note_chat_channel(self, chat_id: str, channel: str) -> None:
+    """Tell the read_skill tool which channel a confined chat is in, before
+    its first turn, so the tool opens that channel's own learned skills and no
+    other's. If this can't be saved, the chat just gets none of them."""
+    chats = self.state.data["skill_chats"]
+    chats[chat_id] = channel
+    for old in list(chats)[:-core.MAX_CHAT_CHANNELS]:
+      chats.pop(old)
+    self.state.save()
+    await asyncio.to_thread(
+      self.api.request, "PUT", f"/api/storage/apps/{self.api.app_id}/{core.CHAT_CHANNELS_FILE}", {"chats": chats})
+
+  async def create_chat(self, body: dict, wanted: dict | None, channel: str = "") -> str:
     """Create a scoped chat without a turn, confined to ``wanted`` when given.
+    ``channel`` is the one a confined chat may open learned skills of.
 
     A confined chat must have Möbius echo the confined access back before any
     turn goes to it: an older Möbius ignores the request, and a turn must
@@ -1279,6 +1298,8 @@ class Bridge:
       raise LimitUnavailable()
     if wanted:
       self.state.data.pop("confine_unavailable_at", None)
+      if channel:
+        await self.note_chat_channel(created["id"], channel)
     return created["id"]
 
   async def create_chat_with_some_integrations(self, body: dict, wanted: dict) -> str:
@@ -1303,13 +1324,14 @@ class Bridge:
       raise IntegrationsLimitUnavailable()
     return created["id"]
 
-  async def start_chat(self, body: dict, level: str, access: dict | None = None) -> dict:
+  async def start_chat(self, body: dict, level: str, access: dict | None = None,
+                       channel: str = "") -> dict:
     """Start a scoped chat and its first turn at this level, or with exactly
     ``access`` when given (a watched channel's web-only looks, a learning
     run)."""
     wanted = access or core.start_access(level, self.api.slug).get("agent_access")
     if wanted:
-      await self.create_chat(body, wanted)
+      await self.create_chat(body, wanted, channel)
       body = {**body, "agent_access": wanted}
     return await asyncio.to_thread(self.api.json, "POST", "/api/app-chats/start", body)
 
@@ -1660,7 +1682,7 @@ class Bridge:
     # that, only someone other than the last person to write is named.
     newcomer = thread is not None and (thread.get("asker") or {}).get("id") != msg.user
     content = core.agent_message(text, core.sender(user, msg.user) if newcomer else "")
-    background = await self.background(msg, where, decisions) if thread is None else ""
+    background = await self.background(msg, where, decisions, level) if thread is None else ""
 
     def compose(problems: list[str]) -> str:
       # The sender's words, then what came attached, then the channel context.
@@ -1690,12 +1712,14 @@ class Bridge:
       if thread is None:
         label = f"{where} · {core.display_name(user)}"[:120]
         title = (f"Slack: {text}" if text else core.untitled(chosen))[:80]
+        channel = "" if msg.is_dm else msg.channel
+        shared = core.shared_skills_for(await self.shared_skills(), level, channel)
         body = {
           "scope": key, "scope_label": label, "title": title,
           "system_prompt": core.conversation_prompt(
             self.api.app_id, level, who=core.sender(user, msg.user), where=where,
             notes=[] if msg.is_dm else core.notes_for(self.notes(msg.channel), level),
-            shared=core.shared_skills_for(await self.shared_skills(), level),
+            shared=shared,
             personal=core.personal_for(self.personal(msg.user), level, msg.is_dm),
             slug=self.api.slug, withheld=withheld),
           "owner_visible": await self.shown_in_chat_list("slack"),
@@ -1708,10 +1732,11 @@ class Bridge:
           # it also settles confinement, so nothing is downloaded for a
           # turn that can't run.
           chat_id = await self.create_chat(
-            body, core.start_access(level, self.api.slug, withheld).get("agent_access"))
+            body, core.start_access(level, self.api.slug, withheld).get("agent_access"), channel)
         else:
           started = await self.start_chat({**body, "content": compose(skipped), "cid": cid}, level,
-                                          core.start_access(level, self.api.slug, withheld).get("agent_access"))
+                                          core.start_access(level, self.api.slug, withheld).get("agent_access"),
+                                          channel)
           chat_id = started.get("chat_id")
           if not chat_id:
             raise RuntimeError(f"no chat started: {started}")
@@ -2657,7 +2682,9 @@ class Bridge:
         # Writing the post takes a while: it may have been moved meanwhile.
         item = next((s for s in self.schedules if s.get("id") == sid), item)
         await self.check_recipient(item)
-        await self.post(item["channel"], "", core.post_text(item, text), invite_replies=True)
+        creator = (item.get("created_by") or {}).get("id") or ""
+        await self.post(item["channel"], "", core.post_text(item, text), invite_replies=True,
+                        from_full=core.level_of(await self.access(), creator) == core.FULL)
         record["outcome"] = "posted"
         run["last_text"] = text[:6000]
     except asyncio.CancelledError:
@@ -3157,13 +3184,17 @@ class Bridge:
     return zones
 
   async def background(self, msg: core.Incoming, where: str,
-                       decisions: dict | None = None) -> str:
+                       decisions: dict | None = None, level: str = core.LIMITED) -> str:
     """What a new chat's first message ends with: the thread so far and the
     channel's recent messages. Any part Slack refuses is left out. (The notes
     go in its standing instructions.)
 
     Only messages from people who may use the bot (and the bot's own) are
-    included, the same rule reading along follows."""
+    included, the same rule reading along follows. A Full chat runs with the
+    owner's access, so it reads less: only what Full people wrote, and of the
+    bot's own posts, which may repeat anyone's words, only those in a direct
+    message and one a Full person's schedule posted. It is told when
+    something was left out."""
     thread: list = []
     recent: list = []
     if msg.thread_ts != msg.ts:
@@ -3194,9 +3225,23 @@ class Bridge:
         pass
     thread = await self.readable(thread, decisions)
     recent = await self.readable(recent, decisions)
+    left_out = False
+    if level == core.FULL and not msg.is_dm:
+      seen = len(thread) + len(recent)
+      root = msg.thread_ts if msg.scope in self.state.data["full_posts"] else ""
+      thread = [m for m in thread if self.from_full(m, decisions, root)]
+      recent = [m for m in recent if self.from_full(m, decisions)]
+      left_out = len(thread) + len(recent) < seen
     names = await self.names_for(thread + recent)
     return core.channel_context(where, recent, thread,
-                                names, self.bot_user)
+                                names, self.bot_user, left_out)
+
+  def from_full(self, message: dict, decisions: dict | None, bot_post: str = "") -> bool:
+    """Whether a Full person wrote this message, or it is the bot's ``bot_post``."""
+    uid = message.get("user") or ""
+    if uid == self.bot_user:
+      return bool(bot_post) and message.get("ts") == bot_post
+    return core.level_of(decisions, uid) == core.FULL
 
   def notes(self, conversation: str) -> list:
     return self.state.data["notes"].get(conversation) or []
@@ -3733,7 +3778,7 @@ class Bridge:
           "scope": f"watch:{channel}:{since}", "scope_label": f"{where} · watching",
           "title": f"Watching {where}"[:80], "system_prompt": core.watch_system_prompt(
             where, core.notes_for(self.notes(channel), core.WATCHING), review_bot,
-            await self.shared_skills(), self.api.slug),
+            core.shared_skills_for(await self.shared_skills(), core.WATCHING, channel), self.api.slug),
           "owner_visible": False, "cid": str(uuid.uuid4()),
           "content": core.watch_request(
             batch, names, self.bot_user, core.MAX_OFFERS_PER_DAY - w.get("offers", 0),
@@ -3741,7 +3786,7 @@ class Bridge:
             review_offers_left=(core.MAX_REVIEW_OFFERS_PER_DAY - w.get("review_offers", 0)
                                 if review_bot else None),
             offered_prs=list(self.offered_prs(channel))),
-        }, core.LIMITED, access=core.watch_access(self.api.slug))
+        }, core.LIMITED, access=core.watch_access(self.api.slug), channel=channel)
         if not started.get("chat_id"):
           raise ScheduleProblem("Möbius couldn't start the look.")
         w["pending"] = {"chat_id": started["chat_id"], "since": since, "started": time.time(),
@@ -3853,7 +3898,7 @@ class Bridge:
   # locked-down chat with no web reads what people who may use the bot wrote,
   # saves the lasting facts to the owner's Memory (a channel not shared with
   # another organisation), and may draft a shared skill, added straight away
-  # and followed by Full chats only once the owner keeps it.
+  # for that channel's confined chats, and for others once the owner shares it.
 
   async def memory_slug(self) -> str | None:
     """The installed Memory app's slug, or None without one. Looked up at
@@ -4009,7 +4054,9 @@ class Bridge:
     for m in taken:
       lines.append(core.message_line(m, names, self.bot_user, with_ts=True))
       lines += ["    ↳ " + core.message_line(r, names, self.bot_user, with_ts=True) for r in m.pop("_replies")]
-    waiting = [d["title"] for d in self.state.data["drafts"].values() if d.get("status") in ("pending", "added")]
+    # Only what this channel may see: another channel's learned skills aren't named here.
+    waiting = [d["title"] for d in self.state.data["drafts"].values()
+               if d.get("status") in ("pending", "added") and d.get("channel") == channel]
     # Memory can't limit who reads a fact, so a channel shared with another
     # organisation never feeds it: its run only drafts skills.
     memory = await self.memory_slug() if await self.internal(channel) else None
@@ -4018,7 +4065,7 @@ class Bridge:
       "scope": f"learn:{channel}:{since}", "scope_label": f"{where} · learning",
       "title": f"Learning from {where}"[:80],
       "system_prompt": kb.learn_system_prompt(
-        where, private, await self.shared_skills(), waiting,
+        where, private, core.shared_skills_for(await self.shared_skills(), core.LIMITED, channel), waiting,
         kb.dismissed_titles(self.state.data["drafts"], channel),
         remember=core.tool_name(memory, "remember") if memory else None),
       "owner_visible": False, "cid": str(uuid.uuid4()),
@@ -4053,8 +4100,9 @@ class Bridge:
 
   async def add_learned_skills(self, channel: str, where: str, drafts: list) -> int:
     """Add each drafted skill straight away as a learned shared skill, with
-    no card, like an AI coworker writing its own skills. Until the owner keeps
-    it in the window only confined chats get it (core.shared_skills_for), and
+    no card, like an AI coworker writing its own skills. Until the owner shares
+    it in the window only this channel's confined chats get it
+    (core.shared_skills_for), and
     its title stays remembered so learning is told not to draft one the owner
     deleted again. One that can't be saved is left out, to be drafted again
     by a later run."""
@@ -4078,12 +4126,14 @@ class Bridge:
 
   async def settle_draft(self, did: str, add: bool, by: str = "") -> None:
     """Add a drafted skill to the shared skills, or dismiss it. ``by`` is who
-    pressed in Slack; empty when the owner decided in the window."""
+    pressed in Slack; empty when the owner decided in the window. Only the
+    owner shares a skill with everyone: one added from Slack stays in the
+    channel it was learned in, like one learning added itself."""
     draft = self.state.data["drafts"].get(did)
     if not draft or draft.get("status") != "pending":
       return
     if add:
-      draft["skill"] = await self.add_shared_skill(draft)
+      draft["skill"] = await self.add_shared_skill(draft, auto=bool(by))
     draft.update(status="added" if add else "dismissed", decided_at=int(time.time()), decided_by=by)
     self.state.log(where=draft.get("where"), outcome=f"skill {draft['status']}" + (f" by {by}" if by else ""),
                    detail=draft["title"][:200])
