@@ -523,7 +523,7 @@ function WhoCanUse({ item, feature, audiences, fullPeople }) {
       )}
       {audiences.error && <p className="sbi-error" role="alert">{audiences.error}</p>}
       <p className="sb-row-hint">
-        People with Limited access can’t use {feature.name} either way: Möbius keeps their chats away from your accounts.
+        People with Limited access can’t use {feature.name} either way: Möbius keeps their chats away from your accounts.{' '}
         {feature.heldByMobius ? 'Tasks you approve yourself can use it; scheduled posts never can.'
           : 'Tasks you approve yourself, and schedules you gave full access, can use it.'}
       </p>
