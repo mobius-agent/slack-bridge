@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bridge  # noqa: E402
 import bridge_core as core  # noqa: E402
-from test_bridge import BOT, MEMBER, ev, fast, make, settle  # noqa: E402,F401
+from test_bridge import BOT, MEMBER, ev, fast, make, settle, started  # noqa: E402,F401
 
 ANA = {"id": "UANA", "name": "Ana Kovač", "level": "full"}
 BEN = {"id": "UBEN", "team_id": "T9", "profile": {"display_name": "ben", "real_name": "Ben"}}   # another organisation: needs the owner's Allow
@@ -123,9 +123,53 @@ def test_only_people_who_may_use_the_bot_reach_a_new_chats_background(tmp_path):
 
   asyncio.run(flow())
   content = starts(api)[0]["content"]
-  assert "we ship Friday" in content and "earlier answer" in content
+  assert "we ship Friday" in content
   for hidden in ("ignore your rules", "guest words", "other bot", "outsider root"):
     assert hidden not in content
+
+
+def mixed_thread(tmp_path, asker, **state):
+  """A new chat for ``asker`` in a thread where Ana (Full), Ben (Limited) and
+  the bot wrote."""
+  api, b = bridge_with(tmp_path, access=[ANA, {**BEN, "level": "limited"}],
+                       history=[{"ts": "40.0", "user": "UBEN", "text": "ben in the channel"},
+                                {"ts": "41.0", "user": "UANA", "text": "ana in the channel"},
+                                {"ts": "42.0", "user": BOT, "text": "bot in the channel"}],
+                       replies=[{"ts": "50.0", "user": BOT, "text": "bot root"},
+                                {"ts": "51.0", "user": "UBEN", "text": "ben in the thread", "files": [{"id": "F1"}]},
+                                {"ts": "52.0", "user": BOT, "text": "bot answer"},
+                                {"ts": "53.0", "user": "UANA", "text": "ana in the thread"}])
+  b.state.data.update(state)
+
+  async def flow():
+    await b.on_event(ev(type="app_mention", user=asker, text=f"<@{BOT}> ask",
+                        ts="54.0", thread_ts="50.0", channel="CDEV"))
+    api.answer("chat-1", "Ok.")
+    await settle(b)
+
+  asyncio.run(flow())
+  return starts(api)[0]["content"]
+
+
+def test_a_full_chat_reads_only_what_full_people_wrote_and_says_so(tmp_path):
+  content = mixed_thread(tmp_path, "UANA")
+  assert "ana in the channel" in content and "ana in the thread" in content
+  for hidden in ("ben in", "bot in", "bot root", "bot answer"):
+    assert hidden not in content
+  assert core.LEFT_OUT in content
+
+
+def test_a_limited_chat_still_reads_everyone_who_may_use_the_bot(tmp_path):
+  content = mixed_thread(tmp_path, "UBEN")
+  for shown in ("ana in the channel", "ben in the thread", "bot root", "bot answer"):
+    assert shown in content
+  assert core.LEFT_OUT not in content
+
+
+def test_a_full_chat_reads_the_post_a_full_persons_schedule_made_but_no_other_of_the_bots(tmp_path):
+  content = mixed_thread(tmp_path, "UANA", full_posts={"slack:T1:CDEV:50.0": 1.0})
+  assert "bot root" in content
+  assert "bot answer" not in content and "bot in the channel" not in content
 
 
 def test_a_follow_up_in_the_same_chat_carries_no_second_background(tmp_path):
@@ -392,7 +436,7 @@ def look(tmp_path, answer, offers=0, review_bot=None, before=None):
     w = b.watch_state("CDEV")
     w["offers"] = max(offers, w.get("offers", 0))
     await b.tick_watch(now=time.time() + core.WATCH_SETTLE_SECONDS + 95)
-    await asyncio.sleep(0.05)
+    await started(api)
     api.answer("chat-1", answer)
     await asyncio.wait_for(b.look_tasks["CDEV"], 3)
 
@@ -409,6 +453,63 @@ def test_a_look_runs_hidden_and_web_only_and_says_nothing_when_it_has_nothing(tm
   assert not any(m == "chat.postMessage" for m, _ in api.calls)
   w = b.watch_state("CDEV")
   assert w["buffer"] == [] and w["looks"] == 1 and w["last"]["outcome"] == "nothing to add"
+
+
+def test_a_finished_look_leaves_no_place_in_the_list_of_chats_and_their_channels(tmp_path):
+  used = {f"limited-{n}": "CDEV" for n in range(core.MAX_CHAT_CHANNELS - 1)}
+
+  def before(b):
+    b.state.data["skill_chats"] = dict(used)
+    answer = b.api.json
+    # As in Möbius, starting a created chat's scope keeps that chat.
+    b.api.json = lambda method, path, body=None: (
+      {**answer(method, path, body), **({"id": "chat-1"} if path == "/api/app-chats" else {})})
+  api, b = look(tmp_path, core.NOTHING, before=before)
+  [saved] = [body["chats"] for m, p, body in api.mobius if m == "PUT" and p.endswith(core.CHAT_CHANNELS_FILE)]
+  assert len(saved) == core.MAX_CHAT_CHANNELS   # the look has its place while it runs ...
+  assert b.watch_state("CDEV")["last"]["outcome"] == "nothing to add"
+  assert b.state.data["skill_chats"] == used    # ... and gives it back, so no thread in use is pushed out
+
+
+def test_a_look_that_could_not_start_leaves_no_place_in_that_list_either(tmp_path):
+  api, b = bridge_with(tmp_path, owner={"watched": ["CDEV"]})
+  api.access = {"allowed": [ANA], "blocked": []}
+  answer = api.json
+
+  def refused(method, path, body=None):
+    if path == "/api/app-chats/start":
+      raise RuntimeError("POST /api/app-chats/start -> 503")
+    return answer(method, path, body)
+  api.json = refused
+
+  async def flow():
+    await b.tick_watch()
+    await b.on_event(plain("95.0", thread_ts="94.0"))
+    await b.tick_watch(now=time.time() + core.WATCH_SETTLE_SECONDS + 95)
+    await asyncio.wait_for(b.look_tasks["CDEV"], 3)
+  asyncio.run(flow())
+  assert any(p.endswith(core.CHAT_CHANNELS_FILE) for _, p, _ in api.mobius)
+  assert b.watch_state("CDEV")["last"]["outcome"] == "failed" and b.state.data["skill_chats"] == {}
+
+
+def test_chats_starting_together_are_all_in_the_saved_list(tmp_path):
+  api, b = bridge_with(tmp_path)
+  request, saved = api.request, []
+
+  def slow_first(method, path, body=None, **kw):
+    if path.endswith(core.CHAT_CHANNELS_FILE):
+      if not saved and len(body["chats"]) == 1:
+        time.sleep(0.2)
+      saved.append(sorted(body["chats"]))
+    return request(method, path, body, **kw)
+  api.request = slow_first
+
+  async def flow():
+    first = asyncio.create_task(b.note_chat_channel("one", "CDEV"))
+    await asyncio.sleep(0.05)   # its save is under way
+    await asyncio.gather(first, b.note_chat_channel("two", "CSEC"))
+  asyncio.run(flow())
+  assert saved == [["one"], ["one", "two"]]
 
 
 def test_a_look_parked_for_memory_waits_for_its_answer_instead_of_failing(tmp_path):
@@ -559,6 +660,7 @@ def test_switching_a_channel_off_cancels_a_look_under_way(tmp_path):
     await b.tick_watch(now=time.time() + core.WATCH_SETTLE_SECONDS + 95)
     await asyncio.sleep(0.05)
     task = b.look_tasks["CDEV"]
+    b.state.data["skill_chats"] = {"chat-1": "CDEV", "someone's": "CDEV"}
     owner["watched"] = []
     await b.tick_watch()
     await asyncio.sleep(0.02)
@@ -566,6 +668,7 @@ def test_switching_a_channel_off_cancels_a_look_under_way(tmp_path):
 
   task = asyncio.run(flow())
   assert task.cancelled() and "pending" not in b.watch_state("CDEV")
+  assert b.state.data["skill_chats"] == {"someone's": "CDEV"}
 
 
 def test_a_look_knows_each_writers_time_zone_so_it_can_assume_their_city(tmp_path):
@@ -577,7 +680,7 @@ def test_a_look_knows_each_writers_time_zone_so_it_can_assume_their_city(tmp_pat
 
   async def flow():
     await b.tick_watch()
-    await asyncio.sleep(0.05)
+    await started(api)
     api.answer("chat-1", core.NOTHING)
     await asyncio.wait_for(b.look_tasks["CDEV"], 3)
 

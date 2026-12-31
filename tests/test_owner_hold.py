@@ -60,6 +60,15 @@ def test_googles_always_allow_is_named_as_another_way_to_approve():
   assert "press **Allow once** or **Always allow this tool**." in core.owner_hold_text(hold)
 
 
+def test_moebius_own_card_for_an_email_is_a_held_send():
+  chat = held_chat(title="Send this email?", header="Gmail needs your OK", service="Gmail",
+                   body="> **Test**", options=("Allow", "Don't allow"))
+  hold = core.owner_hold(chat)
+  assert (hold["service"], hold["action"], hold["allow"]) == ("Gmail", "Send email", ["Allow"])
+  text = core.owner_hold_text(hold)
+  assert "Gmail is holding “Send email”" in text and "press **Allow**." in text and "Google" not in text
+
+
 def test_only_the_cards_title_names_the_action_never_the_quoted_email():
   hold = core.owner_hold(held_chat(header="Gmail needs your OK", title="Allow this action?",
                                     body="> Please use caution with the budget"))

@@ -33,11 +33,14 @@ const FEATURES = {
   'google/gmail': {
     name: 'Gmail',
     account: 'Google',
-    what: 'People who can use it have the bot draft an email; it is sent from your Gmail only after someone presses Send on the draft. The bot can also read your mail when asked.',
+    what: 'People who can use it have the bot draft an email. Once someone presses Send on the draft in Slack, Möbius shows you that exact email and sends it from your Gmail only if you allow it. The bot can also read your mail when asked.',
+    // Möbius holds each email itself and says so (asks_before_sending); the
+    // job keeps Gmail from every chat on a Möbius that doesn't yet.
+    heldByMobius: true,
     // Send is an approval, not use of Gmail: bridge.py lets anyone with Full
     // press it on a draft (README, Email), as the owner chose. Said here,
     // where the owner narrows Gmail, so the exception is never a surprise.
-    sendNote: 'They can also press Send on a draft someone you chose wrote, which sends it from your Gmail.',
+    sendNote: 'They can also press Send on a draft someone you chose asked for; you still decide whether it goes out.',
   },
 }
 const ORDER = ['google/gmail', 'google/calendar']
@@ -520,14 +523,21 @@ function WhoCanUse({ item, feature, audiences, fullPeople }) {
       )}
       {audiences.error && <p className="sbi-error" role="alert">{audiences.error}</p>}
       <p className="sb-row-hint">
-        People with Limited access can’t use {feature.name} either way: Möbius keeps their chats away from your accounts.
-        Tasks you approve yourself, and schedules you gave full access, can use it.
+        People with Limited access can’t use {feature.name} either way: Möbius keeps their chats away from your accounts.{' '}
+        {feature.heldByMobius ? 'Tasks you approve yourself can use it; scheduled posts never can.'
+          : 'Tasks you approve yourself, and schedules you gave full access, can use it.'}
       </p>
     </fieldset>
   )
 }
 
-function Status({ item }) {
+// Gmail on a Möbius that can't show the owner each email before it is sent.
+function needsUpdate(item, feature) {
+  return !!feature.heldByMobius && item.asks_before_sending !== true
+}
+
+function Status({ item, outdated }) {
+  if (item.allowed && outdated) return <span className="sb-badge warn">Waiting for a Möbius update</span>
   if (item.allowed && item.connected) return <span className="sb-badge ok">On</span>
   if (item.allowed) return <span className="sb-badge warn">On, {item.name} not connected</span>
   return <span className="sb-badge">Off</span>
@@ -567,7 +577,8 @@ function ConnectSteps({ item, feature, onConnect, onCancel }) {
 }
 
 // The tile's small status mark: on, or on but the account isn't connected.
-function TileState({ item, note }) {
+function TileState({ item, note, outdated }) {
+  if (item.allowed && outdated) return <span className="sbi-dot warn">Update Möbius</span>
   if (item.allowed && item.connected) return <span className="sbi-dot">{note ? `On · ${note}` : 'On'}</span>
   if (item.allowed) return <span className="sbi-dot warn">Needs {item.name}</span>
   return null
@@ -578,15 +589,22 @@ function Detail({ item, feature, integrations, audiences, fullPeople }) {
   const account = feature.account || item.name
   const walking = connecting === item.connection && needsConnecting(item) && !item.allowed
   const working = busy === item.connection
+  const outdated = needsUpdate(item, feature)
   return (
     <section className="sb-card sbi-detail" id={`sbi-detail-${item.connection}`} aria-label={feature.name}>
       <div className="sbi-detail-head">
         <Logo connection={item.connection} name={feature.name} />
         <div className="sbi-detail-title">{feature.name}</div>
-        <Status item={item} />
+        <Status item={item} outdated={outdated} />
       </div>
       {feature.what && <p className="sbi-what">{feature.what}</p>}
-      {!item.connected && !walking && (
+      {outdated && (
+        <p className="sb-row-hint" role="status">
+          This Möbius can’t show you each email before it is sent yet, so the bot
+          {item.allowed ? ' isn’t using Gmail. It starts again once you update Möbius.' : ' can’t use Gmail. Update Möbius to turn it on.'}
+        </p>
+      )}
+      {!item.connected && !walking && !(outdated && !item.allowed) && (
         <p className="sb-row-hint">
           {item.allowed ? `Connect ${account} so the bot can use it.` : `Turning it on connects ${account} first.`}
         </p>
@@ -606,7 +624,7 @@ function Detail({ item, feature, integrations, audiences, fullPeople }) {
               </button>
             </>
           ) : (
-            <button type="button" className="sb-btn" disabled={working || resetting}
+            <button type="button" className="sb-btn" disabled={working || resetting || outdated}
               onClick={() => set(item.connection, true)}>
               {working ? 'Asking…' : 'Turn on'}
             </button>
@@ -656,7 +674,7 @@ export function Integrations({ integrations, audiences, people }) {
               onClick={() => setOpen(isOpen ? '' : item.connection)}>
               <Logo connection={item.connection} name={feature.name} />
               <span className="sbi-tile-name">{feature.name}</span>
-              <TileState item={item} note={audienceNote(audienceOf(audiences.audiences, item.connection))} />
+              <TileState item={item} outdated={needsUpdate(item, feature)} note={audienceNote(audienceOf(audiences.audiences, item.connection))} />
             </button>
           )
         })}

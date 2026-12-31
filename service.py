@@ -4,8 +4,9 @@
 Slack chats get only an index of the owner's shared skills and open one with
 this tool when a request needs it. The platform says who is calling: a run
 that holds the owner's own access (a Full-access Slack chat, or the owner's
-own chat) may open every skill; a confined run (Limited, a
-read-along look) only the skills meant for everyone. The service has no
+own chat) may open every reviewed skill; a confined run (Limited, a
+read-along look) only the skills meant for everyone, and the unreviewed ones
+learned in the channel the bridge started that chat in. The service has no
 other routes.
 """
 
@@ -43,7 +44,9 @@ def dispatch(request: dict) -> dict:
   if not storage:
     return fail("Möbius for Slack's storage isn't available right now.", 503)
   actor = request.get("actor") if isinstance(request.get("actor"), dict) else {}
-  found, text = core.read_shared_skill(storage, str(args.get("name") or ""), full_access(actor))
+  call = body.get("call") if isinstance(body.get("call"), dict) else {}
+  found, text = core.read_shared_skill(storage, str(args.get("name") or ""), full_access(actor),
+                                       str(call.get("chat_id") or ""))
   return ok(text) if found else fail(text, 404)
 
 

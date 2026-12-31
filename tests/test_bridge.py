@@ -84,6 +84,13 @@ class FakeApi:
       return {"ok": True, "url": self.ws_url}
     return {"ok": True}
 
+  # A Möbius that shows the owner each email first, and a Kanban with the
+  # tools a ticket chat uses; tests change them.
+  connections = [{"connection": "google/calendar", "allowed": True, "asks_before_sending": False},
+                 {"connection": "google/gmail", "allowed": True, "asks_before_sending": True}]
+  apps = [{"slug": "kanban", "manifest_url": "https://x.example/app-kanban/main#manifest-id=kanban",
+           "capability_contract": {"agent": {"tools": [{"name": "list_boards"}, {"name": "add_card"}]}}}]
+
   # No owner setting is saved by default.
   thread_reply_settings = None
 
@@ -93,6 +100,10 @@ class FakeApi:
         raise RuntimeError("GET thread reply settings -> 404")
       return self.thread_reply_settings
     self.mobius.append((method, path, body))
+    if method == "GET" and path == "/api/apps/":
+      if self.apps is None:
+        raise RuntimeError("GET /api/apps/ -> 503")
+      return self.apps
     if path == "/api/app-chats/start":
       chat_id = f"chat-{len(self.chats) + 1}"
       self.chats[chat_id] = {"running": True, "messages": []}
@@ -127,6 +138,12 @@ class FakeApi:
       if self.access == "broken":
         return 503, {}, b'{"detail":"unavailable"}'
       return 200, {}, json.dumps(self.access).encode()
+    if method == "GET" and path == f"/api/apps/{self.app_id}/connections":
+      if self.connections is None:
+        return 503, {}, b'{"detail":"unavailable"}'
+      if self.connections == "dropped":
+        raise ConnectionResetError("Connection reset by peer")
+      return 200, {}, json.dumps({"connections": self.connections}).encode()
     # Files nobody saved don't exist, as in Möbius: no audience choice, no reset.
     if method == "GET" and path.endswith(("/integrations.json", "/team-reset.json")):
       return 404, {}, b'{"detail":"Not found"}'
@@ -168,6 +185,13 @@ class FakeApi:
 
   def posts(self):
     return [p for m, p in self.calls if m == "chat.postMessage"]
+
+
+async def started(api, chat_id="chat-1"):
+  """Wait until the bridge has started this chat."""
+  async with asyncio.timeout(5):
+    while chat_id not in api.chats:
+      await asyncio.sleep(0.005)
 
 
 @pytest.fixture(autouse=True)

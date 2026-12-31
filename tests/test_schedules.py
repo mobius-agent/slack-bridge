@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bridge  # noqa: E402
 import bridge_core as core  # noqa: E402
-from test_bridge import BOT, FakeApi, ev, fast, settle  # noqa: E402,F401  (fast: quick polling)
+from test_bridge import BOT, FakeApi, ev, fast, settle, started  # noqa: E402,F401  (fast: quick polling)
 
 TZ = "Europe/Berlin"
 ORIGIN = core.ScheduleOrigin(channel="CDEV", where="#dev-team", user="UANA", user_name="ana")
@@ -162,7 +162,7 @@ def test_a_due_schedule_posts_its_answer_as_a_new_channel_message_once(tmp_path)
 
   async def flow():
     await b.tick_schedules(now=at("2026-11-30T09:00:10"))
-    await asyncio.sleep(0.02)
+    await started(api)
     api.answer("chat-1", "*AI today*: a new model shipped.")
     await finish_runs(b)
     await b.tick_schedules(now=at("2026-11-30T09:05"))
@@ -201,7 +201,7 @@ def test_untagged_reply_to_a_scheduled_post_starts_a_normal_chat_after_restart(t
 
   async def flow():
     await b.tick_schedules(now=at("2026-11-30T09:00:10"))
-    await asyncio.sleep(0.02)
+    await started(api)
     api.answer("chat-1", report)
     await finish_runs(b)
 
@@ -249,7 +249,7 @@ def test_skip_posts_nothing(tmp_path):
 
   async def flow():
     await b.tick_schedules(now=at("2026-11-30T09:00:10"))
-    await asyncio.sleep(0.02)
+    await started(api)
     api.answer("chat-1", "SKIP: nothing new today")
     await finish_runs(b)
 
@@ -265,7 +265,7 @@ def test_a_question_instead_of_a_post_fails_and_tells_the_owner(tmp_path):
 
   async def flow():
     await b.tick_schedules(now=at("2026-11-30T09:00:10"))
-    await asyncio.sleep(0.02)
+    await started(api)
     api.answer("chat-1", "Which models?", question=True)
     await finish_runs(b)
 
@@ -667,7 +667,7 @@ def test_a_reminder_for_someone_is_sent_to_them_once_and_then_ends(tmp_path, mon
     # The expiry check compares the actual run timestamp to the simulated tick.
     monkeypatch.setattr(bridge.time, "time", lambda: at("2026-12-08T16:00:10"))
     await b.tick_schedules(now=at("2026-12-08T16:00:10"))
-    await asyncio.sleep(0.02)
+    await started(api)
     api.answer("chat-1", "Hi Ben, PR 123 is still waiting for your review.")
     await finish_runs(b)
     await b.tick_schedules(now=at("2026-12-08T16:05"))
@@ -994,7 +994,7 @@ def test_edit_from_a_dm_keeps_the_original_channel_history_and_owner_settings(tm
   [updated] = b.schedules
   assert updated == {**item, "instructions": new_instructions}
   assert b.schedule_run(sid) is existing_run
-  assert b.schedule_access(updated, api.owner_choices) is None
+  assert b.schedule_access(updated, api.owner_choices) == core.SCHEDULE_FULL_ACCESS
   [published] = api.published()
   assert published["channel"] == "CDEV" and published["last"] == existing_run["last"]
   assert any(p["title"] == "Slack schedule edited" for p in api.pushes())
@@ -1158,7 +1158,7 @@ def test_run_now_posts_once_off_schedule_and_keeps_the_schedule(tmp_path):
 
   async def flow():
     await b.tick_schedules(now=pressed + 5)
-    await asyncio.sleep(0.02)
+    await started(api)
     api.answer("chat-1", "Posted early.")
     await finish_runs(b)
     await b.tick_schedules(now=pressed + 40)  # the same press is never run twice
@@ -1195,7 +1195,7 @@ def test_a_press_seen_while_the_bridge_runs_is_taken_whatever_the_device_clock_s
     behind = int((now - 2 * 3600) * 1000)  # the device's clock is two hours behind
     api.owner_choices = {"run_now": {item["id"]: behind}}
     await b.tick_schedules(now=now + 30)
-    await asyncio.sleep(0.02)
+    await started(api)
     api.answer("chat-1", "Posted early.")
     await finish_runs(b)
     await b.tick_schedules(now=now + 60)  # still one press, one run
@@ -1214,7 +1214,7 @@ def test_running_a_one_time_post_early_does_not_send_it_again_at_its_moment(tmp_
 
   async def flow():
     await b.tick_schedules(now=pressed + 5)
-    await asyncio.sleep(0.02)
+    await started(api)
     api.answer("chat-1", "Reminder, early.")
     await finish_runs(b)
     await b.tick_schedules(now=at("2026-12-02T10:00:10"))

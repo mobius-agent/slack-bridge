@@ -585,7 +585,7 @@ function Schedules({ state }) {
                       {s.created_at ? ` · ${ago(s.created_at)}` : ''}
                     </dd>
                     <dt>Access</dt>
-                    <dd>{full ? 'Full access: runs as you, with everything your agent can reach'
+                    <dd>{full ? 'Full access: runs as you, with everything your agent can reach except Gmail'
                       : 'Web only: searches the web and opens public pages'}</dd>
                     <dt>Last run</dt>
                     <dd>

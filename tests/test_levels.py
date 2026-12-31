@@ -117,14 +117,25 @@ def test_a_schedule_runs_web_only_even_for_a_full_creator(tmp_path):
   assert any(p.get("channel") == "CDEV" for p in api.posts())
 
 
-def test_only_the_owner_gives_a_schedule_full_access(tmp_path):
+def test_only_the_owner_gives_a_schedule_full_access_and_never_with_gmail(tmp_path):
   api, b = schedule_bridge(tmp_path)
   api.access = {"allowed": [{**ANA, "level": "limited"}], "blocked": []}
   item = add_schedule(b)
   api.owner_choices = {"full": [item["id"]]}
   run_once(api, b)
   [start] = starts(api)
-  assert "agent_access" not in start
+  assert start["agent_access"] == {"connections": ["google/calendar"]}
+
+
+def test_a_full_schedule_waits_for_a_moebius_that_can_keep_gmail_from_it(tmp_path):
+  api, b = schedule_bridge(tmp_path)
+  api.old_moebius = True
+  item = add_schedule(b)
+  api.owner_choices = {"full": [item["id"]]}
+  run_once(api, b)
+  assert starts(api) == [] and api.posts() == []
+  last = b.schedule_run(item["id"])["last"]
+  assert last["outcome"] == "failed" and "away from Gmail" in last["detail"]
 
 
 def test_a_schedule_whose_creator_was_blocked_waits_and_the_owner_hears_once(tmp_path):

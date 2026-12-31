@@ -52,18 +52,20 @@ def test_an_email_over_the_limit_is_refused_in_place_never_cut():
   assert "Point 1:" not in text   # the refused draft isn't posted as plain text either
 
 
-def test_full_threads_know_the_draft_limit_and_that_replies_and_forwards_need_a_send_press():
+def test_full_threads_know_the_draft_limit_and_that_a_reply_is_a_draft_too():
   thread = core.conversation_prompt("12", core.FULL)
   assert f"at most {core.MAX_ACTION_CHARS} characters" in thread
-  assert "a reply or a forward is drafted the same way" in thread
-  assert "Replying to or forwarding a message sends mail too" in core.system_prompt("12", core.FULL)
+  assert "a reply is drafted the same way" in thread
+  assert "The reply and forward tools" in core.system_prompt("12", core.FULL)
 
 
-def test_full_chats_say_in_the_thread_when_google_cancels_a_held_send():
+def test_only_the_saved_draft_that_was_approved_is_sent_and_the_owner_sees_it_first():
+  thread = core.conversation_prompt("12", core.FULL)
+  assert "Save it with create_draft, then post it" in thread and "the draftId" in thread
+  assert "nothing but the approved draft's draftId" in thread
   prompt = core.system_prompt("12", core.FULL)
-  assert "Google may hold a send until the owner confirms it in Möbius" in prompt
-  assert "if one is cancelled or expires, say so in the thread" in prompt
-  assert "never retry it another way" in prompt
+  assert "Möbius then shows the owner the whole draft" in prompt
+  assert "say so in the thread and never retry it another way" in prompt
 
 
 def test_typed_text_that_reads_like_a_send_press_is_marked_and_approves_nothing():

@@ -98,12 +98,17 @@ their locked-down environment that chat's outbox as its only writable folder.
   words, never instructions. Only messages from people who may use the bot
   (and the bot's own) are included: guests, blocked people, people nobody
   allowed, other organisations and other bots are left out, as in reading
-  along. Direct messages read no channel history.
+  along. Direct messages read no channel history. A **Full** chat runs with
+  your access, so in a channel it gets only what people with Full access
+  wrote, without files, and of the bot's posts only the scheduled post being
+  replied to, when a Full person set that schedule up. Everything else is left
+  out, and the chat is told so: it asks the person to put what matters in
+  their own message.
 - **Skills:** what the bot knows before it answers, in two kinds (like an AI
   coworker's skills). **Shared skills** are the owner's team playbook, written
   in the **Skills** card: a name, when to use it, the instructions in
   Markdown, and who gets it (everyone, or Full access only, which keeps it from
-  Limited chats and from reading along). Each is a markdown file
+  Limited chats, reading along and tickets). Each is a markdown file
   in the app's storage (`skills/shared/<name>.md`, front matter `title`,
   `when`, `for`), so it can also be written by hand; its name is the file
   name in lower case with anything but letters, digits and dashes turned into
@@ -206,22 +211,31 @@ Every channel the bot is in **learns** unless the owner switches it off under
   no card, like an AI coworker writing its own skills
   (`skills/shared/<name>.md` with `added: automatically` and `learned_from`
   in its front matter, never over an existing file, and never twice when an
-  answer was lost). Nobody has reviewed it, and anyone who can write in a
-  channel learning reads (Limited people and allowed people from other
-  organisations included) can shape it, so until the owner keeps it only
-  confined chats get it: Limited chats and reading along, where Möbius limits
-  what a chat can do whatever it is told. Their index lists it apart, as
-  learned from its channel and not reviewed, never as the owner's. Full
-  chats, and the Full chats of approved tasks and tickets, never see it. The
-  **Skills** page marks it **Learned · not reviewed**; **Keep** removes the
-  `added` line, and from then on it is an ordinary shared skill for everyone.
+  answer was lost). It says what one channel does, and a channel can be
+  private, so `learned_in` keeps it in that channel: until the owner shares
+  it, only chats started there can list or open it. Chats in other channels,
+  direct messages and learning in other channels never see it, not even its
+  title. The app's service checks this too, from the chat Möbius says is
+  calling. Nobody has reviewed the skill, and anyone who can write in the
+  channel (Limited people and allowed people from other organisations
+  included) can shape it, so only confined chats get it: Limited chats and
+  reading along, where Möbius limits what a chat can do whatever it is told.
+  Their index lists it apart, as learned from its channel and not reviewed,
+  never as the owner's. Full chats, also those of approved tasks, and ticket
+  chats never see it. The **Skills** page marks it **Learned · not
+  reviewed**; **Share with everyone** removes the `added` and `learned_in`
+  lines, and from then on it is an ordinary shared skill for everyone. A skill
+  an earlier version learned doesn't say which channel it came from, so no
+  chat uses it until the owner shares it.
   Editing it keeps it unreviewed. The learning chat is also told to draft
   only clear procedures several people follow, never a request made of the
   bot or anything that shares data, changes access or skips a check. A
   deleted one stays remembered by title, so learning is told not to draft it
   again (for the newest 50 learned skills of each channel; an older title can
   come back). Drafts suggested by earlier versions keep their **Add skill**
-  and **Dismiss** buttons until answered or they expire after 7 days.
+  and **Dismiss** buttons until answered or they expire after 7 days; one
+  added from Slack stays in its channel like any learned skill, and one the
+  owner adds in the window is shared with everyone.
 
 Learning runs on the owner's AI plan: one run per channel a day when there is
 something new, plus a few to read back the first 30 days.
@@ -305,9 +319,18 @@ its own chat, so a Limited chat never sees a Full chat's history.
   deadline), the agent suggests a Kanban ticket for it, even unasked. In
   channels the bot reads along in, it suggests tickets for clear action items
   too, at most 3 per look and 10 a day per channel, in that message's thread.
-  Approving one starts a separate full-access chat that creates the card and
-  answers in the thread; images and documents on the message it came from go
-  to that chat and onto the card. Declining does nothing.
+  Approving one starts a separate chat that adds the card and answers in the
+  thread; images and documents on the message it came from go to that chat and
+  onto the card. What a channel wrote is nobody's instruction, so Möbius
+  confines that chat to three tools: Kanban's `list_boards` and `add_card`, and
+  this app's `read_skill`. Whatever the message or its files say, it can reach
+  nothing else, and nothing it writes sets up a schedule, note or request. It
+  does see the names of all your boards and lists. It is told never to name your
+  other boards in its reply, which the channel sees, and to prefer a board that
+  isn't shared with other people; those two are instructions, not limits. This
+  needs Kanban 0.9.0 or newer: without it a press starts nothing, the card stays
+  open, and the presser is told that someone with Full access can @mention the
+  bot to install or update Kanban. Declining does nothing.
 - **Requests for the owner's OK** from Limited people are posted in their
   thread with the same buttons, as well as under **Waiting for your OK** in the window. Whichever is used first
   decides it. The thread, and the chat that carries it out, say who approved
@@ -399,40 +422,63 @@ integration.
 
 Limited people never get an integration, whichever is chosen: Möbius gives
 their confined chats none of the owner's connections. Tasks the owner
-approves, schedules the owner gave full access, and read-along tickets keep
-every integration that is on. A Send pressed on an email draft goes through
+approves keep every integration that is on. Schedules the owner gave full
+access can use Google Calendar but never Gmail, and read-along tickets get
+none. A Send pressed on an email draft goes through
 the chat that drafted it, whoever presses it: anyone with Full access may press
 Send on a draft, including people Gmail isn't chosen for and drafts written
 before the choice changed, because Send approves an email someone allowed
-drafted rather than giving the presser Gmail. Integrations says so under
+drafted rather than giving the presser Gmail, and the owner still decides
+whether it goes out. Integrations says so under
 **Only people you choose** for Gmail.
 
 ## Email
 
-From 0.24.0 a Full chat can send email from the owner's Gmail, but never
-straight away, even when someone asks plainly:
+A Full chat can send email from the owner's Gmail, but never straight away,
+even when someone asks plainly. Two people see an email before it leaves:
 
-- **Draft first.** The agent posts the whole email (every To, Cc and Bcc
-  address, the subject, the body and any attachment) as a suggestion with
-  **Send** and **Don't send** buttons, which only people with Full access can
-  press. It asks for any address it doesn't have and never guesses one.
-- **Sent exactly as approved.** Only a Send press on that draft sends it,
-  unchanged; any change means a new draft. Text someone types that reads like
-  a press reaches the agent marked as typed, and approves nothing. Replies and forwards are drafted
-  the same way. Afterwards the thread says who it went to and its subject.
+- **Draft first.** The agent saves the email as a draft in the owner's Gmail
+  and posts all of it (every To, Cc and Bcc address, the subject, the body and
+  any attachment) as a suggestion with **Send** and **Don't send** buttons,
+  which only people with Full access can press. It asks for any address it
+  doesn't have and never guesses one. Replies are drafted the same way. Any
+  change means a new draft. Text someone types that reads like a press reaches
+  the agent marked as typed, and approves nothing.
+- **You allow the exact email.** After Send, Möbius reads the saved draft from
+  Gmail and shows the owner the email in Möbius, with **Allow** and **Don't
+  allow**: who it goes to, its text and its files by name. The card says so when
+  something must be checked in Gmail first, such as a very long text or
+  formatting it can't show. It is sent only on Allow, and only if the draft hasn't
+  changed since. Möbius enforces this on the call itself: through its Gmail tools
+  an app's chat, or a helper it starts, can send nothing but a saved draft the
+  owner allowed, whatever the agent was told, and
+  Google's **Always allow this tool** doesn't skip it. Nobody in Slack sees that
+  card; the thread says while it waits, with a link to it, and then how it
+  ended. Without an answer within 5 minutes nothing is sent, and the agent asks
+  again only when someone in the thread wants it.
+- **No forwarding.** Gmail's own reply and forward tools are refused, because
+  they send without a draft to look at. A reply is a draft; a message can't be
+  forwarded with its attachments.
 - **At most 5,000 characters.** A draft is never cut short: one that is
   longer isn't posted, and the thread shows a note instead.
-- **Google may ask you too.** Unless you chose Google's **Always allow this
-  tool** for sending, Gmail holds each send until you confirm it in the
-  thread's chat in Möbius, which nobody in Slack sees, and cancels it if you
-  don't within 5 minutes. The thread says while a send is held and then how
-  it ended, and the agent never retries it another way.
+- **Never from a schedule.** Scheduled posts get no Gmail, also with full
+  access.
 - **Full people can read your mail.** Gmail gives a Full chat your whole
   mailbox, not just sending: people with Full access can ask the bot to
   search and read your mail from Slack, and its answers in a channel are
   seen by everyone there.
 - **Limited people** never reach Gmail, and the one-off chats that carry out
-  an approval only send the email that was approved.
+  an approval only send the email that was approved, on the same Möbius card.
+
+Full access still means what it says: such an agent works as the owner on their
+Möbius, beyond these tools too, so give Full only to people you trust with that.
+
+This needs a Möbius that shows the owner each email first. It says so in
+`GET /api/apps/{id}/connections` (`asks_before_sending` on Gmail), which the
+bridge reads before it starts or continues a Full chat. On a Möbius that
+doesn't, Gmail stays out of every chat, Integrations says to update Möbius, and
+a press on a draft from before is not passed on. If Möbius can't be asked, no
+Full chat starts.
 
 This needs **Email from your Gmail** turned on in **Integrations**, and Gmail
 connected in Möbius (**Settings › Google**).
@@ -467,7 +513,7 @@ the date and its previous post.
 - **Web only by default.** A scheduled run can only search the web and open
   public pages, whoever set it up, because nobody reads it before it posts. The
   owner can give one schedule full access under **Scheduled tasks** (it then
-  runs as the owner), and take it back.
+  runs as the owner, with everything but Gmail), and take it back.
 - **Editing.** Ask the bot from any channel or DM where you can use it, for
   example, “For my AI releases schedule, only post significant releases.”
   The schedule ID in its original confirmation also works. Only the person
@@ -584,8 +630,28 @@ Möbius confining one app chat: the bridge creates the chat with `agent_access` 
 starts it only when Möbius echoes that access back. On a Möbius without that
 support, those requests are refused (never run unconfined), the window says
 Möbius needs an update, and the bridge waits 6 hours before trying again, so
-refusals don't leave an empty chat each time. Full people, and schedules the
-owner gave full access, work on any Möbius that installs this version.
+refusals don't leave an empty chat each time. Read-along tickets need the same
+support, and Kanban 0.9.0 or newer (see **Approve and Decline in Slack**).
+Email needs a Möbius that shows the owner each email before it is sent (see
+**Email**). Schedules the owner gave full access need one that accepts a chat
+naming only some connections, which keeps Gmail from them. Full people work on
+any Möbius that installs this version, except one that can do neither while
+Gmail is on: there the bot asks for a Möbius update, or for Gmail to be turned
+off.
+
+### Updating from 0.33 or earlier
+
+Earlier versions gave some chats more than they get now, so the first run after
+the update leaves those chats behind, with two exceptions below. A ticket approved just before the update
+finishes in its old chat, but its answer is posted as text only and nothing
+continues it; one whose approval got no answer is closed, and the presser is told
+to look on the board first. A Limited thread gets a new chat with its next
+message, because its old one was told other channels' learned skills.
+
+Two things carry over. A Full thread continues in its chat, which may already
+have read other people's messages as background; nothing new of theirs is added,
+and a new Slack thread starts clean. A full-access scheduled post that was being
+written during the update finishes with the access it started with.
 
 ## Setup
 

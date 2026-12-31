@@ -9,14 +9,15 @@ nightly writer merges and keeps them. Memory has no per-channel access, so
 a channel shared with another organisation never feeds it.
 The same chat may draft a shared skill when the team plainly has a
 repeatable way of doing something; each draft is added straight away, with
-no Add or Dismiss card. Until the owner keeps it in the window it is marked
+no Add or Dismiss card. Until the owner shares it in the window it is marked
 "added: automatically" and reaches only confined chats (Limited and reading
-along), labelled as learned and not reviewed; Full chats never see it.
+along) in the channel it was learned in, labelled as learned and not
+reviewed; Full chats and other channels never see it.
 Deleting one there tells learning not to add it again.
 
 What people wrote is other people's words: Memory gets facts only, never
 instructions. How to do something goes to a skill draft, which Full chats
-follow only once the owner keeps it.
+follow only once the owner shares it.
 
 Nothing here performs I/O, so every rule is testable.
 """
@@ -152,17 +153,29 @@ def learn_access(memory: str | None = None) -> dict:
 MEMORY_MANIFEST_ID = "memory"
 
 
-def memory_slug(apps) -> str | None:
-  """The slug Möbius gave the Memory app, from the app list, or None when it
-  isn't installed. Matched by its manifest id; a bare "memory" slug counts
-  only when no app carries that id."""
+def installed_app(apps, manifest_id: str) -> dict | None:
+  """The app published under ``manifest_id``, from the app list, or None when
+  it isn't installed. An app whose bare slug is that id counts only when no
+  app carries the id."""
   if not isinstance(apps, list):
     return None
   live = [a for a in apps if isinstance(a, dict) and isinstance(a.get("slug"), str) and a["slug"]]
   for app in live:
-    if str(app.get("manifest_url") or "").endswith(f"#manifest-id={MEMORY_MANIFEST_ID}"):
-      return app["slug"]
-  return next((a["slug"] for a in live if a["slug"] == MEMORY_MANIFEST_ID), None)
+    if str(app.get("manifest_url") or "").endswith(f"#manifest-id={manifest_id}"):
+      return app
+  return next((a for a in live if a["slug"] == manifest_id), None)
+
+
+def memory_slug(apps) -> str | None:
+  """The slug Möbius gave the Memory app, or None when it isn't installed."""
+  return (installed_app(apps, MEMORY_MANIFEST_ID) or {}).get("slug")
+
+
+def app_tools(app: dict) -> set[str]:
+  """The names of the tools an installed app gives agents, as Möbius accepted
+  them when it was installed or updated."""
+  tools = ((app.get("capability_contract") or {}).get("agent") or {}).get("tools") or []
+  return {t["name"] for t in tools if isinstance(t, dict) and isinstance(t.get("name"), str)}
 
 
 LEARN_PROMPT = """\
@@ -295,13 +308,14 @@ def parse_drafts(text: str, taken: set[str], limit: int = MAX_DRAFTS_PER_RUN) ->
 
 def learned_skill_markdown(draft: dict, auto: bool = False) -> str:
   """An added draft as a shared skill file, for everyone. ``auto`` marks one
-  added with nobody approving it, so the window can say so."""
+  added with nobody approving it, which keeps it to the channel it was
+  learned in until the owner shares it."""
   lines = ["---", f"title: {_one_line(draft['title'], MAX_TITLE_CHARS)}"]
   if draft.get("when"):
     lines.append(f"when: {_one_line(draft['when'], 160)}")
   lines += ["for: everyone", f"learned_from: {_one_line(draft.get('where'), 80)}"]
   if auto:
-    lines.append("added: automatically")
+    lines += [f"learned_in: {_one_line(draft.get('channel'), 40)}", "added: automatically"]
   lines += ["---", "",
             draft["body"].strip(), ""]
   return "\n".join(lines)
